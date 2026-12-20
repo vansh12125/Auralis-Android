@@ -13,7 +13,7 @@
   [![Kotlin](https://img.shields.io/badge/Kotlin-Compose-7F52FF?logo=kotlin&logoColor=white)](https://kotlinlang.org/)
   [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 
-  **[Download Latest APK](https://github.com/vansh12125/Auralis-Android/releases/latest/download/Auralis-v0.2.2.apk) · [All Releases](https://github.com/vansh12125/Auralis-Android/releases) · [Download Source](https://github.com/vansh12125/Auralis-Android/archive/refs/heads/main.zip)**
+  **[Download Latest APK](https://github.com/vansh12125/Auralis-Android/releases/latest/download/Auralis-v0.2.3.apk) · [All Releases](https://github.com/vansh12125/Auralis-Android/releases) · [Download Source](https://github.com/vansh12125/Auralis-Android/archive/refs/heads/main.zip)**
 
 </div>
 
@@ -26,6 +26,8 @@ Auralis is an Android music player project built with Kotlin and Jetpack Compose
 > Auralis is an independent, community-style project. It is not affiliated with, endorsed by, or an official client of YouTube, YouTube Music, Spotify, or Google.
 
 ## Features
+
+- **In-app updates** — checks GitHub Releases for newer versions and can download the APK and open Android's installer. Android still requires the user to confirm installation.
 
 - **Discover music** — browse curated search-based shelves for trending tracks, music videos, new releases, and album/mix searches.
 - **Search** — search online tracks, see suggestions, and open a result directly.
@@ -47,9 +49,9 @@ Screenshots will be added as the interface stabilizes. The logo above is the pro
 
 ## Download and install
 
-### Latest version — v0.2.2
+### Latest version — v0.2.3
 
-**[Download Auralis v0.2.2 APK](https://github.com/vansh12125/Auralis-Android/releases/latest/download/Auralis-v0.2.2.apk)**
+**[Download Auralis v0.2.3 APK](https://github.com/vansh12125/Auralis-Android/releases/latest/download/Auralis-v0.2.3.apk)**
 
 1. Download the APK using the link above.
 2. Open the downloaded APK on your Android device.
