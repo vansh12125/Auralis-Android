@@ -56,6 +56,7 @@ import kotlin.random.Random
 private const val PREFS_NAME = "aeri_player"
 private const val KEY_LOCAL_TRACKS = "local_tracks"
 private const val KEY_DOWNLOADS = "downloads"
+private const val KEY_FAVORITES = "favorites"
 
 private data class AeriTrack(
     val title: String,
@@ -146,6 +147,58 @@ private fun saveLocalTracks(context: Context, tracks: List<AeriTrack>) {
         json.put(JSONObject().put("title", track.title).put("uri", track.uri))
     }
     prefs(context).edit().putString(KEY_LOCAL_TRACKS, json.toString()).apply()
+}
+
+private fun readFavoriteTracks(context: Context): List<AeriTrack> {
+    val raw = prefs(context).getString(KEY_FAVORITES, "[]") ?: "[]"
+    return runCatching {
+        val json = JSONArray(raw)
+        buildList {
+            for (index in 0 until json.length()) {
+                val item = json.optJSONObject(index) ?: continue
+                val uri = item.optString("uri")
+                if (uri.isBlank()) continue
+                add(
+                    AeriTrack(
+                        title = item.optString("title", "Audio"),
+                        artist = item.optString("artist", "Unknown artist"),
+                        uri = uri,
+                        thumbnailUrl = item.optString("thumbnailUrl"),
+                        durationSeconds = item.optLong("durationSeconds", 0L),
+                        viewCount = item.optLong("viewCount", -1L),
+                        likeCount = item.optLong("likeCount", -1L),
+                        uploadDate = item.optString("uploadDate"),
+                        description = item.optString("description"),
+                        uploaderUrl = item.optString("uploaderUrl"),
+                        uploaderVerified = item.optBoolean("uploaderVerified", false),
+                        sourceLabel = item.optString("sourceLabel", "YouTube")
+                    )
+                )
+            }
+        }
+    }.getOrDefault(emptyList())
+}
+
+private fun saveFavoriteTracks(context: Context, tracks: List<AeriTrack>) {
+    val json = JSONArray()
+    tracks.forEach { track ->
+        json.put(
+            JSONObject()
+                .put("title", track.title)
+                .put("artist", track.artist)
+                .put("uri", track.uri)
+                .put("thumbnailUrl", track.thumbnailUrl)
+                .put("durationSeconds", track.durationSeconds)
+                .put("viewCount", track.viewCount)
+                .put("likeCount", track.likeCount)
+                .put("uploadDate", track.uploadDate)
+                .put("description", track.description)
+                .put("uploaderUrl", track.uploaderUrl)
+                .put("uploaderVerified", track.uploaderVerified)
+                .put("sourceLabel", track.sourceLabel)
+        )
+    }
+    prefs(context).edit().putString(KEY_FAVORITES, json.toString()).apply()
 }
 
 private fun queryDownload(context: Context, id: Long): Triple<Int, Long, Long> {
@@ -301,9 +354,8 @@ fun AeriApp() {
     var searchResults by remember { mutableStateOf(emptyList<AeriTrack>()) }
     var localTracks by remember { mutableStateOf(readLocalTracks(context)) }
     var downloads by remember { mutableStateOf(loadDownloadRecords(context)) }
-    var favorites by remember {
-        mutableStateOf(prefs(context).getStringSet("favorites", emptySet())?.toSet() ?: emptySet())
-    }
+    var favoriteTracks by remember { mutableStateOf(readFavoriteTracks(context)) }
+    val favorites = favoriteTracks.map { it.uri }.toSet()
 
     var query by remember { mutableStateOf("") }
     var statusMessage by remember { mutableStateOf("Discover something worth replaying.") }
@@ -314,11 +366,10 @@ fun AeriApp() {
     var showQueue by remember { mutableStateOf(false) }
     var showSpeedDialog by remember { mutableStateOf(false) }
     var showDescription by remember { mutableStateOf(false) }
-    var showStats by remember { mutableStateOf(true) }
-    var compactRows by remember { mutableStateOf(false) }
-    var useLargeArtwork by remember { mutableStateOf(true) }
-    var showLyrics by remember { mutableStateOf(false) }
-    var lyrics by remember { mutableStateOf("") }
+    var showStats by remember { mutableStateOf(prefs(context).getBoolean("stats", true)) }
+    var compactRows by remember { mutableStateOf(prefs(context).getBoolean("compact", false)) }
+    var useLargeArtwork by remember { mutableStateOf(prefs(context).getBoolean("artwork", true)) }
+    var lyrics by remember { mutableStateOf(prefs(context).getString("lyrics", "") ?: "") }
     var libraryFilter by remember { mutableIntStateOf(0) }
     var themeIndex by remember {
         mutableIntStateOf(prefs(context).getInt("theme", 0).coerceIn(0, aeriThemes.lastIndex))
@@ -377,10 +428,6 @@ fun AeriApp() {
 
     fun persistTheme() {
         prefs(context).edit().putInt("theme", themeIndex).putInt("accent", accentIndex).apply()
-    }
-
-    fun persistFavorites() {
-        prefs(context).edit().putStringSet("favorites", favorites).apply()
     }
 
     fun refreshDownloads() {
@@ -499,8 +546,18 @@ fun AeriApp() {
     }
 
     fun toggleFavorite(track: AeriTrack) {
-        favorites = if (favorites.contains(track.uri)) favorites - track.uri else favorites + track.uri
-        persistFavorites()
+        favoriteTracks = if (favorites.contains(track.uri)) {
+            favoriteTracks.filterNot { it.uri == track.uri }
+        } else {
+            favoriteTracks + track.copy(streamUrl = "")
+        }
+        saveFavoriteTracks(context, favoriteTracks)
+    }
+
+    fun seekBy(deltaMs: Long) {
+        val mediaController = controller ?: return
+        val upperBound = durationMs.takeIf { it > 0L } ?: Long.MAX_VALUE
+        mediaController.seekTo((mediaController.currentPosition + deltaMs).coerceIn(0L, upperBound))
     }
 
     fun enqueueDownload(track: AeriTrack) {
@@ -653,11 +710,12 @@ fun AeriApp() {
                             )
                         }
                         NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
-                            val labels = listOf("Discover", "Library", "Downloads", "Themes")
+                            val labels = listOf("Discover", "Library", "Downloads", "Lyrics", "Themes")
                             val icons = listOf(
                                 Icons.Default.Explore,
                                 Icons.Default.LibraryMusic,
                                 Icons.Default.Download,
+                                Icons.Default.MusicNote,
                                 Icons.Default.Palette
                             )
                             labels.forEachIndexed { index, label ->
@@ -699,6 +757,9 @@ fun AeriApp() {
                         },
                         onNext = { skipNext() },
                         onPrevious = { skipPrevious() },
+                        onSeekBack = { seekBy(-10_000L) },
+                        onSeekForward = { seekBy(10_000L) },
+                        onLyrics = { showFullPlayer = false; tab = 3 },
                         onSeekStart = { isScrubbing = true },
                         onSeekChange = { scrubPosition = it },
                         onSeekFinish = {
@@ -771,18 +832,13 @@ fun AeriApp() {
                         1 -> LibraryScreen(
                             localTracks = localTracks,
                             favorites = favorites,
-                            favoriteTracks = (searchResults + listOfNotNull(currentTrack) + localTracks)
-                                .distinctBy { it.uri }
-                                .filter { favorites.contains(it.uri) },
+                            favoriteTracks = favoriteTracks,
                             filter = libraryFilter,
                             onFilterChange = { libraryFilter = it },
                             onImport = { importPicker.launch(arrayOf("audio/*")) },
                             onPlayLocal = { index -> playFromList(localTracks, index) },
                             onPlayFavorite = { track ->
-                                val liked = (searchResults + listOfNotNull(currentTrack) + localTracks)
-                                    .distinctBy { it.uri }
-                                    .filter { favorites.contains(it.uri) }
-                                playFromList(liked, liked.indexOf(track).coerceAtLeast(0))
+                                playFromList(favoriteTracks, favoriteTracks.indexOf(track).coerceAtLeast(0))
                             },
                             onRemoveLocal = { track ->
                                 localTracks = localTracks.filterNot { it.uri == track.uri }
@@ -810,6 +866,13 @@ fun AeriApp() {
                             },
                             onDelete = { removeDownload(it) },
                             onRefresh = { refreshDownloads() }
+                        )
+                        3 -> LyricsScreen(
+                            lyrics = lyrics,
+                            onLyricsChange = {
+                                lyrics = it
+                                prefs(context).edit().putString("lyrics", it).apply()
+                            }
                         )
                         else -> ThemesScreen(
                             themeIndex = themeIndex,
@@ -1441,6 +1504,9 @@ private fun FullPlayerScreen(
     onPlayPause: () -> Unit,
     onNext: () -> Unit,
     onPrevious: () -> Unit,
+    onSeekBack: () -> Unit,
+    onSeekForward: () -> Unit,
+    onLyrics: () -> Unit,
     onSeekStart: () -> Unit,
     onSeekChange: (Float) -> Unit,
     onSeekFinish: (Float) -> Unit,
@@ -1522,6 +1588,19 @@ private fun FullPlayerScreen(
             Text(formatTime(durationMs), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Spacer(Modifier.height(10.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+            TextButton(onClick = onSeekBack) {
+                Icon(Icons.Default.Replay10, null)
+                Spacer(Modifier.width(4.dp))
+                Text("10s")
+            }
+            Spacer(Modifier.width(30.dp))
+            TextButton(onClick = onSeekForward) {
+                Text("10s")
+                Spacer(Modifier.width(4.dp))
+                Icon(Icons.Default.Forward10, null)
+            }
+        }
         Row(
             Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceEvenly,
@@ -1563,6 +1642,11 @@ private fun FullPlayerScreen(
                 Icon(Icons.Default.Download, null)
                 Spacer(Modifier.width(6.dp))
                 Text("Download")
+            }
+            OutlinedButton(onClick = onLyrics, modifier = Modifier.weight(1f), shape = RoundedCornerShape(15.dp)) {
+                Icon(Icons.Default.MusicNote, null)
+                Spacer(Modifier.width(6.dp))
+                Text("Lyrics")
             }
         }
         Spacer(Modifier.height(8.dp))
@@ -1620,5 +1704,31 @@ private fun DetailMetric(label: String, value: String) {
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Text(value, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
         Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
+    }
+}
+
+
+@Composable
+private fun LyricsScreen(
+    lyrics: String,
+    onLyricsChange: (String) -> Unit
+) {
+    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+        Spacer(Modifier.height(8.dp))
+        Text("SING ALONG", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, letterSpacing = 1.5.sp)
+        Text("Your lyrics", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+        Text(
+            "Paste timed LRC lyrics here. Aeri keeps them on this device.",
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodySmall
+        )
+        Spacer(Modifier.height(12.dp))
+        OutlinedTextField(
+            value = lyrics,
+            onValueChange = onLyricsChange,
+            modifier = Modifier.fillMaxSize(),
+            placeholder = { Text("[00:12.00] Your lyrics go here…") },
+            shape = RoundedCornerShape(20.dp)
+        )
     }
 }
