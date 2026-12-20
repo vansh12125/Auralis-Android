@@ -1111,7 +1111,7 @@ private fun ArtworkView(
             val imageRequest = remember(url, lowMemory) {
                 ImageRequest.Builder(context)
                     .data(url)
-                    .size(requestSize)
+                    .size(requestSize, requestSize)
                     .crossfade(false)
                     .memoryCachePolicy(CachePolicy.ENABLED)
                     .diskCachePolicy(CachePolicy.ENABLED)
