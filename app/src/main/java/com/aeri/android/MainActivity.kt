@@ -893,6 +893,7 @@ fun AeriApp() {
                                 val normalized = submittedQuery.trim()
                                 if (normalized.isNotBlank()) {
                                     hasSubmittedSearch = true
+                                    searchResults = emptyList()
                                     scope.launch {
                                         isSearching = true
                                         statusMessage = "Searching YouTube…"
@@ -925,6 +926,7 @@ fun AeriApp() {
                             onQueryChange = {
                                 query = it
                                 hasSubmittedSearch = false
+                                searchResults = emptyList()
                             },
                             onPlay = { index -> playFromList(searchResults, index) },
                             onDownload = { enqueueDownload(it) },
@@ -1245,8 +1247,8 @@ private fun DiscoverScreen(
             visible = showLiveSuggestions &&
                 (suggestionLoading || suggestions.isNotEmpty()),
             enter = fadeIn(tween(if (liteMode) 90 else 170)) +
-                expandVertically(tween(if (liteMode) 90 else 170)),
-            exit = fadeOut(tween(100)) + shrinkVertically(tween(100))
+                expandVertically(animationSpec = tween(if (liteMode) 90 else 170)),
+            exit = fadeOut(tween(100)) + shrinkVertically(animationSpec = tween(100))
         ) {
             Surface(
                 color = MaterialTheme.colorScheme.surface,
@@ -1352,7 +1354,7 @@ private fun DiscoverScreen(
                     )
                 }
             }
-        } else if (results.isNotEmpty()) {
+        } else if (results.isNotEmpty() && !showLiveSuggestions) {
             Spacer(Modifier.height(12.dp))
             LazyColumn(
                 modifier = Modifier.weight(1f),
