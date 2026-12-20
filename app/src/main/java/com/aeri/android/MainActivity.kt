@@ -876,23 +876,27 @@ fun AeriApp() {
             topBar = {
                 if (!showFullPlayer) {
                     TopAppBar(
+                        navigationIcon = {
+                            if (showAbout) IconButton(onClick = { showAbout = false }) {
+                                Icon(Icons.Default.ArrowBack, contentDescription = "Back")
+                            }
+                        },
                         title = {
-                            Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
+                            if (showAbout) Text("About", fontWeight = FontWeight.SemiBold)
+                            else Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
                                 Text("Auralis", fontWeight = FontWeight.Bold, letterSpacing = 0.4.sp)
-                                Text(
-                                    "YOUR MUSIC. YOUR MOOD.",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    letterSpacing = 1.5.sp
-                                )
+                                Text("YOUR MUSIC. YOUR MOOD.", style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant, letterSpacing = 1.5.sp)
                             }
                         },
                         actions = {
-                            IconButton(
-                                enabled = currentTrack != null,
-                                onClick = { showFullPlayer = true }
-                            ) {
-                                Icon(Icons.Default.GraphicEq, contentDescription = "Open player")
+                            if (!showAbout) {
+                                IconButton(onClick = { showAbout = true }) {
+                                    Icon(Icons.Default.Info, contentDescription = "About Auralis")
+                                }
+                                IconButton(enabled = currentTrack != null, onClick = { showFullPlayer = true }) {
+                                    Icon(Icons.Default.GraphicEq, contentDescription = "Open player")
+                                }
                             }
                         },
                         colors = TopAppBarDefaults.topAppBarColors(
@@ -902,7 +906,7 @@ fun AeriApp() {
                 }
             },
             bottomBar = {
-                if (!showFullPlayer) {
+                if (!showFullPlayer && !showAbout) {
                     Column {
                         currentTrack?.let { track ->
                             MiniPlayerBar(
