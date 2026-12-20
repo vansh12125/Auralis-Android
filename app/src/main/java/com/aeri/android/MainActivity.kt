@@ -1712,7 +1712,7 @@ private fun DownloadsScreen(
             }
             IconButton(onClick = onRefresh) { Icon(Icons.Default.Refresh, "Refresh downloads") }
         }
-        Text("Saved in Aeri's app-specific Music folder.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        Text("Saved in Auralis's app-specific Music folder.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
         Spacer(Modifier.height(12.dp))
         if (downloads.isEmpty()) {
             EmptyStateCard(
