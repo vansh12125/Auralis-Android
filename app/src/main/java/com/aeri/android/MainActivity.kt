@@ -49,6 +49,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.ui.PlayerView
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -95,7 +97,8 @@ private data class AeriTrack(
     val uploaderUrl: String = "",
     val uploaderVerified: Boolean = false,
     val sourceLabel: String = "YouTube",
-    val streamUrl: String = ""
+    val streamUrl: String = "",
+    val videoUrl: String = ""
 )
 
 private data class AeriTheme(
@@ -339,6 +342,7 @@ private fun mergeResolved(track: AeriTrack, resolved: ResolvedAudio): AeriTrack 
     uploaderUrl = resolved.uploaderUrl,
     uploaderVerified = resolved.uploaderVerified,
     streamUrl = resolved.audioUrl,
+    videoUrl = resolved.videoUrl,
     sourceLabel = "YouTube"
 )
 
@@ -425,6 +429,7 @@ fun AeriApp() {
     var statusMessage by remember { mutableStateOf("Discover something worth replaying.") }
     var isLoading by remember { mutableStateOf(false) }
     var isPlaying by remember { mutableStateOf(false) }
+    var isVideoMode by remember { mutableStateOf(false) }
     var tab by remember { mutableIntStateOf(0) }
     var showFullPlayer by remember { mutableStateOf(false) }
     var showDescription by remember { mutableStateOf(false) }
@@ -541,7 +546,7 @@ fun AeriApp() {
         return track.copy(streamUrl = track.streamUrl.ifBlank { track.uri })
     }
 
-    fun mediaItem(track: AeriTrack): MediaItem {
+    fun mediaItem(track: AeriTrack, useVideo: Boolean = false): MediaItem {
         val metadata = MediaMetadata.Builder()
             .setTitle(track.title)
             .setDisplayTitle(track.title)
@@ -554,7 +559,7 @@ fun AeriApp() {
             .build()
         return MediaItem.Builder()
             .setMediaId(track.uri)
-            .setUri(Uri.parse(track.streamUrl))
+            .setUri(Uri.parse(if (useVideo && track.videoUrl.isNotBlank()) track.videoUrl else track.streamUrl))
             .setMediaMetadata(metadata)
             .build()
     }
@@ -571,6 +576,7 @@ fun AeriApp() {
                     statusMessage = "The player is still connecting. Tap play again."
                 } else {
                     currentTrack = resolved
+                    isVideoMode = false
                     mediaController.setMediaItem(mediaItem(resolved))
                     mediaController.prepare()
                     mediaController.play()
@@ -606,6 +612,21 @@ fun AeriApp() {
             queue + safeTrack
         }
         notice = if (playNext) "Added to play next" else "Added to queue"
+    }
+
+    fun toggleVideoPlayback() {
+        val track = currentTrack ?: return
+        val mediaController = controller ?: return
+        if (track.videoUrl.isBlank()) {
+            notice = "A video stream is not available for this track."
+            return
+        }
+        val resumeAt = mediaController.currentPosition.coerceAtLeast(0L)
+        val wasPlaying = mediaController.isPlaying
+        isVideoMode = !isVideoMode
+        mediaController.setMediaItem(mediaItem(track, isVideoMode), resumeAt)
+        mediaController.prepare()
+        if (wasPlaying) mediaController.play()
     }
 
     fun skipNext() {
@@ -908,6 +929,8 @@ fun AeriApp() {
                         showStats = showStats,
                         largeArtwork = useLargeArtwork,
                         expandedDescription = showDescription,
+                        videoMode = isVideoMode,
+                        player = controller,
                         queue = queue,
                         queueIndex = queueIndex,
                         onBack = { showFullPlayer = false },
@@ -931,6 +954,7 @@ fun AeriApp() {
                         onFavorite = { toggleFavorite(track) },
                         onDownload = { enqueueDownload(track) },
                         onQueue = { showQueue = true },
+                        onVideo = { toggleVideoPlayback() },
                         onDescription = { showDescription = !showDescription },
                         onPlayQueueItem = { index -> queueIndex = index; playCurrentQueueItem() },
                         onShare = {
@@ -1834,6 +1858,8 @@ private fun FullPlayerScreen(
     showStats: Boolean,
     largeArtwork: Boolean,
     expandedDescription: Boolean,
+    videoMode: Boolean,
+    player: Player?,
     queue: List<AeriTrack>,
     queueIndex: Int,
     onBack: () -> Unit,
@@ -1852,6 +1878,7 @@ private fun FullPlayerScreen(
     onFavorite: () -> Unit,
     onDownload: () -> Unit,
     onQueue: () -> Unit,
+    onVideo: () -> Unit,
     onDescription: () -> Unit,
     onPlayQueueItem: (Int) -> Unit,
     onShare: () -> Unit
@@ -1880,12 +1907,25 @@ private fun FullPlayerScreen(
             IconButton(onClick = onShare) { Icon(Icons.Default.Share, "Share track") }
         }
         Spacer(Modifier.height(14.dp))
-        ArtworkView(
-            track.thumbnailUrl,
-            Modifier.fillMaxWidth()
-                .then(if (largeArtwork) Modifier.aspectRatio(1f) else Modifier.height(210.dp)),
-            28.dp
-        )
+        if (videoMode && track.videoUrl.isNotBlank()) {
+            AndroidView(
+                factory = { viewContext ->
+                    PlayerView(viewContext).apply {
+                        useController = false
+                        this.player = player
+                    }
+                },
+                update = { it.player = player },
+                modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(22.dp))
+            )
+        } else {
+            ArtworkView(
+                track.thumbnailUrl,
+                Modifier.fillMaxWidth()
+                    .then(if (largeArtwork) Modifier.aspectRatio(1f) else Modifier.height(210.dp)),
+                28.dp
+            )
+        }
         Spacer(Modifier.height(22.dp))
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -1966,6 +2006,9 @@ private fun FullPlayerScreen(
             PlayerActionButton(Icons.Default.QueueMusic, "Queue", onQueue, Modifier.weight(1f), queue.size)
             PlayerActionButton(Icons.Default.Download, "Download", onDownload, Modifier.weight(1f))
             PlayerActionButton(Icons.Default.MusicNote, "Lyrics", onLyrics, Modifier.weight(1f))
+            if (track.videoUrl.isNotBlank()) {
+                PlayerActionButton(Icons.Default.OndemandVideo, if (videoMode) "Audio" else "Video", onVideo, Modifier.weight(1f))
+            }
         }
         Spacer(Modifier.height(8.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
