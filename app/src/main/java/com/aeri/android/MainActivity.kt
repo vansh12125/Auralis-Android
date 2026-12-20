@@ -179,19 +179,26 @@ fun AeriApp() {
                         Text("ONLINE MUSIC", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium)
                         OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), singleLine = true,
                             label = { Text("Search songs or artists") },
-                            trailingIcon = { IconButton(enabled = query.isNotBlank() && !busy, onClick = {
-                                scope.launch {
-                                    busy = true
-                                    status = "Searching Internet Archive…"
-                                    results = runCatching { searchArchive(query.trim()) }.getOrElse {
-                                        status = "Search failed: " + (it.message ?: "network error")
-                                        emptyList()
+                            trailingIcon = {
+                                IconButton(
+                                    enabled = query.isNotBlank() && !busy,
+                                    onClick = {
+                                        scope.launch {
+                                            busy = true
+                                            status = "Searching Internet Archive…"
+                                            results = runCatching { searchArchive(query.trim()) }.getOrElse {
+                                                status = "Search failed: " + (it.message ?: "network error")
+                                                emptyList()
+                                            }
+                                            if (results.isNotEmpty()) status = results.size.toString() + " results found"
+                                            else if (!status.startsWith("Search failed")) status = "No results. Try another search."
+                                            busy = false
+                                        }
                                     }
-                                    if (results.isNotEmpty()) status = results.size.toString() + " results found"
-                                    else if (!status.startsWith("Search failed")) status = "No results. Try another search."
-                                    busy = false
+                                ) {
+                                    Icon(Icons.Default.Search, "Search")
                                 }
-                            }) { Icon(Icons.Default.Search, "Search") } })
+                            }
                         )
                         Text(status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
