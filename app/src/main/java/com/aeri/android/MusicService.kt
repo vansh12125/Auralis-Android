@@ -2,24 +2,155 @@ package com.aeri.android
 
 import android.app.PendingIntent
 import android.content.Intent
-
+import android.net.Uri
+import android.os.Bundle
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.session.CommandButton
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionCommands
+import androidx.media3.session.SessionResult
+import com.google.common.util.concurrent.Futures
+import org.json.JSONArray
+import org.json.JSONObject
 
+private const val ACTION_REWIND = "com.auralis.action.REWIND_10"
+private const val ACTION_FORWARD = "com.auralis.action.FORWARD_10"
+private const val ACTION_REPEAT = "com.auralis.action.CYCLE_REPEAT"
+private const val ACTION_SHUFFLE = "com.auralis.action.TOGGLE_SHUFFLE"
+private const val ACTION_FAVORITE = "com.auralis.action.TOGGLE_FAVORITE"
+private const val FAVORITES_KEY = "favorites"
+
+@UnstableApi
 class MusicService : MediaSessionService() {
     private var mediaSession: MediaSession? = null
+
+    private val customActions = listOf(
+        ACTION_REWIND, ACTION_FORWARD, ACTION_REPEAT, ACTION_SHUFFLE, ACTION_FAVORITE
+    )
+
+    private fun command(action: String) = SessionCommand(action, Bundle.EMPTY)
+
+    private fun notificationButtons(): List<CommandButton> = listOf(
+        CommandButton.Builder()
+            .setDisplayName("Rewind 10 seconds")
+            .setIconResId(CommandButton.ICON_SKIP_BACK_10)
+            .setSessionCommand(command(ACTION_REWIND))
+            .build(),
+        CommandButton.Builder()
+            .setDisplayName("Repeat")
+            .setIconResId(CommandButton.ICON_REPEAT_ALL)
+            .setSessionCommand(command(ACTION_REPEAT))
+            .build(),
+        CommandButton.Builder()
+            .setDisplayName("Shuffle")
+            .setIconResId(CommandButton.ICON_SHUFFLE_ON)
+            .setSessionCommand(command(ACTION_SHUFFLE))
+            .build(),
+        CommandButton.Builder()
+            .setDisplayName("Add to favourites")
+            .setIconResId(CommandButton.ICON_HEART_UNFILLED)
+            .setSessionCommand(command(ACTION_FAVORITE))
+            .build(),
+        CommandButton.Builder()
+            .setDisplayName("Forward 10 seconds")
+            .setIconResId(CommandButton.ICON_SKIP_FORWARD_10)
+            .setSessionCommand(command(ACTION_FORWARD))
+            .build()
+    )
+
+    private val sessionCallback = object : MediaSession.Callback {
+        override fun onConnect(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo
+        ): MediaSession.ConnectionResult {
+            val commands = ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon().apply {
+                customActions.forEach { add(command(it)) }
+            }.build()
+            return MediaSession.ConnectionResult.AcceptedResultBuilder(session, controller)
+                .setAvailableSessionCommands(commands)
+                .build()
+        }
+
+        override fun onCustomCommand(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            customCommand: SessionCommand,
+            args: Bundle
+        ) = run {
+            val player = session.player
+            when (customCommand.customAction) {
+                ACTION_REWIND -> player.seekTo((player.currentPosition - 10_000L).coerceAtLeast(0L))
+                ACTION_FORWARD -> {
+                    val target = player.currentPosition + 10_000L
+                    val duration = player.duration
+                    player.seekTo(if (duration > 0L) target.coerceAtMost(duration) else target)
+                }
+                ACTION_REPEAT -> player.repeatMode = when (player.repeatMode) {
+                    Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
+                    Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
+                    else -> Player.REPEAT_MODE_OFF
+                }
+                ACTION_SHUFFLE -> player.shuffleModeEnabled = !player.shuffleModeEnabled
+                ACTION_FAVORITE -> toggleFavorite(player.currentMediaItem)
+            }
+            Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+        }
+    }
+
+    private fun toggleFavorite(item: androidx.media3.common.MediaItem?) {
+        item ?: return
+        val metadata = item.mediaMetadata
+        val uri = item.mediaId.ifBlank { item.localConfiguration?.uri?.toString().orEmpty() }
+        if (uri.isBlank()) return
+        val preferences = getSharedPreferences("aeri_player", MODE_PRIVATE)
+        val existing = runCatching {
+            JSONArray(preferences.getString(FAVORITES_KEY, "[]") ?: "[]")
+        }.getOrDefault(JSONArray())
+        val updated = JSONArray()
+        var removed = false
+        for (index in 0 until existing.length()) {
+            val entry = existing.optJSONObject(index) ?: continue
+            if (entry.optString("uri") == uri && !removed) {
+                removed = true
+            } else {
+                updated.put(entry)
+            }
+        }
+        if (!removed) {
+            val artwork = metadata.artworkUri?.toString().orEmpty()
+            updated.put(
+                JSONObject()
+                    .put("title", metadata.title?.toString().orEmpty().ifBlank { "Audio" })
+                    .put("artist", metadata.artist?.toString().orEmpty().ifBlank { "Unknown artist" })
+                    .put("uri", uri)
+                    .put("thumbnailUrl", artwork)
+                    .put("durationSeconds", (item.mediaMetadata.durationMsOrZero() / 1000L))
+                    .put("viewCount", -1L)
+                    .put("likeCount", -1L)
+                    .put("uploadDate", "")
+                    .put("description", "")
+                    .put("uploaderUrl", "")
+                    .put("uploaderVerified", false)
+                    .put("sourceLabel", metadata.albumTitle?.toString().orEmpty().ifBlank { "YouTube" })
+            )
+        }
+        preferences.edit().putString(FAVORITES_KEY, updated.toString()).apply()
+    }
+
+    private fun androidx.media3.common.MediaMetadata.durationMsOrZero(): Long = 0L
 
     @OptIn(UnstableApi::class)
     override fun onCreate() {
         super.onCreate()
 
-        // Match the HTTP identity used by NewValve's NewPipe downloader.
         val dataSourceFactory = DefaultHttpDataSource.Factory()
             .setUserAgent(NewPipeSource.USER_AGENT)
             .setAllowCrossProtocolRedirects(true)
@@ -49,6 +180,8 @@ class MusicService : MediaSessionService() {
         )
         mediaSession = MediaSession.Builder(this, player)
             .setSessionActivity(sessionActivity)
+            .setCallback(sessionCallback)
+            .setCustomLayout(notificationButtons())
             .build()
     }
 
