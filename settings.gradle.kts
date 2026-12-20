@@ -13,5 +13,5 @@ dependencyResolutionManagement {
         maven("https://jitpack.io")
     }
 }
-rootProject.name = "AeriAndroid"
+rootProject.name = "Auralis"
 include(":app")
