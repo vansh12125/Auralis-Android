@@ -1,21 +1,45 @@
 package com.aeri.android
 
 import io.github.shalva97.initNewPipe
-import org.schabi.newpipe.extractor.ServiceList
-import org.schabi.newpipe.extractor.stream.StreamInfoItem
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.schabi.newpipe.extractor.ServiceList
+import org.schabi.newpipe.extractor.stream.StreamInfo
+import org.schabi.newpipe.extractor.stream.StreamInfoItem
 
 data class OnlineTrack(
     val title: String,
     val artist: String,
-    val pageUrl: String
+    val pageUrl: String,
+    val thumbnailUrl: String = "",
+    val durationSeconds: Long = 0L,
+    val viewCount: Long = -1L,
+    val uploadDate: String = "",
+    val shortDescription: String = "",
+    val uploaderUrl: String = "",
+    val uploaderVerified: Boolean = false
+)
+
+data class ResolvedAudio(
+    val audioUrl: String,
+    val title: String,
+    val artist: String,
+    val thumbnailUrl: String,
+    val durationSeconds: Long,
+    val viewCount: Long,
+    val likeCount: Long,
+    val uploadDate: String,
+    val description: String,
+    val uploaderUrl: String,
+    val uploaderVerified: Boolean
 )
 
 object NewPipeSource {
-    const val USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; rv:78.0) Gecko/20100101 Firefox/78.0"
+    const val USER_AGENT =
+        "Mozilla/5.0 (Windows NT 10.0; rv:78.0) Gecko/20100101 Firefox/78.0"
 
-    @Volatile private var initialized = false
+    @Volatile
+    private var initialized = false
 
     @Synchronized
     private fun ensureInitialized() {
@@ -25,25 +49,60 @@ object NewPipeSource {
         }
     }
 
-    suspend fun searchYouTubeMusic(query: String): List<OnlineTrack> = withContext(Dispatchers.IO) {
-        ensureInitialized()
-        val extractor = ServiceList.YouTube.getSearchExtractor(query)
-        extractor.fetchPage()
-        extractor.initialPage.items
-            .filterIsInstance<StreamInfoItem>()
-            .map { item -> OnlineTrack(item.name, item.uploaderName, item.url) }
-            .distinctBy { it.pageUrl }
-            .take(30)
-    }
+    private fun bestThumbnail(images: List<org.schabi.newpipe.extractor.Image>): String =
+        images.maxByOrNull { image ->
+            image.width.toLong().coerceAtLeast(0L) * image.height.toLong().coerceAtLeast(0L)
+        }?.url.orEmpty()
 
-    suspend fun resolveAudio(pageUrl: String): String = withContext(Dispatchers.IO) {
-        ensureInitialized()
-        val extractor = ServiceList.YouTube.getStreamExtractor(pageUrl)
-        extractor.fetchPage()
-        extractor.audioStreams
-            .filter { it.content.startsWith("https://") || it.content.startsWith("http://") }
-            .maxByOrNull { it.averageBitrate }
-            ?.content
-            ?: throw IllegalStateException("No compatible audio stream was returned")
-    }
+    suspend fun searchYouTubeMusic(query: String): List<OnlineTrack> =
+        withContext(Dispatchers.IO) {
+            ensureInitialized()
+            val extractor = ServiceList.YouTube.getSearchExtractor(query)
+            extractor.fetchPage()
+            extractor.initialPage.items
+                .filterIsInstance<StreamInfoItem>()
+                .map { item ->
+                    OnlineTrack(
+                        title = item.name,
+                        artist = item.uploaderName,
+                        pageUrl = item.url,
+                        thumbnailUrl = bestThumbnail(item.thumbnails),
+                        durationSeconds = item.duration,
+                        viewCount = item.viewCount,
+                        uploadDate = item.textualUploadDate.orEmpty(),
+                        shortDescription = item.shortDescription.orEmpty(),
+                        uploaderUrl = item.uploaderUrl,
+                        uploaderVerified = item.isUploaderVerified
+                    )
+                }
+                .distinctBy { it.pageUrl }
+                .take(30)
+        }
+
+    suspend fun resolveTrack(pageUrl: String): ResolvedAudio =
+        withContext(Dispatchers.IO) {
+            ensureInitialized()
+            val extractor = ServiceList.YouTube.getStreamExtractor(pageUrl)
+            extractor.fetchPage()
+
+            val info = StreamInfo.getInfo(extractor)
+            val audio = extractor.audioStreams
+                .filter { it.content.startsWith("https://") || it.content.startsWith("http://") }
+                .maxByOrNull { it.averageBitrate }
+                ?: throw IllegalStateException("No compatible audio stream was returned")
+
+            ResolvedAudio(
+                audioUrl = audio.content,
+                title = info.name,
+                artist = info.uploaderName,
+                thumbnailUrl = bestThumbnail(info.thumbnails),
+                durationSeconds = info.duration,
+                viewCount = info.viewCount,
+                likeCount = info.likeCount,
+                uploadDate = info.textualUploadDate.orEmpty(),
+                description = info.description.content,
+                uploaderUrl = info.uploaderUrl,
+                uploaderVerified = info.isUploaderVerified
+            )
+        }
 }
