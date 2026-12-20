@@ -427,10 +427,10 @@ fun AeriApp() {
     var playbackSpeed by remember { mutableFloatStateOf(1f) }
     var queue by remember { mutableStateOf(emptyList<AeriTrack>()) }
     var queueIndex by remember { mutableIntStateOf(-1) }
-    var positionMs by remember { mutableLongStateOf(0L) }
-    var durationMs by remember { mutableLongStateOf(0L) }
+    val positionMsState = remember { mutableLongStateOf(0L) }
+    val durationMsState = remember { mutableLongStateOf(0L) }
     var isScrubbing by remember { mutableStateOf(false) }
-    var scrubPosition by remember { mutableFloatStateOf(0f) }
+    val scrubPositionState = remember { mutableFloatStateOf(0f) }
     var notice by remember { mutableStateOf("") }
 
     val selectedTheme = aeriThemes[themeIndex]
@@ -538,8 +538,8 @@ fun AeriApp() {
                     mediaController.prepare()
                     mediaController.play()
                     isPlaying = true
-                    positionMs = 0L
-                    durationMs = resolved.durationSeconds * 1000L
+                    positionMsState.longValue = 0L
+                    durationMsState.longValue = resolved.durationSeconds * 1000L
                     statusMessage = "Playing from " + resolved.sourceLabel
                     showFullPlayer = true
                 }
@@ -604,7 +604,7 @@ fun AeriApp() {
 
     fun seekBy(deltaMs: Long) {
         val mediaController = controller ?: return
-        val upperBound = durationMs.takeIf { it > 0L } ?: Long.MAX_VALUE
+        val upperBound = durationMsState.longValue.takeIf { it > 0L } ?: Long.MAX_VALUE
         mediaController.seekTo((mediaController.currentPosition + deltaMs).coerceIn(0L, upperBound))
     }
 
@@ -670,12 +670,12 @@ fun AeriApp() {
             if (mediaController != null) {
                 if (!isScrubbing) {
                     val nextPosition = mediaController.currentPosition.coerceAtLeast(0L)
-                    if (kotlin.math.abs(nextPosition - positionMs) >= 450L) positionMs = nextPosition
+                    if (kotlin.math.abs(nextPosition - positionMsState.longValue) >= 450L) positionMsState.longValue = nextPosition
                 }
                 val realDuration = mediaController.duration
                 val nextDuration = if (realDuration > 0L) realDuration
                 else (currentTrack?.durationSeconds ?: 0L) * 1000L
-                if (nextDuration != durationMs) durationMs = nextDuration
+                if (nextDuration != durationMsState.longValue) durationMsState.longValue = nextDuration
                 val nextPlaying = mediaController.isPlaying
                 if (nextPlaying != isPlaying) isPlaying = nextPlaying
             }
@@ -792,7 +792,8 @@ fun AeriApp() {
                             MiniPlayerBar(
                                 track = track,
                                 playing = isPlaying,
-                                progress = if (durationMs > 0L) (positionMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f,
+                                positionState = positionMsState,
+                                durationState = durationMsState,
                                 lowMemory = liteMode,
                                 onOpen = { showFullPlayer = true },
                                 onPlayPause = {
@@ -831,10 +832,10 @@ fun AeriApp() {
                         track = track,
                         playing = isPlaying,
                         loading = isLoading,
-                        positionMs = positionMs,
-                        durationMs = durationMs,
+                        positionState = positionMsState,
+                        durationState = durationMsState,
                         scrubbing = isScrubbing,
-                        scrubPosition = scrubPosition,
+                        scrubPositionState = scrubPositionState,
                         shuffleEnabled = shuffleEnabled,
                         repeatMode = repeatMode,
                         playbackSpeed = playbackSpeed,
@@ -854,9 +855,9 @@ fun AeriApp() {
                         onSeekForward = { seekBy(10_000L) },
                         onLyrics = { showFullPlayer = false; tab = 3 },
                         onSeekStart = { isScrubbing = true },
-                        onSeekChange = { scrubPosition = it },
+                        onSeekChange = { scrubPositionState.floatValue = it },
                         onSeekFinish = {
-                            controller?.seekTo((it * durationMs).toLong())
+                            controller?.seekTo((it * durationMsState.longValue).toLong())
                             isScrubbing = false
                         },
                         onShuffle = { shuffleEnabled = !shuffleEnabled },
@@ -1139,11 +1140,15 @@ private fun ArtworkView(
 private fun MiniPlayerBar(
     track: AeriTrack,
     playing: Boolean,
-    progress: Float,
+    positionState: androidx.compose.runtime.LongState,
+    durationState: androidx.compose.runtime.LongState,
     lowMemory: Boolean = false,
     onOpen: () -> Unit,
     onPlayPause: () -> Unit
-) {
+ ) {
+    val progress = if (durationState.longValue > 0L) {
+        (positionState.longValue.toFloat() / durationState.longValue).coerceIn(0f, 1f)
+    } else 0f
     Column(
         Modifier.fillMaxWidth()
             .background(MaterialTheme.colorScheme.surfaceVariant)
@@ -1701,10 +1706,10 @@ private fun FullPlayerScreen(
     track: AeriTrack,
     playing: Boolean,
     loading: Boolean,
-    positionMs: Long,
-    durationMs: Long,
+    positionState: androidx.compose.runtime.LongState,
+    durationState: androidx.compose.runtime.LongState,
     scrubbing: Boolean,
-    scrubPosition: Float,
+    scrubPositionState: androidx.compose.runtime.FloatState,
     shuffleEnabled: Boolean,
     repeatMode: Int,
     playbackSpeed: Float,
@@ -1733,7 +1738,10 @@ private fun FullPlayerScreen(
     onDescription: () -> Unit,
     onPlayQueueItem: (Int) -> Unit,
     onShare: () -> Unit
-) {
+ ) {
+    val positionMs = positionState.longValue
+    val durationMs = durationState.longValue
+    val scrubPosition = scrubPositionState.floatValue
     val progress = if (durationMs > 0L) (positionMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f
     Column(
         Modifier.fillMaxSize()
