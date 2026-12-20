@@ -23,6 +23,7 @@ data class OnlineTrack(
 
 data class ResolvedAudio(
     val audioUrl: String,
+    val videoUrl: String,
     val title: String,
     val artist: String,
     val thumbnailUrl: String,
@@ -97,9 +98,13 @@ object NewPipeSource {
                 .filter { it.content.startsWith("https://") || it.content.startsWith("http://") }
                 .maxByOrNull { it.averageBitrate }
                 ?: throw IllegalStateException("No compatible audio stream was returned")
+            val video = info.videoStreams
+                .filter { it.content.startsWith("https://") || it.content.startsWith("http://") }
+                .maxByOrNull { it.resolution.filter(Char::isDigit).toIntOrNull() ?: 0 }
 
             ResolvedAudio(
                 audioUrl = audio.content,
+                videoUrl = video?.content.orEmpty(),
                 title = info.name,
                 artist = info.uploaderName,
                 thumbnailUrl = bestThumbnail(info.thumbnails),
