@@ -1,6 +1,6 @@
 <div align="center">
 
-  <img src="docs/auralis-logo.png" alt="Auralis logo" width="240" />
+  <img src="docs/auralis-logo.webp" alt="Auralis logo" width="240" />
 
   # Auralis
 
@@ -8,12 +8,12 @@
 
   A lightweight, customizable Android music player with online discovery, queue management, offline downloads, local music, and background playback.
 
-  [![Android CI](https://github.com/vansh12125/Aeri-Android/actions/workflows/android.yml/badge.svg)](https://github.com/vansh12125/Aeri-Android/actions/workflows/android.yml)
+  [![Android CI](https://github.com/vansh12125/Auralis-Android/actions/workflows/android.yml/badge.svg)](https://github.com/vansh12125/Auralis-Android/actions/workflows/android.yml)
   [![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B-3DDC84?logo=android&logoColor=white)](https://developer.android.com/about/versions/oreo)
   [![Kotlin](https://img.shields.io/badge/Kotlin-Compose-7F52FF?logo=kotlin&logoColor=white)](https://kotlinlang.org/)
   [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 
-  **[Download APK](https://github.com/vansh12125/Aeri-Android/actions/workflows/android.yml) · [Download Source](https://github.com/vansh12125/Aeri-Android/archive/refs/heads/main.zip) · [Releases](https://github.com/vansh12125/Aeri-Android/releases)**
+  **[Download APK](https://github.com/vansh12125/Auralis-Android/actions/workflows/android.yml) · [Download Source](https://github.com/vansh12125/Auralis-Android/archive/refs/heads/main.zip) · [Releases](https://github.com/vansh12125/Auralis-Android/releases)**
 
 </div>
 
@@ -49,12 +49,12 @@ Screenshots will be added as the interface stabilizes. The logo above is the pro
 
 ### Latest development APK
 
-1. Open [GitHub Actions](https://github.com/vansh12125/Aeri-Android/actions/workflows/android.yml).
+1. Open [GitHub Actions](https://github.com/vansh12125/Auralis-Android/actions/workflows/android.yml).
 2. Select the latest successful **Android APK** workflow run.
 3. In **Artifacts**, download `auralis-debug`.
 4. Extract the ZIP and install `app-debug.apk`.
 
-GitHub Actions artifacts are temporary and may expire. For stable versioned builds, use the [Releases](https://github.com/vansh12125/Aeri-Android/releases) page. Pushing a tag named `v*` (for example, `v0.2.0`) triggers a versioned APK release. GitHub also provides the matching source archives on each release page.
+GitHub Actions artifacts are temporary and may expire. For stable versioned builds, use the [Releases](https://github.com/vansh12125/Auralis-Android/releases) page. Pushing a tag named `v*` (for example, `v0.2.0`) triggers a versioned APK release. GitHub also provides the matching source archives on each release page.
 
 The current CI package is a **debug build**, not a Play Store release. Android may ask you to allow installation from the app used to open the APK.
 
@@ -70,7 +70,7 @@ The current CI package is a **debug build**, not a Play Store release. Android m
 ### Clone
 
 ```bash
-git clone https://github.com/vansh12125/Aeri-Android.git
+git clone https://github.com/vansh12125/Auralis-Android.git
 cd Aeri-Android
 ```
 
