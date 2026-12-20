@@ -869,6 +869,18 @@ fun AeriApp() {
                     release.isNewerThanInstalled -> "Auralis ${release.versionName} is available."
                     else -> "You're using the latest version."
                 }
+                if (release != null && release.isNewerThanInstalled &&
+                    prefs(context).getString("auto_update_attempted_tag", "") != release.tagName
+                ) {
+                    prefs(context).edit().putString("auto_update_attempted_tag", release.tagName).apply()
+                    isDownloadingUpdate = true
+                    val result = runCatching { downloadAndInstallAuralisRelease(context, release) }
+                    isDownloadingUpdate = false
+                    updateStatus = result.fold(
+                        { "Downloaded Auralis ${release.versionName}. Android installer opened." },
+                        { "Update ready: ${it.message ?: "open About to retry"}" }
+                    )
+                }
             }
         }
         Scaffold(
