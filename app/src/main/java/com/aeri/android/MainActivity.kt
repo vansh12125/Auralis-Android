@@ -138,11 +138,13 @@ fun AeriApp() {
         scope.launch {
             busy = true
             status = "Preparing " + track.title
-            val playable = if (track.uri.startsWith("archive:")) {
-                runCatching { resolveArchive(track.uri.removePrefix("archive:"), track.title, track.artist) }.getOrNull()
+            val playable = if (track.uri.startsWith("youtube:")) {
+                runCatching {
+                    Track(track.title, track.artist, NewPipeSource.resolveAudio(track.uri.removePrefix("youtube:")))
+                }.getOrNull()
             } else track
             if (playable == null) {
-                status = "No playable audio file found for this upload."
+                status = "Could not resolve audio. The source may be temporarily unavailable."
             } else {
                 player?.let {
                     it.setMediaItem(MediaItem.Builder().setUri(playable.uri)
@@ -152,7 +154,7 @@ fun AeriApp() {
                     title = playable.title
                     artist = playable.artist
                     playing = true
-                    status = "Streaming from Internet Archive"
+                    status = if (track.uri.startsWith("youtube:")) "Playing via NewPipe Extractor" else "Playing local audio"
                 } ?: run { status = "Player is connecting. Try again in a moment." }
             }
             busy = false
@@ -176,7 +178,7 @@ fun AeriApp() {
             Column(Modifier.fillMaxSize().padding(padding).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 when (tab) {
                     0 -> {
-                        Text("ONLINE MUSIC", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium)
+                        Text("YOUTUBE MUSIC · NEWPIPE", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium)
                         OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), singleLine = true,
                             label = { Text("Search songs or artists") },
                             trailingIcon = {
@@ -185,13 +187,17 @@ fun AeriApp() {
                                     onClick = {
                                         scope.launch {
                                             busy = true
-                                            status = "Searching Internet Archive…"
-                                            results = runCatching { searchArchive(query.trim()) }.getOrElse {
-                                                status = "Search failed: " + (it.message ?: "network error")
+                                            status = "Searching YouTube via NewPipe…"
+                                            results = runCatching {
+                                                NewPipeSource.searchYouTubeMusic(query.trim()).map {
+                                                    Track(it.title, it.artist, "youtube:" + it.pageUrl)
+                                                }
+                                            }.getOrElse {
+                                                status = "NewPipe search failed: " + (it.message ?: "network error")
                                                 emptyList()
                                             }
-                                            if (results.isNotEmpty()) status = results.size.toString() + " results found"
-                                            else if (!status.startsWith("Search failed")) status = "No results. Try another search."
+                                            if (results.isNotEmpty()) status = results.size.toString() + " YouTube results found"
+                                            else if (!status.startsWith("NewPipe search failed")) status = "No results. Try another search."
                                             busy = false
                                         }
                                     }
@@ -211,7 +217,7 @@ fun AeriApp() {
                                     modifier = Modifier.clickable { start(track) })
                             }
                         }
-                        Text("Catalogue: Internet Archive. Upload rights and playback availability vary by item; check the item licence before use.", style = MaterialTheme.typography.bodySmall)
+                        Text("Powered by NewPipe Extractor. Playback availability depends on the source and may change.", style = MaterialTheme.typography.bodySmall)
                     }
                     1 -> {
                         Text("YOUR LIBRARY", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium)
