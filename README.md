@@ -13,7 +13,7 @@
   [![Kotlin](https://img.shields.io/badge/Kotlin-Compose-7F52FF?logo=kotlin&logoColor=white)](https://kotlinlang.org/)
   [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 
-  **[Download APK](https://github.com/vansh12125/Auralis-Android/actions/workflows/android.yml) · [Download Source](https://github.com/vansh12125/Auralis-Android/archive/refs/heads/main.zip) · [Releases](https://github.com/vansh12125/Auralis-Android/releases)**
+  **[Download Latest APK](https://github.com/vansh12125/Auralis-Android/releases/latest/download/Auralis-v0.2.1.apk) · [All Releases](https://github.com/vansh12125/Auralis-Android/releases) · [Download Source](https://github.com/vansh12125/Auralis-Android/archive/refs/heads/main.zip)**
 
 </div>
 
@@ -47,16 +47,18 @@ Screenshots will be added as the interface stabilizes. The logo above is the pro
 
 ## Download and install
 
-### Latest development APK
+### Latest version — v0.2.1
 
-1. Open [GitHub Actions](https://github.com/vansh12125/Auralis-Android/actions/workflows/android.yml).
-2. Select the latest successful **Android APK** workflow run.
-3. In **Artifacts**, download `auralis-debug`.
-4. Extract the ZIP and install `app-debug.apk`.
+**[Download Auralis v0.2.1 APK](https://github.com/vansh12125/Auralis-Android/releases/latest/download/Auralis-v0.2.1.apk)**
 
-GitHub Actions artifacts are temporary and may expire. For stable versioned builds, use the [Releases](https://github.com/vansh12125/Auralis-Android/releases) page. Pushing a tag named `v*` (for example, `v0.2.0`) triggers a versioned APK release. GitHub also provides the matching source archives on each release page.
+1. Download the APK using the link above.
+2. Open the downloaded APK on your Android device.
+3. If prompted, allow your browser or file manager to install unknown apps.
+4. Continue with the Android installation prompt.
 
-The current CI package is a **debug build**, not a Play Store release. Android may ask you to allow installation from the app used to open the APK.
+For release notes, previous versions, and GitHub's automatically generated source archives, visit the **[Auralis Releases page](https://github.com/vansh12125/Auralis-Android/releases)**.
+
+> **Build type:** This version is currently distributed as a debug APK. It is suitable for testing, but it is not a Play Store-signed production build. Android may ask you to allow installation from the app used to open the APK.
 
 ## Build from source
 
