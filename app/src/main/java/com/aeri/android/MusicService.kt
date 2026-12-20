@@ -37,29 +37,24 @@ class MusicService : MediaSessionService() {
     private fun command(action: String) = SessionCommand(action, Bundle.EMPTY)
 
     private fun notificationButtons(): List<CommandButton> = listOf(
-        CommandButton.Builder()
+        CommandButton.Builder(CommandButton.ICON_SKIP_BACK_10)
             .setDisplayName("Rewind 10 seconds")
-            .setIconResId(CommandButton.ICON_SKIP_BACK_10)
             .setSessionCommand(command(ACTION_REWIND))
             .build(),
-        CommandButton.Builder()
+        CommandButton.Builder(CommandButton.ICON_REPEAT_ALL)
             .setDisplayName("Repeat")
-            .setIconResId(CommandButton.ICON_REPEAT_ALL)
             .setSessionCommand(command(ACTION_REPEAT))
             .build(),
-        CommandButton.Builder()
+        CommandButton.Builder(CommandButton.ICON_SHUFFLE_ON)
             .setDisplayName("Shuffle")
-            .setIconResId(CommandButton.ICON_SHUFFLE_ON)
             .setSessionCommand(command(ACTION_SHUFFLE))
             .build(),
-        CommandButton.Builder()
+        CommandButton.Builder(CommandButton.ICON_HEART_UNFILLED)
             .setDisplayName("Add to favourites")
-            .setIconResId(CommandButton.ICON_HEART_UNFILLED)
             .setSessionCommand(command(ACTION_FAVORITE))
             .build(),
-        CommandButton.Builder()
+        CommandButton.Builder(CommandButton.ICON_SKIP_FORWARD_10)
             .setDisplayName("Forward 10 seconds")
-            .setIconResId(CommandButton.ICON_SKIP_FORWARD_10)
             .setSessionCommand(command(ACTION_FORWARD))
             .build()
     )
