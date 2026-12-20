@@ -78,6 +78,8 @@ private suspend fun resolveArchive(id: String, title: String, artist: String): T
     c.readTimeout = 15000
     try {
         val root = JSONObject(c.inputStream.bufferedReader().use { it.readText() })
+        val licence = root.optJSONObject("metadata")?.optString("licenseurl").orEmpty().lowercase()
+        if (!licence.contains("creativecommons.org") && !licence.contains("publicdomain")) return@withContext null
         val files = root.optJSONArray("files") ?: return@withContext null
         var filename: String? = null
         for (i in 0 until files.length()) {
