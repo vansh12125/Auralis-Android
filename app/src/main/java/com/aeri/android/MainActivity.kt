@@ -415,6 +415,7 @@ fun AeriApp() {
     var currentTrack by remember { mutableStateOf<AeriTrack?>(null) }
     var searchResults by remember { mutableStateOf(emptyList<AeriTrack>()) }
     var homeSections by remember { mutableStateOf(emptyList<Pair<String, List<AeriTrack>>>()) }
+    var homeLoaded by remember { mutableStateOf(false) }
     var localTracks by remember { mutableStateOf(readLocalTracks(context)) }
     var downloads by remember { mutableStateOf(emptyList<DownloadRecord>()) }
     var favoriteTracks by remember { mutableStateOf(readFavoriteTracks(context)) }
@@ -779,7 +780,8 @@ fun AeriApp() {
             val categories = listOf(
                 "Trending music · 2026" to "trending songs 2026",
                 "Popular music videos" to "popular music videos 2026",
-                "New music releases" to "new music releases 2026"
+                "New music releases" to "new music releases 2026",
+                "Albums & long-play mixes" to "popular full albums 2026 music mix"
             )
             val loaded = coroutineScope {
                 categories.map { (title, searchTerm) ->
@@ -788,6 +790,7 @@ fun AeriApp() {
             }
             homeSections = loaded.filter { it.second.isNotEmpty() }
         }
+        homeLoaded = true
     }
 
     LaunchedEffect(query, tab, showFullPlayer, hasSubmittedSearch, liteMode) {
@@ -976,6 +979,7 @@ fun AeriApp() {
                             showStats = showStats,
                             suggestions = suggestionTracks,
                             homeSections = homeSections,
+                            homeLoading = !homeLoaded,
                             suggestionLoading = isSuggesting,
                             showSuggestions = !hasSubmittedSearch,
                             liteMode = liteMode,
@@ -1310,6 +1314,7 @@ private fun DiscoverScreen(
     showStats: Boolean,
     suggestions: List<AeriTrack>,
     homeSections: List<Pair<String, List<AeriTrack>>>,
+    homeLoading: Boolean,
     suggestionLoading: Boolean,
     showSuggestions: Boolean,
     liteMode: Boolean,
@@ -1456,7 +1461,7 @@ private fun DiscoverScreen(
         if (results.isEmpty() && !showLiveSuggestions) {
             HomeDiscovery(
                 sections = homeSections,
-                loading = homeSections.isEmpty(),
+                loading = homeLoading,
                 lowMemory = liteMode,
                 onPlay = { section, index -> onPlayHome(section, index) },
                 onAddQueue = onAddQueue
