@@ -12,6 +12,7 @@ import android.provider.OpenableColumns
 import android.text.Html
 import android.app.PendingIntent
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -305,11 +306,11 @@ private fun enqueueAudioDownload(context: Context, track: AeriTrack): DownloadRe
         .replace(Regex("[^a-z0-9]+"), "_")
         .trim('_')
         .take(48)
-        .ifBlank { "aeri_track" }
+        .ifBlank { "auralis_track" }
     val fileName = safeName + "_" + System.currentTimeMillis() + ".m4a"
     val request = DownloadManager.Request(Uri.parse(track.streamUrl))
         .setTitle(track.title)
-        .setDescription(track.artist + " · Aeri offline music")
+        .setDescription(track.artist + " · Auralis offline music")
         .setMimeType("audio/mp4")
         .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
         .setAllowedOverMetered(true)
@@ -844,6 +845,9 @@ fun AeriApp() {
     }
 
     MaterialTheme(colorScheme = colorScheme) {
+        BackHandler(enabled = showFullPlayer) {
+            showFullPlayer = false
+        }
         Scaffold(
             containerColor = MaterialTheme.colorScheme.background,
             topBar = {
@@ -851,7 +855,7 @@ fun AeriApp() {
                     TopAppBar(
                         title = {
                             Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
-                                Text("Aeri", fontWeight = FontWeight.Bold, letterSpacing = 0.4.sp)
+                                Text("Auralis", fontWeight = FontWeight.Bold, letterSpacing = 0.4.sp)
                                 Text(
                                     "YOUR MUSIC. YOUR MOOD.",
                                     style = MaterialTheme.typography.labelSmall,
@@ -1207,7 +1211,7 @@ fun AeriApp() {
         if (notice.isNotBlank()) {
             AlertDialog(
                 onDismissRequest = { notice = "" },
-                title = { Text("Aeri") },
+                title = { Text("Auralis") },
                 text = { Text(notice) },
                 confirmButton = { TextButton(onClick = { notice = "" }) { Text("Got it") } }
             )
@@ -1659,7 +1663,7 @@ private fun LibraryScreen(
             EmptyStateCard(
                 icon = if (filter == 0) Icons.Default.LibraryMusic else Icons.Default.FavoriteBorder,
                 title = if (filter == 0) "Your library is waiting" else "No favourites yet",
-                subtitle = if (filter == 0) "Import music files from your phone. They stay available in Aeri." else "Tap the heart on a track to keep it here."
+                subtitle = if (filter == 0) "Import music files from your phone. They stay available in Auralis." else "Tap the heart on a track to keep it here."
             )
         } else {
             LazyColumn(
@@ -1779,7 +1783,7 @@ private fun ThemesScreen(
     ) {
         Spacer(Modifier.height(8.dp))
         Text("MAKE IT YOURS", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, letterSpacing = 1.5.sp)
-        Text("Tune your Aeri", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+        Text("Tune your Auralis", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
         Text("Pick a canvas, choose an accent and set up your listening layout.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
         Spacer(Modifier.height(18.dp))
         Text("COLOR THEMES", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
@@ -2178,7 +2182,7 @@ private fun LyricsScreen(
         Text("SING ALONG", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, letterSpacing = 1.5.sp)
         Text("Your lyrics", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
         Text(
-            "Paste timed LRC lyrics here. Aeri keeps them on this device.",
+            "Paste timed LRC lyrics here. Auralis keeps them on this device.",
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             style = MaterialTheme.typography.bodySmall
         )
