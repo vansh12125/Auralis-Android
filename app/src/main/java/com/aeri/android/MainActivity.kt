@@ -1,49 +1,113 @@
 package com.aeri.android
 
+import android.app.DownloadManager
 import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.os.Environment
+import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
+import coil.compose.AsyncImage
 import com.google.common.util.concurrent.MoreExecutors
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
-import java.net.HttpURLConnection
-import java.net.URLEncoder
-import java.net.URL
+import java.io.File
+import java.util.Locale
+import kotlin.random.Random
 
-private data class Track(val title: String, val artist: String, val uri: String)
-private data class AeriTheme(val name: String, val accent: Long, val bg: Long, val surface: Long)
+private const val PREFS_NAME = "aeri_player"
+private const val KEY_LOCAL_TRACKS = "local_tracks"
+private const val KEY_DOWNLOADS = "downloads"
+
+private data class AeriTrack(
+    val title: String,
+    val artist: String,
+    val uri: String,
+    val thumbnailUrl: String = "",
+    val durationSeconds: Long = 0L,
+    val viewCount: Long = -1L,
+    val likeCount: Long = -1L,
+    val uploadDate: String = "",
+    val description: String = "",
+    val uploaderUrl: String = "",
+    val uploaderVerified: Boolean = false,
+    val sourceLabel: String = "YouTube",
+    val streamUrl: String = ""
+)
+
+private data class AeriTheme(
+    val name: String,
+    val background: Long,
+    val surface: Long,
+    val accent: Long,
+    val secondary: Long,
+    val light: Boolean = false
+)
+
+private data class DownloadRecord(
+    val id: Long,
+    val fileName: String,
+    val title: String,
+    val artist: String,
+    val pageUrl: String,
+    val thumbnailUrl: String,
+    val durationSeconds: Long,
+    val status: Int = DownloadManager.STATUS_PENDING,
+    val downloadedBytes: Long = 0L,
+    val totalBytes: Long = -1L
+)
+
 private val aeriThemes = listOf(
-    AeriTheme("Violet", 0xFFB8A5FF, 0xFF101014, 0xFF1B1B22),
-    AeriTheme("AMOLED", 0xFF69E0C0, 0xFF000000, 0xFF101010),
-    AeriTheme("Ocean", 0xFF80CFFF, 0xFF07131F, 0xFF102538),
-    AeriTheme("Rose", 0xFFFF9EB5, 0xFF1A1015, 0xFF2B1A23),
-    AeriTheme("Light", 0xFF6650A4, 0xFFF7F5FC, 0xFFFFFFFF)
+    AeriTheme("Carbon", 0xFF101116, 0xFF1C1E27, 0xFFB8A5FF, 0xFF6E69A8),
+    AeriTheme("AMOLED", 0xFF000000, 0xFF111111, 0xFF72E6C2, 0xFF397D6D),
+    AeriTheme("Ocean", 0xFF081522, 0xFF12283A, 0xFF7DCBFF, 0xFF397DAA),
+    AeriTheme("Forest", 0xFF0D1914, 0xFF192A22, 0xFF9BDFAC, 0xFF477D58),
+    AeriTheme("Rose", 0xFF1B1018, 0xFF2B1B27, 0xFFFFA6C2, 0xFF9D5276),
+    AeriTheme("Sunset", 0xFF20130F, 0xFF33221B, 0xFFFFB36B, 0xFFA65C39),
+    AeriTheme("Light", 0xFFF6F4FA, 0xFFFFFFFF, 0xFF6750A4, 0xFFB8A6DB, true)
+)
+
+private val accentPalette = listOf(
+    0xFFB8A5FF, 0xFF72E6C2, 0xFF7DCBFF, 0xFFFFA6C2, 0xFFFFB36B,
+    0xFF9BDFAC, 0xFFFFD166, 0xFFFF8F80, 0xFFB4C7FF, 0xFFE3A6FF
 )
 
 class MainActivity : ComponentActivity() {
@@ -53,48 +117,177 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private suspend fun searchArchive(query: String): List<Track> = withContext(Dispatchers.IO) {
-    val q = URLEncoder.encode("mediatype:audio AND " + query, "UTF-8")
-    val url = URL("https://archive.org/advancedsearch.php?q=" + q + "&fl[]=identifier,title,creator&rows=30&page=1&output=json")
-    val c = url.openConnection() as HttpURLConnection
-    c.connectTimeout = 12000
-    c.readTimeout = 12000
-    try {
-        val root = JSONObject(c.inputStream.bufferedReader().use { it.readText() })
-        val docs = root.getJSONObject("response").getJSONArray("docs")
+private fun prefs(context: Context) = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+private fun readLocalTracks(context: Context): List<AeriTrack> {
+    val raw = prefs(context).getString(KEY_LOCAL_TRACKS, "[]") ?: "[]"
+    return runCatching {
+        val json = JSONArray(raw)
         buildList {
-            for (i in 0 until docs.length()) {
-                val d = docs.getJSONObject(i)
-                val id = d.optString("identifier")
-                if (id.isNotBlank()) add(Track(d.optString("title", id), d.optString("creator", "Internet Archive"), "archive:" + id))
+            for (index in 0 until json.length()) {
+                val item = json.optJSONObject(index) ?: continue
+                val uri = item.optString("uri")
+                if (uri.isNotBlank()) add(
+                    AeriTrack(
+                        title = item.optString("title", "Audio"),
+                        artist = "On this device",
+                        uri = uri,
+                        sourceLabel = "On this device"
+                    )
+                )
             }
         }
-    } finally { c.disconnect() }
+    }.getOrDefault(emptyList())
 }
 
-private suspend fun resolveArchive(id: String, title: String, artist: String): Track? = withContext(Dispatchers.IO) {
-    val c = URL("https://archive.org/metadata/" + id).openConnection() as HttpURLConnection
-    c.connectTimeout = 12000
-    c.readTimeout = 15000
-    try {
-        val root = JSONObject(c.inputStream.bufferedReader().use { it.readText() })
-        val licence = root.optJSONObject("metadata")?.optString("licenseurl").orEmpty().lowercase()
-        if (!licence.contains("creativecommons.org") && !licence.contains("publicdomain")) return@withContext null
-        val files = root.optJSONArray("files") ?: return@withContext null
-        var filename: String? = null
-        for (i in 0 until files.length()) {
-            val f = files.optJSONObject(i) ?: continue
-            val name = f.optString("name")
-            if ((name.endsWith(".mp3", true) || name.endsWith(".ogg", true) || name.endsWith(".m4a", true) || name.endsWith(".flac", true)) &&
-                f.optString("private") != "true" && !name.contains("spectrogram")) {
-                filename = name
-                if (name.endsWith(".mp3", true)) break
+private fun saveLocalTracks(context: Context, tracks: List<AeriTrack>) {
+    val json = JSONArray()
+    tracks.forEach { track ->
+        json.put(JSONObject().put("title", track.title).put("uri", track.uri))
+    }
+    prefs(context).edit().putString(KEY_LOCAL_TRACKS, json.toString()).apply()
+}
+
+private fun queryDownload(context: Context, id: Long): Triple<Int, Long, Long> {
+    val manager = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+    val cursor = manager.query(DownloadManager.Query().setFilterById(id)) ?: return Triple(-1, 0L, -1L)
+    cursor.use {
+        if (!it.moveToFirst()) return Triple(-1, 0L, -1L)
+        val status = it.getInt(it.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))
+        val downloaded = it.getLong(it.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR))
+        val total = it.getLong(it.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES))
+        return Triple(status, downloaded, total)
+    }
+}
+
+private fun loadDownloadRecords(context: Context): List<DownloadRecord> {
+    val raw = prefs(context).getString(KEY_DOWNLOADS, "[]") ?: "[]"
+    return runCatching {
+        val json = JSONArray(raw)
+        buildList {
+            for (index in 0 until json.length()) {
+                val item = json.optJSONObject(index) ?: continue
+                val id = item.optLong("id", -1L)
+                if (id <= 0L) continue
+                val state = queryDownload(context, id)
+                add(
+                    DownloadRecord(
+                        id = id,
+                        fileName = item.optString("fileName"),
+                        title = item.optString("title", "Audio"),
+                        artist = item.optString("artist", "Unknown artist"),
+                        pageUrl = item.optString("pageUrl"),
+                        thumbnailUrl = item.optString("thumbnailUrl"),
+                        durationSeconds = item.optLong("durationSeconds", 0L),
+                        status = state.first,
+                        downloadedBytes = state.second,
+                        totalBytes = state.third
+                    )
+                )
             }
         }
-        val file = filename ?: return@withContext null
-        val path = file.split("/").joinToString("/") { URLEncoder.encode(it, "UTF-8") }
-        Track(title, artist, "https://archive.org/download/" + id + "/" + path)
-    } finally { c.disconnect() }
+    }.getOrDefault(emptyList())
+}
+
+private fun saveDownloadRecords(context: Context, records: List<DownloadRecord>) {
+    val json = JSONArray()
+    records.forEach { item ->
+        json.put(
+            JSONObject()
+                .put("id", item.id)
+                .put("fileName", item.fileName)
+                .put("title", item.title)
+                .put("artist", item.artist)
+                .put("pageUrl", item.pageUrl)
+                .put("thumbnailUrl", item.thumbnailUrl)
+                .put("durationSeconds", item.durationSeconds)
+        )
+    }
+    prefs(context).edit().putString(KEY_DOWNLOADS, json.toString()).apply()
+}
+
+private fun enqueueAudioDownload(context: Context, track: AeriTrack): DownloadRecord {
+    require(track.streamUrl.startsWith("https://") || track.streamUrl.startsWith("http://")) {
+        "This track does not have a resolved audio URL yet."
+    }
+    val safeName = track.title.lowercase(Locale.ROOT)
+        .replace(Regex("[^a-z0-9]+"), "_")
+        .trim('_')
+        .take(48)
+        .ifBlank { "aeri_track" }
+    val fileName = safeName + "_" + System.currentTimeMillis() + ".m4a"
+    val request = DownloadManager.Request(Uri.parse(track.streamUrl))
+        .setTitle(track.title)
+        .setDescription(track.artist + " · Aeri offline music")
+        .setMimeType("audio/mp4")
+        .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+        .setAllowedOverMetered(true)
+        .setAllowedOverRoaming(false)
+        .setDestinationInExternalFilesDir(context, Environment.DIRECTORY_MUSIC, fileName)
+        .addRequestHeader("User-Agent", NewPipeSource.USER_AGENT)
+    val manager = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+    val id = manager.enqueue(request)
+    return DownloadRecord(
+        id = id,
+        fileName = fileName,
+        title = track.title,
+        artist = track.artist,
+        pageUrl = track.uri.removePrefix("youtube:"),
+        thumbnailUrl = track.thumbnailUrl,
+        durationSeconds = track.durationSeconds,
+        status = DownloadManager.STATUS_PENDING
+    )
+}
+
+private fun mergeResolved(track: AeriTrack, resolved: ResolvedAudio): AeriTrack = track.copy(
+    title = resolved.title.ifBlank { track.title },
+    artist = resolved.artist.ifBlank { track.artist },
+    thumbnailUrl = resolved.thumbnailUrl.ifBlank { track.thumbnailUrl },
+    durationSeconds = resolved.durationSeconds.takeIf { it > 0L } ?: track.durationSeconds,
+    viewCount = resolved.viewCount,
+    likeCount = resolved.likeCount,
+    uploadDate = resolved.uploadDate,
+    description = resolved.description,
+    uploaderUrl = resolved.uploaderUrl,
+    uploaderVerified = resolved.uploaderVerified,
+    streamUrl = resolved.audioUrl,
+    sourceLabel = "YouTube"
+)
+
+private fun formatCount(value: Long): String {
+    if (value < 0L) return "—"
+    return when {
+        value >= 1_000_000_000L -> String.format(Locale.US, "%.1fB", value / 1_000_000_000.0)
+        value >= 1_000_000L -> String.format(Locale.US, "%.1fM", value / 1_000_000.0)
+        value >= 1_000L -> String.format(Locale.US, "%.1fK", value / 1_000.0)
+        else -> value.toString()
+    }
+}
+
+private fun formatDuration(seconds: Long): String {
+    if (seconds <= 0L) return "—"
+    val hours = seconds / 3600L
+    val minutes = (seconds % 3600L) / 60L
+    val remaining = seconds % 60L
+    return if (hours > 0L) {
+        String.format(Locale.US, "%d:%02d:%02d", hours, minutes, remaining)
+    } else {
+        String.format(Locale.US, "%d:%02d", minutes, remaining)
+    }
+}
+
+private fun formatTime(milliseconds: Long): String {
+    val seconds = (milliseconds.coerceAtLeast(0L) / 1000L)
+    return formatDuration(seconds).let { if (it == "—") "0:00" else it }
+}
+
+private fun downloadStatusLabel(status: Int): String = when (status) {
+    DownloadManager.STATUS_PENDING -> "Waiting"
+    DownloadManager.STATUS_RUNNING -> "Downloading"
+    DownloadManager.STATUS_PAUSED -> "Paused · waiting for network"
+    DownloadManager.STATUS_SUCCESSFUL -> "Saved offline"
+    DownloadManager.STATUS_FAILED -> "Download failed"
+    else -> "Checking download"
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -102,174 +295,1330 @@ private suspend fun resolveArchive(id: String, title: String, artist: String): T
 fun AeriApp() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var player by remember { mutableStateOf<MediaController?>(null) }
-    var local by remember { mutableStateOf(listOf<Pair<String, Uri>>()) }
-    var results by remember { mutableStateOf(listOf<Track>()) }
+
+    var controller by remember { mutableStateOf<MediaController?>(null) }
+    var currentTrack by remember { mutableStateOf<AeriTrack?>(null) }
+    var searchResults by remember { mutableStateOf(emptyList<AeriTrack>()) }
+    var localTracks by remember { mutableStateOf(readLocalTracks(context)) }
+    var downloads by remember { mutableStateOf(loadDownloadRecords(context)) }
+    var favorites by remember {
+        mutableStateOf(prefs(context).getStringSet("favorites", emptySet())?.toSet() ?: emptySet())
+    }
+
     var query by remember { mutableStateOf("") }
-    var status by remember { mutableStateOf("Discover music without creating an account") }
-    var busy by remember { mutableStateOf(false) }
-    var title by remember { mutableStateOf("Welcome to Aeri") }
-    var artist by remember { mutableStateOf("") }
-    var playing by remember { mutableStateOf(false) }
-    var lyrics by remember { mutableStateOf("") }
+    var statusMessage by remember { mutableStateOf("Discover something worth replaying.") }
+    var isLoading by remember { mutableStateOf(false) }
+    var isPlaying by remember { mutableStateOf(false) }
     var tab by remember { mutableIntStateOf(0) }
-    var themeIndex by remember { mutableIntStateOf(context.getSharedPreferences("aeri", 0).getInt("theme", 0).coerceIn(0, aeriThemes.lastIndex)) }
-    val theme = aeriThemes[themeIndex]
+    var showFullPlayer by remember { mutableStateOf(false) }
+    var showQueue by remember { mutableStateOf(false) }
+    var showSpeedDialog by remember { mutableStateOf(false) }
+    var showDescription by remember { mutableStateOf(false) }
+    var showStats by remember { mutableStateOf(true) }
+    var compactRows by remember { mutableStateOf(false) }
+    var useLargeArtwork by remember { mutableStateOf(true) }
+    var showLyrics by remember { mutableStateOf(false) }
+    var lyrics by remember { mutableStateOf("") }
+    var libraryFilter by remember { mutableIntStateOf(0) }
+    var themeIndex by remember {
+        mutableIntStateOf(prefs(context).getInt("theme", 0).coerceIn(0, aeriThemes.lastIndex))
+    }
+    var accentIndex by remember {
+        mutableIntStateOf(prefs(context).getInt("accent", 0).coerceIn(0, accentPalette.lastIndex))
+    }
+    var shuffleEnabled by remember { mutableStateOf(false) }
+    var repeatMode by remember { mutableIntStateOf(0) } // 0 off, 1 all, 2 one
+    var playbackSpeed by remember { mutableFloatStateOf(1f) }
+    var queue by remember { mutableStateOf(emptyList<AeriTrack>()) }
+    var queueIndex by remember { mutableIntStateOf(-1) }
+    var positionMs by remember { mutableLongStateOf(0L) }
+    var durationMs by remember { mutableLongStateOf(0L) }
+    var isScrubbing by remember { mutableStateOf(false) }
+    var scrubPosition by remember { mutableFloatStateOf(0f) }
+    var notice by remember { mutableStateOf("") }
+
+    val selectedTheme = aeriThemes[themeIndex]
+    val accent = Color(accentPalette[accentIndex])
+    val colorScheme = if (selectedTheme.light) {
+        lightColorScheme(
+            primary = accent,
+            secondary = Color(selectedTheme.secondary),
+            background = Color(selectedTheme.background),
+            surface = Color(selectedTheme.surface),
+            surfaceVariant = Color(0xFFECE8F4),
+            onPrimary = Color(0xFF171320),
+            onBackground = Color(0xFF211D29),
+            onSurface = Color(0xFF211D29),
+            onSurfaceVariant = Color(0xFF625B6C)
+        )
+    } else {
+        darkColorScheme(
+            primary = accent,
+            secondary = Color(selectedTheme.secondary),
+            background = Color(selectedTheme.background),
+            surface = Color(selectedTheme.surface),
+            surfaceVariant = Color(selectedTheme.surface).copy(alpha = 0.78f),
+            onPrimary = Color(0xFF14121A),
+            onBackground = Color(0xFFF2EFF8),
+            onSurface = Color(0xFFF2EFF8),
+            onSurfaceVariant = Color(0xFFB3AFBD)
+        )
+    }
 
     DisposableEffect(context) {
         val token = SessionToken(context, ComponentName(context, MusicService::class.java))
         val future = MediaController.Builder(context, token).buildAsync()
-        future.addListener({ player = runCatching { future.get() }.getOrNull() }, MoreExecutors.directExecutor())
+        future.addListener(
+            { controller = runCatching { future.get() }.getOrNull() },
+            MoreExecutors.directExecutor()
+        )
         onDispose { MediaController.releaseFuture(future) }
     }
 
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        uris.forEach { uri ->
-            runCatching { context.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) }
-            val name = context.contentResolver.query(uri, null, null, null, null)?.use { c ->
-                val index = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
-                if (c.moveToFirst() && index >= 0) c.getString(index) else "Audio"
-            } ?: "Audio"
-            local = local + (name to uri)
-        }
+    fun persistTheme() {
+        prefs(context).edit().putInt("theme", themeIndex).putInt("accent", accentIndex).apply()
     }
 
-    fun start(track: Track) {
-        scope.launch {
-            busy = true
-            status = "Preparing " + track.title
-            val playable = if (track.uri.startsWith("youtube:")) {
-                runCatching {
-                    Track(track.title, track.artist, NewPipeSource.resolveAudio(track.uri.removePrefix("youtube:")))
-                }.getOrNull()
-            } else track
-            if (playable == null) {
-                status = "Could not resolve audio. The source may be temporarily unavailable."
-            } else {
-                player?.let {
-                    it.setMediaItem(MediaItem.Builder().setUri(playable.uri)
-                        .setMediaMetadata(MediaMetadata.Builder().setTitle(playable.title).setArtist(playable.artist).build()).build())
-                    it.prepare()
-                    it.play()
-                    title = playable.title
-                    artist = playable.artist
-                    playing = true
-                    status = if (track.uri.startsWith("youtube:")) "Playing via NewPipe Extractor" else "Playing local audio"
-                } ?: run { status = "Player is connecting. Try again in a moment." }
+    fun persistFavorites() {
+        prefs(context).edit().putStringSet("favorites", favorites).apply()
+    }
+
+    fun refreshDownloads() {
+        downloads = loadDownloadRecords(context)
+    }
+
+    fun playableDownloads(): List<AeriTrack> = downloads.mapNotNull { item ->
+        if (item.status != DownloadManager.STATUS_SUCCESSFUL) return@mapNotNull null
+        val base = context.getExternalFilesDir(Environment.DIRECTORY_MUSIC) ?: return@mapNotNull null
+        val file = File(base, item.fileName)
+        if (!file.exists()) return@mapNotNull null
+        AeriTrack(
+            title = item.title,
+            artist = item.artist,
+            uri = Uri.fromFile(file).toString(),
+            thumbnailUrl = item.thumbnailUrl,
+            durationSeconds = item.durationSeconds,
+            sourceLabel = "Downloaded · offline"
+        )
+    }
+
+    suspend fun resolveForPlayback(track: AeriTrack): AeriTrack {
+        if (track.uri.startsWith("youtube:")) {
+            return mergeResolved(track, NewPipeSource.resolveTrack(track.uri.removePrefix("youtube:")))
+        }
+        return track.copy(streamUrl = track.streamUrl.ifBlank { track.uri })
+    }
+
+    fun mediaItem(track: AeriTrack): MediaItem {
+        val metadata = MediaMetadata.Builder()
+            .setTitle(track.title)
+            .setDisplayTitle(track.title)
+            .setArtist(track.artist)
+            .setAlbumTitle(track.sourceLabel)
+            .setSubtitle(track.artist)
+            .apply {
+                if (track.thumbnailUrl.isNotBlank()) setArtworkUri(Uri.parse(track.thumbnailUrl))
             }
-            busy = false
+            .build()
+        return MediaItem.Builder()
+            .setMediaId(track.uri)
+            .setUri(Uri.parse(track.streamUrl))
+            .setMediaMetadata(metadata)
+            .build()
+    }
+
+    fun playCurrentQueueItem() {
+        val selected = queue.getOrNull(queueIndex) ?: return
+        scope.launch {
+            isLoading = true
+            statusMessage = "Preparing " + selected.title
+            try {
+                val resolved = resolveForPlayback(selected)
+                val mediaController = controller
+                if (mediaController == null) {
+                    statusMessage = "The player is still connecting. Tap play again."
+                } else {
+                    currentTrack = resolved
+                    mediaController.setMediaItem(mediaItem(resolved))
+                    mediaController.prepare()
+                    mediaController.play()
+                    isPlaying = true
+                    positionMs = 0L
+                    durationMs = resolved.durationSeconds * 1000L
+                    statusMessage = "Playing from " + resolved.sourceLabel
+                    showFullPlayer = true
+                }
+            } catch (error: Exception) {
+                statusMessage = error.message?.take(140) ?: "Could not load this track. Try again."
+                notice = statusMessage
+            } finally {
+                isLoading = false
+            }
         }
     }
 
-    MaterialTheme(colorScheme = if (theme.name == "Light") lightColorScheme(primary = Color(theme.accent), background = Color(theme.bg), surface = Color(theme.surface))
-        else darkColorScheme(primary = Color(theme.accent), background = Color(theme.bg), surface = Color(theme.surface))) {
+    fun playFromList(tracks: List<AeriTrack>, index: Int) {
+        if (tracks.isEmpty() || index !in tracks.indices) return
+        queue = tracks
+        queueIndex = index
+        playCurrentQueueItem()
+    }
+
+    fun skipNext() {
+        if (queue.isEmpty()) return
+        val nextIndex = when {
+            shuffleEnabled && queue.size > 1 -> {
+                var candidate = queueIndex
+                while (candidate == queueIndex) candidate = Random.nextInt(queue.size)
+                candidate
+            }
+            queueIndex < queue.lastIndex -> queueIndex + 1
+            repeatMode == 1 -> 0
+            else -> -1
+        }
+        if (nextIndex >= 0) {
+            queueIndex = nextIndex
+            playCurrentQueueItem()
+        } else {
+            isPlaying = false
+        }
+    }
+
+    fun skipPrevious() {
+        val mediaController = controller ?: return
+        if (mediaController.currentPosition > 5000L) {
+            mediaController.seekTo(0L)
+            return
+        }
+        if (queueIndex > 0) {
+            queueIndex -= 1
+            playCurrentQueueItem()
+        } else {
+            mediaController.seekTo(0L)
+        }
+    }
+
+    fun toggleFavorite(track: AeriTrack) {
+        favorites = if (favorites.contains(track.uri)) favorites - track.uri else favorites + track.uri
+        persistFavorites()
+    }
+
+    fun enqueueDownload(track: AeriTrack) {
+        if (track.sourceLabel.startsWith("Downloaded")) {
+            notice = "This track is already saved offline."
+            return
+        }
+        scope.launch {
+            isLoading = true
+            try {
+                val resolved = resolveForPlayback(track)
+                val record = enqueueAudioDownload(context, resolved)
+                downloads = downloads + record
+                saveDownloadRecords(context, downloads)
+                notice = "Download added to the queue. Android will show its progress."
+            } catch (error: Exception) {
+                notice = error.message?.take(140) ?: "Could not start the download."
+            } finally {
+                isLoading = false
+            }
+        }
+    }
+
+    fun removeDownload(item: DownloadRecord) {
+        runCatching {
+            val manager = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+            manager.remove(item.id)
+            val folder = context.getExternalFilesDir(Environment.DIRECTORY_MUSIC)
+            if (folder != null) File(folder, item.fileName).delete()
+        }
+        downloads = downloads.filterNot { it.id == item.id }
+        saveDownloadRecords(context, downloads)
+    }
+
+    val handleEnded = rememberUpdatedState(newValue = {
+        when {
+            repeatMode == 2 -> {
+                controller?.seekTo(0L)
+                controller?.play()
+            }
+            else -> skipNext()
+        }
+    })
+
+    DisposableEffect(controller) {
+        val listener = object : Player.Listener {
+            override fun onIsPlayingChanged(isPlayingNow: Boolean) {
+                isPlaying = isPlayingNow
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_ENDED) handleEnded.value()
+            }
+        }
+        controller?.addListener(listener)
+        onDispose { controller?.removeListener(listener) }
+    }
+
+    LaunchedEffect(controller) {
+        while (true) {
+            controller?.let { mediaController ->
+                if (!isScrubbing) positionMs = mediaController.currentPosition.coerceAtLeast(0L)
+                val realDuration = mediaController.duration
+                durationMs = if (realDuration > 0L) realDuration
+                else (currentTrack?.durationSeconds ?: 0L) * 1000L
+                isPlaying = mediaController.isPlaying
+            }
+            delay(450L)
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            refreshDownloads()
+            delay(1800L)
+        }
+    }
+
+    val importPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        uris.forEach { uri ->
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+            val displayName = context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                val nameColumn = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (cursor.moveToFirst() && nameColumn >= 0) cursor.getString(nameColumn) else "Audio"
+            } ?: "Audio"
+            if (localTracks.none { it.uri == uri.toString() }) {
+                localTracks = localTracks + AeriTrack(
+                    title = displayName,
+                    artist = "On this device",
+                    uri = uri.toString(),
+                    sourceLabel = "On this device"
+                )
+            }
+        }
+        saveLocalTracks(context, localTracks)
+    }
+
+    MaterialTheme(colorScheme = colorScheme) {
         Scaffold(
-            topBar = { TopAppBar(title = { Text("Aeri", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold) }) },
+            containerColor = MaterialTheme.colorScheme.background,
+            topBar = {
+                if (!showFullPlayer) {
+                    TopAppBar(
+                        title = {
+                            Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
+                                Text("Aeri", fontWeight = FontWeight.Bold, letterSpacing = 0.4.sp)
+                                Text(
+                                    "YOUR MUSIC. YOUR MOOD.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    letterSpacing = 1.5.sp
+                                )
+                            }
+                        },
+                        actions = {
+                            IconButton(
+                                enabled = currentTrack != null,
+                                onClick = { showFullPlayer = true }
+                            ) {
+                                Icon(Icons.Default.GraphicEq, contentDescription = "Open player")
+                            }
+                        },
+                        colors = TopAppBarDefaults.topAppBarColors(
+                            containerColor = MaterialTheme.colorScheme.background
+                        )
+                    )
+                }
+            },
             bottomBar = {
-                NavigationBar {
-                    val labels = listOf("Discover", "Library", "Lyrics", "Themes", "Equalizer")
-                    val icons = listOf(Icons.Default.Explore, Icons.Default.LibraryMusic, Icons.Default.MusicNote, Icons.Default.Palette, Icons.Default.Equalizer)
-                    labels.forEachIndexed { i, label ->
-                        NavigationBarItem(selected = tab == i, onClick = { tab = i }, icon = { Icon(icons[i], null) }, label = { Text(label) })
+                if (!showFullPlayer) {
+                    Column {
+                        currentTrack?.let { track ->
+                            MiniPlayerBar(
+                                track = track,
+                                playing = isPlaying,
+                                progress = if (durationMs > 0L) (positionMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f,
+                                onOpen = { showFullPlayer = true },
+                                onPlayPause = {
+                                    controller?.let {
+                                        if (it.isPlaying) it.pause() else it.play()
+                                    }
+                                }
+                            )
+                        }
+                        NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
+                            val labels = listOf("Discover", "Library", "Downloads", "Themes")
+                            val icons = listOf(
+                                Icons.Default.Explore,
+                                Icons.Default.LibraryMusic,
+                                Icons.Default.Download,
+                                Icons.Default.Palette
+                            )
+                            labels.forEachIndexed { index, label ->
+                                NavigationBarItem(
+                                    selected = tab == index,
+                                    onClick = { tab = index },
+                                    icon = { Icon(icons[index], contentDescription = label) },
+                                    label = { Text(label) }
+                                )
+                            }
+                        }
                     }
                 }
             }
         ) { padding ->
-            Column(Modifier.fillMaxSize().padding(padding).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                when (tab) {
-                    0 -> {
-                        Text("YOUTUBE MUSIC · NEWPIPE", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium)
-                        OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), singleLine = true,
-                            label = { Text("Search songs or artists") },
-                            trailingIcon = {
-                                IconButton(
-                                    enabled = query.isNotBlank() && !busy,
-                                    onClick = {
-                                        scope.launch {
-                                            busy = true
-                                            status = "Searching YouTube via NewPipe…"
-                                            results = runCatching {
-                                                NewPipeSource.searchYouTubeMusic(query.trim()).map {
-                                                    Track(it.title, it.artist, "youtube:" + it.pageUrl)
-                                                }
-                                            }.getOrElse {
-                                                status = "NewPipe search failed: " + (it.message ?: "network error")
-                                                emptyList()
-                                            }
-                                            if (results.isNotEmpty()) status = results.size.toString() + " YouTube results found"
-                                            else if (!status.startsWith("NewPipe search failed")) status = "No results. Try another search."
-                                            busy = false
+            Box(Modifier.fillMaxSize().padding(padding)) {
+                if (showFullPlayer && currentTrack != null) {
+                    val track = currentTrack!!
+                    FullPlayerScreen(
+                        track = track,
+                        playing = isPlaying,
+                        loading = isLoading,
+                        positionMs = positionMs,
+                        durationMs = durationMs,
+                        scrubbing = isScrubbing,
+                        scrubPosition = scrubPosition,
+                        shuffleEnabled = shuffleEnabled,
+                        repeatMode = repeatMode,
+                        playbackSpeed = playbackSpeed,
+                        isFavorite = favorites.contains(track.uri),
+                        showStats = showStats,
+                        largeArtwork = useLargeArtwork,
+                        expandedDescription = showDescription,
+                        queue = queue,
+                        queueIndex = queueIndex,
+                        onBack = { showFullPlayer = false },
+                        onPlayPause = {
+                            controller?.let { if (it.isPlaying) it.pause() else it.play() }
+                        },
+                        onNext = { skipNext() },
+                        onPrevious = { skipPrevious() },
+                        onSeekStart = { isScrubbing = true },
+                        onSeekChange = { scrubPosition = it },
+                        onSeekFinish = {
+                            controller?.seekTo((it * durationMs).toLong())
+                            isScrubbing = false
+                        },
+                        onShuffle = { shuffleEnabled = !shuffleEnabled },
+                        onRepeat = { repeatMode = (repeatMode + 1) % 3 },
+                        onSpeed = { showSpeedDialog = true },
+                        onFavorite = { toggleFavorite(track) },
+                        onDownload = { enqueueDownload(track) },
+                        onQueue = { showQueue = true },
+                        onDescription = { showDescription = !showDescription },
+                        onPlayQueueItem = { index -> queueIndex = index; playCurrentQueueItem() },
+                        onShare = {
+                            val send = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_TEXT, track.uri.removePrefix("youtube:"))
+                            }
+                            context.startActivity(Intent.createChooser(send, "Share track"))
+                        }
+                    )
+                } else {
+                    when (tab) {
+                        0 -> DiscoverScreen(
+                            query = query,
+                            onQueryChange = { query = it },
+                            results = searchResults,
+                            status = statusMessage,
+                            loading = isLoading,
+                            compactRows = compactRows,
+                            showStats = showStats,
+                            onSearch = {
+                                scope.launch {
+                                    isLoading = true
+                                    statusMessage = "Searching YouTube…"
+                                    try {
+                                        searchResults = NewPipeSource.searchYouTubeMusic(query.trim()).map { item ->
+                                            AeriTrack(
+                                                title = item.title,
+                                                artist = item.artist,
+                                                uri = "youtube:" + item.pageUrl,
+                                                thumbnailUrl = item.thumbnailUrl,
+                                                durationSeconds = item.durationSeconds,
+                                                viewCount = item.viewCount,
+                                                uploadDate = item.uploadDate,
+                                                description = item.shortDescription,
+                                                uploaderUrl = item.uploaderUrl,
+                                                uploaderVerified = item.uploaderVerified,
+                                                sourceLabel = "YouTube"
+                                            )
                                         }
+                                        statusMessage = if (searchResults.isEmpty()) {
+                                            "No results found. Try another search."
+                                        } else {
+                                            searchResults.size.toString() + " tracks found · tap one to listen"
+                                        }
+                                    } catch (error: Exception) {
+                                        statusMessage = error.message?.take(150) ?: "Search failed. Check your connection."
+                                    } finally {
+                                        isLoading = false
                                     }
-                                ) {
-                                    Icon(Icons.Default.Search, "Search")
                                 }
+                            },
+                            onPlay = { index -> playFromList(searchResults, index) },
+                            onDownload = { enqueueDownload(it) },
+                            onFavorite = { toggleFavorite(it) },
+                            favorites = favorites
+                        )
+                        1 -> LibraryScreen(
+                            localTracks = localTracks,
+                            favorites = favorites,
+                            favoriteTracks = (searchResults + listOfNotNull(currentTrack) + localTracks)
+                                .distinctBy { it.uri }
+                                .filter { favorites.contains(it.uri) },
+                            filter = libraryFilter,
+                            onFilterChange = { libraryFilter = it },
+                            onImport = { importPicker.launch(arrayOf("audio/*")) },
+                            onPlayLocal = { index -> playFromList(localTracks, index) },
+                            onPlayFavorite = { track ->
+                                val liked = (searchResults + listOfNotNull(currentTrack) + localTracks)
+                                    .distinctBy { it.uri }
+                                    .filter { favorites.contains(it.uri) }
+                                playFromList(liked, liked.indexOf(track).coerceAtLeast(0))
+                            },
+                            onRemoveLocal = { track ->
+                                localTracks = localTracks.filterNot { it.uri == track.uri }
+                                saveLocalTracks(context, localTracks)
                             }
                         )
-                        Text(status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-                        LazyColumn(Modifier.weight(1f)) {
-                            items(results) { track ->
-                                ListItem(headlineContent = { Text(track.title, maxLines = 1) },
-                                    supportingContent = { Text(track.artist, maxLines = 1) },
-                                    leadingContent = { Icon(Icons.Default.Public, null) },
-                                    trailingContent = { IconButton(onClick = { start(track) }) { Icon(Icons.Default.PlayArrow, "Play") } },
-                                    modifier = Modifier.clickable { start(track) })
-                            }
-                        }
-                        Text("Powered by NewPipe Extractor. Playback availability depends on the source and may change.", style = MaterialTheme.typography.bodySmall)
-                    }
-                    1 -> {
-                        Text("YOUR LIBRARY", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium)
-                        Button(onClick = { picker.launch(arrayOf("audio/*")) }, modifier = Modifier.fillMaxWidth()) { Icon(Icons.Default.Add, null); Spacer(Modifier.width(8.dp)); Text("Import audio") }
-                        LazyColumn(Modifier.weight(1f)) {
-                            items(local) { track ->
-                                ListItem(headlineContent = { Text(track.first, maxLines = 1) },
-                                    trailingContent = { IconButton(onClick = {
-                                        player?.setMediaItem(MediaItem.fromUri(track.second)); player?.prepare(); player?.play()
-                                        title = track.first; artist = "On this device"; playing = true
-                                    }) { Icon(Icons.Default.PlayArrow, "Play") } })
-                            }
-                        }
-                    }
-                    2 -> {
-                        Text("LYRICS", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium)
-                        Text("Paste LRC timed lyrics here.")
-                        OutlinedTextField(lyrics, { lyrics = it }, Modifier.fillMaxSize(), label = { Text("LRC lyrics") })
-                    }
-                    3 -> {
-                        Text("AERI THEMES", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium)
-                        aeriThemes.forEachIndexed { index, choice ->
-                            Row(Modifier.fillMaxWidth().background(Color(choice.bg), RoundedCornerShape(16.dp))
-                                .clickable {
-                                    themeIndex = index
-                                    context.getSharedPreferences("aeri", 0).edit().putInt("theme", index).apply()
-                                }.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Box(Modifier.size(34.dp).background(Color(choice.accent), RoundedCornerShape(50)))
-                                Spacer(Modifier.width(12.dp))
-                                Text(choice.name, color = if (choice.name == "Light") Color.Black else Color.White, modifier = Modifier.weight(1f))
-                                if (themeIndex == index) Icon(Icons.Default.CheckCircle, null, tint = Color(choice.accent))
-                            }
-                        }
-                    }
-                    4 -> {
-                        Text("EQUALIZER", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium)
-                        Text("The current prototype keeps the Android audio-effects screen as a placeholder. Device-specific equalizer integration is the next audio-engine task.")
-                    }
-                }
-                HorizontalDivider()
-                Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface, RoundedCornerShape(16.dp)).padding(12.dp)) {
-                    Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 1)
-                    if (artist.isNotBlank()) Text(artist, style = MaterialTheme.typography.bodySmall)
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = { player?.seekToPreviousMediaItem() }) { Icon(Icons.Default.SkipPrevious, "Previous") }
-                        FilledIconButton(onClick = { player?.let { if (it.isPlaying) { it.pause(); playing = false } else { it.play(); playing = true } } }) {
-                            Icon(if (playing) Icons.Default.Pause else Icons.Default.PlayArrow, "Play pause")
-                        }
-                        IconButton(onClick = { player?.seekToNextMediaItem() }) { Icon(Icons.Default.SkipNext, "Next") }
+                        2 -> DownloadsScreen(
+                            downloads = downloads,
+                            onPlay = { item ->
+                                val base = context.getExternalFilesDir(Environment.DIRECTORY_MUSIC)
+                                val file = base?.let { File(it, item.fileName) }
+                                if (file != null && file.exists()) {
+                                    val track = AeriTrack(
+                                        title = item.title,
+                                        artist = item.artist,
+                                        uri = Uri.fromFile(file).toString(),
+                                        thumbnailUrl = item.thumbnailUrl,
+                                        durationSeconds = item.durationSeconds,
+                                        sourceLabel = "Downloaded · offline"
+                                    )
+                                    playFromList(listOf(track), 0)
+                                } else {
+                                    notice = "This download is not finished yet."
+                                }
+                            },
+                            onDelete = { removeDownload(it) },
+                            onRefresh = { refreshDownloads() }
+                        )
+                        else -> ThemesScreen(
+                            themeIndex = themeIndex,
+                            accentIndex = accentIndex,
+                            themes = aeriThemes,
+                            accents = accentPalette,
+                            compactRows = compactRows,
+                            showStats = showStats,
+                            largeArtwork = useLargeArtwork,
+                            onTheme = {
+                                themeIndex = it
+                                persistTheme()
+                            },
+                            onAccent = {
+                                accentIndex = it
+                                persistTheme()
+                            },
+                            onCompactRows = { compactRows = it; prefs(context).edit().putBoolean("compact", it).apply() },
+                            onShowStats = { showStats = it; prefs(context).edit().putBoolean("stats", it).apply() },
+                            onLargeArtwork = { useLargeArtwork = it; prefs(context).edit().putBoolean("artwork", it).apply() }
+                        )
                     }
                 }
             }
         }
+
+        if (showQueue) {
+            AlertDialog(
+                onDismissRequest = { showQueue = false },
+                title = { Text("Up next", fontWeight = FontWeight.Bold) },
+                text = {
+                    if (queue.isEmpty()) {
+                        Text("Your play queue is empty.")
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier.heightIn(max = 420.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            items(queue.size) { index ->
+                                val item = queue[index]
+                                Row(
+                                    Modifier.fillMaxWidth()
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(
+                                            if (index == queueIndex) MaterialTheme.colorScheme.primary.copy(alpha = 0.13f)
+                                            else MaterialTheme.colorScheme.surfaceVariant
+                                        )
+                                        .clickable {
+                                            queueIndex = index
+                                            playCurrentQueueItem()
+                                            showQueue = false
+                                        }
+                                        .padding(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    ArtworkView(item.thumbnailUrl, Modifier.size(44.dp), 12.dp)
+                                    Spacer(Modifier.width(10.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(item.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
+                                        Text(item.artist, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
+                                    }
+                                    if (index == queueIndex) Icon(Icons.Default.Equalizer, null, tint = MaterialTheme.colorScheme.primary)
+                                }
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { showQueue = false }) { Text("Done") }
+                }
+            )
+        }
+
+        if (showSpeedDialog) {
+            AlertDialog(
+                onDismissRequest = { showSpeedDialog = false },
+                title = { Text("Playback speed") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        listOf(0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f).forEach { speed ->
+                            Row(
+                                Modifier.fillMaxWidth().clickable {
+                                    playbackSpeed = speed
+                                    controller?.setPlaybackSpeed(speed)
+                                    showSpeedDialog = false
+                                }.padding(vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(speed.toString() + "×", modifier = Modifier.weight(1f))
+                                if (playbackSpeed == speed) Icon(Icons.Default.Check, null, tint = MaterialTheme.colorScheme.primary)
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { showSpeedDialog = false }) { Text("Close") }
+                }
+            )
+        }
+
+        if (notice.isNotBlank()) {
+            AlertDialog(
+                onDismissRequest = { notice = "" },
+                title = { Text("Aeri") },
+                text = { Text(notice) },
+                confirmButton = { TextButton(onClick = { notice = "" }) { Text("Got it") } }
+            )
+        }
+    }
+}
+
+@Composable
+private fun ArtworkView(
+    url: String,
+    modifier: Modifier = Modifier,
+    radius: androidx.compose.ui.unit.Dp = 18.dp
+) {
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(radius))
+            .background(MaterialTheme.colorScheme.surfaceVariant),
+        contentAlignment = Alignment.Center
+    ) {
+        if (url.isNotBlank()) {
+            AsyncImage(
+                model = url,
+                contentDescription = "Track artwork",
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop
+            )
+        } else {
+            Icon(
+                Icons.Default.MusicNote,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(30.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun MiniPlayerBar(
+    track: AeriTrack,
+    playing: Boolean,
+    progress: Float,
+    onOpen: () -> Unit,
+    onPlayPause: () -> Unit
+) {
+    Column(
+        Modifier.fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .clickable(onClick = onOpen)
+    ) {
+        LinearProgressIndicator(
+            progress = { progress },
+            modifier = Modifier.fillMaxWidth().height(2.dp),
+            color = MaterialTheme.colorScheme.primary,
+            trackColor = MaterialTheme.colorScheme.surfaceVariant
+        )
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            ArtworkView(track.thumbnailUrl, Modifier.size(44.dp), 12.dp)
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(track.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
+                Text(track.artist, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+            }
+            IconButton(onClick = onPlayPause) {
+                Icon(if (playing) Icons.Default.Pause else Icons.Default.PlayArrow, contentDescription = "Play or pause")
+            }
+            IconButton(onClick = onOpen) {
+                Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Expand player")
+            }
+        }
+    }
+}
+
+@Composable
+private fun DiscoverScreen(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    results: List<AeriTrack>,
+    status: String,
+    loading: Boolean,
+    compactRows: Boolean,
+    showStats: Boolean,
+    onSearch: () -> Unit,
+    onPlay: (Int) -> Unit,
+    onDownload: (AeriTrack) -> Unit,
+    onFavorite: (AeriTrack) -> Unit,
+    favorites: Set<String>
+) {
+    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+        Spacer(Modifier.height(8.dp))
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceVariant,
+            shape = RoundedCornerShape(22.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                Modifier.padding(start = 16.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(Icons.Default.Search, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.width(10.dp))
+                androidx.compose.material3.TextField(
+                    value = query,
+                    onValueChange = onQueryChange,
+                    modifier = Modifier.weight(1f),
+                    placeholder = { Text("Songs, artists, albums…") },
+                    singleLine = true,
+                    colors = TextFieldDefaults.colors(
+                        focusedContainerColor = Color.Transparent,
+                        unfocusedContainerColor = Color.Transparent,
+                        disabledContainerColor = Color.Transparent,
+                        focusedIndicatorColor = Color.Transparent,
+                        unfocusedIndicatorColor = Color.Transparent
+                    )
+                )
+                IconButton(onClick = onSearch, enabled = query.isNotBlank() && !loading) {
+                    Icon(Icons.Default.ArrowForward, contentDescription = "Search")
+                }
+            }
+        }
+        Spacer(Modifier.height(16.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("DISCOVER", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, letterSpacing = 1.6.sp)
+                Text("Find your next repeat.", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+            }
+            Surface(shape = CircleShape, color = MaterialTheme.colorScheme.primary.copy(alpha = 0.13f)) {
+                Row(Modifier.padding(horizontal = 10.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.Public, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text("NEWPIPE", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(status, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        if (loading) {
+            Spacer(Modifier.height(10.dp))
+            LinearProgressIndicator(Modifier.fillMaxWidth())
+        }
+        if (results.isEmpty()) {
+            Spacer(Modifier.height(28.dp))
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                shape = RoundedCornerShape(26.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    Modifier.padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Box(
+                        Modifier.size(82.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Default.Headphones, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(40.dp))
+                    }
+                    Text("A little space for good music.", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text(
+                        "Search YouTube through NewPipe. Pick a result to play, add it to favourites or save an offline copy.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        } else {
+            Spacer(Modifier.height(12.dp))
+            LazyColumn(
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(bottom = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(if (compactRows) 7.dp else 10.dp)
+            ) {
+                items(results, key = { it.uri }) { track ->
+                    TrackCard(
+                        track = track,
+                        compact = compactRows,
+                        showStats = showStats,
+                        favorite = favorites.contains(track.uri),
+                        onClick = { onPlay(results.indexOf(track)) },
+                        onPlay = { onPlay(results.indexOf(track)) },
+                        onDownload = { onDownload(track) },
+                        onFavorite = { onFavorite(track) }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TrackCard(
+    track: AeriTrack,
+    compact: Boolean,
+    showStats: Boolean,
+    favorite: Boolean,
+    onClick: () -> Unit,
+    onPlay: () -> Unit,
+    onDownload: () -> Unit,
+    onFavorite: () -> Unit
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(if (compact) 16.dp else 22.dp),
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick)
+    ) {
+        Row(
+            Modifier.padding(if (compact) 9.dp else 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            ArtworkView(track.thumbnailUrl, Modifier.size(if (compact) 56.dp else 70.dp), if (compact) 13.dp else 17.dp)
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(track.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(track.artist, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                    if (track.uploaderVerified) {
+                        Spacer(Modifier.width(3.dp))
+                        Icon(Icons.Default.Verified, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(13.dp))
+                    }
+                }
+                if (showStats) {
+                    Text(
+                        listOfNotNull(
+                            if (track.viewCount >= 0L) formatCount(track.viewCount) + " views" else null,
+                            track.uploadDate.takeIf { it.isNotBlank() },
+                            formatDuration(track.durationSeconds).takeIf { it != "—" }
+                        ).joinToString("  ·  "),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                }
+            }
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                IconButton(onClick = onPlay) {
+                    Icon(Icons.Default.PlayCircle, contentDescription = "Play", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(29.dp))
+                }
+                Row {
+                    IconButton(onClick = onFavorite, modifier = Modifier.size(34.dp)) {
+                        Icon(
+                            if (favorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                            contentDescription = "Favourite",
+                            tint = if (favorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    IconButton(onClick = onDownload, modifier = Modifier.size(34.dp)) {
+                        Icon(Icons.Default.Download, contentDescription = "Download", modifier = Modifier.size(18.dp))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LibraryScreen(
+    localTracks: List<AeriTrack>,
+    favorites: Set<String>,
+    favoriteTracks: List<AeriTrack>,
+    filter: Int,
+    onFilterChange: (Int) -> Unit,
+    onImport: () -> Unit,
+    onPlayLocal: (Int) -> Unit,
+    onPlayFavorite: (AeriTrack) -> Unit,
+    onRemoveLocal: (AeriTrack) -> Unit
+) {
+    val tracks = if (filter == 0) localTracks else favoriteTracks
+    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+        Spacer(Modifier.height(8.dp))
+        Text("YOUR COLLECTION", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, letterSpacing = 1.6.sp)
+        Text("Your library", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(12.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(selected = filter == 0, onClick = { onFilterChange(0) }, label = { Text("On device") }, leadingIcon = { Icon(Icons.Default.FolderOpen, null) })
+            FilterChip(selected = filter == 1, onClick = { onFilterChange(1) }, label = { Text("Favourites (" + favorites.size + ")") }, leadingIcon = { Icon(Icons.Default.Favorite, null) })
+        }
+        if (filter == 0) {
+            Button(onClick = onImport, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(17.dp)) {
+                Icon(Icons.Default.Add, null)
+                Spacer(Modifier.width(8.dp))
+                Text("Import audio from this device")
+            }
+        }
+        if (tracks.isEmpty()) {
+            Spacer(Modifier.height(18.dp))
+            EmptyStateCard(
+                icon = if (filter == 0) Icons.Default.LibraryMusic else Icons.Default.FavoriteBorder,
+                title = if (filter == 0) "Your library is waiting" else "No favourites yet",
+                subtitle = if (filter == 0) "Import music files from your phone. They stay available in Aeri." else "Tap the heart on a track to keep it here."
+            )
+        } else {
+            LazyColumn(
+                Modifier.weight(1f),
+                contentPadding = PaddingValues(vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(9.dp)
+            ) {
+                items(tracks, key = { it.uri }) { track ->
+                    Surface(color = MaterialTheme.colorScheme.surface, shape = RoundedCornerShape(20.dp)) {
+                        Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                            ArtworkView(track.thumbnailUrl, Modifier.size(58.dp), 14.dp)
+                            Spacer(Modifier.width(11.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(track.title, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(track.artist, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                            }
+                            IconButton(onClick = {
+                                if (filter == 0) onPlayLocal(localTracks.indexOf(track)) else onPlayFavorite(track)
+                            }) { Icon(Icons.Default.PlayArrow, "Play", tint = MaterialTheme.colorScheme.primary) }
+                            if (filter == 0) {
+                                IconButton(onClick = { onRemoveLocal(track) }) {
+                                    Icon(Icons.Default.Close, "Remove from library")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DownloadsScreen(
+    downloads: List<DownloadRecord>,
+    onPlay: (DownloadRecord) -> Unit,
+    onDelete: (DownloadRecord) -> Unit,
+    onRefresh: () -> Unit
+) {
+    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+        Spacer(Modifier.height(8.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("OFFLINE LISTENING", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, letterSpacing = 1.5.sp)
+                Text("Your downloads", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+            }
+            IconButton(onClick = onRefresh) { Icon(Icons.Default.Refresh, "Refresh downloads") }
+        }
+        Text("Saved in Aeri's app-specific Music folder.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        Spacer(Modifier.height(12.dp))
+        if (downloads.isEmpty()) {
+            EmptyStateCard(
+                icon = Icons.Default.Download,
+                title = "Take your music offline",
+                subtitle = "Use the download icon on a YouTube search result or on the player. Downloads continue through Android's download service."
+            )
+        } else {
+            LazyColumn(
+                Modifier.weight(1f),
+                contentPadding = PaddingValues(bottom = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(9.dp)
+            ) {
+                items(downloads, key = { it.id }) { item ->
+                    val success = item.status == DownloadManager.STATUS_SUCCESSFUL
+                    val progress = if (item.totalBytes > 0L) {
+                        (item.downloadedBytes.toFloat() / item.totalBytes).coerceIn(0f, 1f)
+                    } else 0f
+                    Surface(color = MaterialTheme.colorScheme.surface, shape = RoundedCornerShape(20.dp)) {
+                        Row(Modifier.padding(11.dp), verticalAlignment = Alignment.CenterVertically) {
+                            ArtworkView(item.thumbnailUrl, Modifier.size(58.dp), 14.dp)
+                            Spacer(Modifier.width(11.dp))
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text(item.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
+                                Text(item.artist, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(downloadStatusLabel(item.status), style = MaterialTheme.typography.labelSmall, color = if (success) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                                if (item.status == DownloadManager.STATUS_RUNNING || item.status == DownloadManager.STATUS_PENDING) {
+                                    LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
+                                }
+                            }
+                            IconButton(onClick = { if (success) onPlay(item) }) {
+                                Icon(
+                                    if (success) Icons.Default.PlayArrow else Icons.Default.Downloading,
+                                    contentDescription = "Play downloaded track",
+                                    tint = if (success) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            IconButton(onClick = { onDelete(item) }) {
+                                Icon(Icons.Default.DeleteOutline, contentDescription = "Delete download")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ThemesScreen(
+    themeIndex: Int,
+    accentIndex: Int,
+    themes: List<AeriTheme>,
+    accents: List<Long>,
+    compactRows: Boolean,
+    showStats: Boolean,
+    largeArtwork: Boolean,
+    onTheme: (Int) -> Unit,
+    onAccent: (Int) -> Unit,
+    onCompactRows: (Boolean) -> Unit,
+    onShowStats: (Boolean) -> Unit,
+    onLargeArtwork: (Boolean) -> Unit
+) {
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)
+    ) {
+        Spacer(Modifier.height(8.dp))
+        Text("MAKE IT YOURS", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, letterSpacing = 1.5.sp)
+        Text("Tune your Aeri", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+        Text("Pick a canvas, choose an accent and set up your listening layout.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        Spacer(Modifier.height(18.dp))
+        Text("COLOR THEMES", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(9.dp))
+        themes.forEachIndexed { index, theme ->
+            Row(
+                Modifier.fillMaxWidth()
+                    .padding(bottom = 8.dp)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(Color(theme.background))
+                    .clickable { onTheme(index) }
+                    .padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(Modifier.size(34.dp).clip(CircleShape).background(Color(theme.accent)))
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(theme.name, color = if (theme.light) Color(0xFF211D29) else Color.White, fontWeight = FontWeight.SemiBold)
+                    Text(if (theme.light) "Bright and clean" else "Deep and immersive", color = if (theme.light) Color(0xFF625B6C) else Color(0xFFB8B3C2), style = MaterialTheme.typography.labelSmall)
+                }
+                if (themeIndex == index) Icon(Icons.Default.CheckCircle, null, tint = Color(theme.accent))
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        Text("ACCENT COLOR", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+        Text("Controls buttons, highlights and progress.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            accents.forEachIndexed { index, color ->
+                Box(
+                    Modifier.size(38.dp).clip(CircleShape).background(Color(color))
+                        .clickable { onAccent(index) },
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (accentIndex == index) Icon(Icons.Default.Check, null, tint = Color(0xFF17151C))
+                }
+            }
+        }
+        HorizontalDivider()
+        Spacer(Modifier.height(8.dp))
+        PreferenceSwitch("Compact search rows", "Fit more tracks on screen.", compactRows, onCompactRows)
+        PreferenceSwitch("Show track statistics", "Views, upload date and duration.", showStats, onShowStats)
+        PreferenceSwitch("Large player artwork", "Use a full-size cover on the now-playing screen.", largeArtwork, onLargeArtwork)
+        Spacer(Modifier.height(24.dp))
+    }
+}
+
+@Composable
+private fun PreferenceSwitch(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, fontWeight = FontWeight.Medium)
+            Text(subtitle, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        }
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+@Composable
+private fun EmptyStateCard(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    subtitle: String
+) {
+    Surface(color = MaterialTheme.colorScheme.surface, shape = RoundedCornerShape(25.dp), modifier = Modifier.fillMaxWidth()) {
+        Column(
+            Modifier.padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Box(
+                Modifier.size(76.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(icon, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(34.dp))
+            }
+            Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            Text(subtitle, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+        }
+    }
+}
+
+@Composable
+private fun FullPlayerScreen(
+    track: AeriTrack,
+    playing: Boolean,
+    loading: Boolean,
+    positionMs: Long,
+    durationMs: Long,
+    scrubbing: Boolean,
+    scrubPosition: Float,
+    shuffleEnabled: Boolean,
+    repeatMode: Int,
+    playbackSpeed: Float,
+    isFavorite: Boolean,
+    showStats: Boolean,
+    largeArtwork: Boolean,
+    expandedDescription: Boolean,
+    queue: List<AeriTrack>,
+    queueIndex: Int,
+    onBack: () -> Unit,
+    onPlayPause: () -> Unit,
+    onNext: () -> Unit,
+    onPrevious: () -> Unit,
+    onSeekStart: () -> Unit,
+    onSeekChange: (Float) -> Unit,
+    onSeekFinish: (Float) -> Unit,
+    onShuffle: () -> Unit,
+    onRepeat: () -> Unit,
+    onSpeed: () -> Unit,
+    onFavorite: () -> Unit,
+    onDownload: () -> Unit,
+    onQueue: () -> Unit,
+    onDescription: () -> Unit,
+    onPlayQueueItem: (Int) -> Unit,
+    onShare: () -> Unit
+) {
+    val progress = if (durationMs > 0L) (positionMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f
+    Column(
+        Modifier.fillMaxSize()
+            .background(
+                Brush.verticalGradient(
+                    listOf(
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.17f),
+                        MaterialTheme.colorScheme.background,
+                        MaterialTheme.colorScheme.background
+                    )
+                )
+            )
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 22.dp, vertical = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onBack) { Icon(Icons.Default.KeyboardArrowDown, "Close player") }
+            Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("NOW PLAYING", style = MaterialTheme.typography.labelMedium, letterSpacing = 1.7.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                Text(track.sourceLabel.uppercase(Locale.ROOT), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            IconButton(onClick = onShare) { Icon(Icons.Default.Share, "Share track") }
+        }
+        Spacer(Modifier.height(14.dp))
+        ArtworkView(
+            track.thumbnailUrl,
+            Modifier.fillMaxWidth()
+                .then(if (largeArtwork) Modifier.aspectRatio(1f) else Modifier.height(210.dp)),
+            28.dp
+        )
+        Spacer(Modifier.height(22.dp))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Text(track.title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(track.artist, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (track.uploaderVerified) {
+                        Spacer(Modifier.width(5.dp))
+                        Icon(Icons.Default.Verified, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
+                    }
+                }
+            }
+            IconButton(onClick = onFavorite) {
+                Icon(
+                    if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                    contentDescription = "Add to favourites",
+                    tint = if (isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(27.dp)
+                )
+            }
+        }
+        Spacer(Modifier.height(15.dp))
+        Slider(
+            value = if (scrubbing) scrubPosition else progress,
+            onValueChange = {
+                if (!scrubbing) onSeekStart()
+                onSeekChange(it)
+            },
+            onValueChangeFinished = { onSeekFinish(if (scrubbing) scrubPosition else progress) },
+            enabled = durationMs > 0L,
+            modifier = Modifier.fillMaxWidth()
+        )
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(formatTime(if (scrubbing) (scrubPosition * durationMs).toLong() else positionMs), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(formatTime(durationMs), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Spacer(Modifier.height(10.dp))
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = onShuffle) {
+                Icon(Icons.Default.Shuffle, "Shuffle", tint = if (shuffleEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            IconButton(onClick = onPrevious) { Icon(Icons.Default.SkipPrevious, "Previous", modifier = Modifier.size(34.dp)) }
+            FilledIconButton(
+                onClick = onPlayPause,
+                enabled = !loading,
+                modifier = Modifier.size(72.dp),
+                shape = CircleShape
+            ) {
+                if (loading) {
+                    CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 2.dp)
+                } else {
+                    Icon(if (playing) Icons.Default.Pause else Icons.Default.PlayArrow, "Play or pause", modifier = Modifier.size(38.dp))
+                }
+            }
+            IconButton(onClick = onNext) { Icon(Icons.Default.SkipNext, "Next", modifier = Modifier.size(34.dp)) }
+            IconButton(onClick = onRepeat) {
+                Icon(
+                    if (repeatMode == 2) Icons.Default.RepeatOne else Icons.Default.Repeat,
+                    "Repeat",
+                    tint = if (repeatMode > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            OutlinedButton(onClick = onQueue, modifier = Modifier.weight(1f), shape = RoundedCornerShape(15.dp)) {
+                Icon(Icons.Default.QueueMusic, null)
+                Spacer(Modifier.width(6.dp))
+                Text("Queue (" + queue.size + ")")
+            }
+            OutlinedButton(onClick = onDownload, modifier = Modifier.weight(1f), shape = RoundedCornerShape(15.dp)) {
+                Icon(Icons.Default.Download, null)
+                Spacer(Modifier.width(6.dp))
+                Text("Download")
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+            TextButton(onClick = onSpeed) {
+                Icon(Icons.Default.Speed, null)
+                Spacer(Modifier.width(5.dp))
+                Text(playbackSpeed.toString() + "× speed")
+            }
+        }
+        if (showStats) {
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                shape = RoundedCornerShape(20.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                    Text("TRACK DETAILS", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold, letterSpacing = 1.1.sp)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        DetailMetric("Views", formatCount(track.viewCount))
+                        DetailMetric("Likes", formatCount(track.likeCount))
+                        DetailMetric("Length", formatDuration(track.durationSeconds))
+                    }
+                    if (track.uploadDate.isNotBlank()) {
+                        Text("Uploaded  " + track.uploadDate, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+        }
+        if (track.description.isNotBlank()) {
+            Spacer(Modifier.height(10.dp))
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                shape = RoundedCornerShape(20.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(Modifier.padding(16.dp)) {
+                    Row(Modifier.fillMaxWidth().clickable(onClick = onDescription), verticalAlignment = Alignment.CenterVertically) {
+                        Text("About this track", modifier = Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
+                        Icon(if (expandedDescription) Icons.Default.ExpandLess else Icons.Default.ExpandMore, null)
+                    }
+                    if (expandedDescription) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(track.description, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(24.dp))
+    }
+}
+
+@Composable
+private fun DetailMetric(label: String, value: String) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(value, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+        Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
     }
 }
