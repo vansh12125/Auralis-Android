@@ -114,7 +114,7 @@ Minimum Android version: **Android 8.0 (API 26)**.
 
 Auralis is an independent project. It uses and acknowledges the work of these upstream projects:
 
-- **[NewPipe Extractor](https://github.com/TeamNewPipe/NewPipeExtractor)** — media metadata and stream extraction. Copyright and licensing remain with the NewPipe contributors; GPL-3.0-or-later.
+- **[NewPipe Extractor](https://github.com/TeamNewPipe/NewPipeExtractor)** — media metadata and stream extraction. Copyright and licensing remain with the NewPipe contributors; GPL-3.0.
 - **[NewValve](https://github.com/shalva97/NewValve)** by **shalva97** — OkHttp-backed NewPipe Extractor downloader integration. GPL-3.0.
 - **[AndroidX Media3](https://github.com/androidx/media)** by the Android Open Source Project / Google — media playback and session APIs. Apache-2.0.
 - **[Jetpack Compose](https://developer.android.com/compose)** by the Android Open Source Project / Google — declarative Android UI toolkit. Apache-2.0.
