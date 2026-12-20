@@ -6,7 +6,7 @@
 
   **Your music. Your mood. Your space.**
 
-  A lightweight, customizable Android music player with online discovery, queue management, offline downloads, local music, and background playback.
+  A lightweight, customizable Android music player with YouTube-powered discovery, queue management, offline downloads, a local music library, and background playback.
 
   [![Android CI](https://github.com/vansh12125/Auralis-Android/actions/workflows/android.yml/badge.svg)](https://github.com/vansh12125/Auralis-Android/actions/workflows/android.yml)
   [![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B-3DDC84?logo=android&logoColor=white)](https://developer.android.com/about/versions/oreo)
@@ -71,7 +71,7 @@ The current CI package is a **debug build**, not a Play Store release. Android m
 
 ```bash
 git clone https://github.com/vansh12125/Auralis-Android.git
-cd Aeri-Android
+cd Auralis-Android
 ```
 
 Open the folder in Android Studio and allow Gradle to sync. Then run the **app** configuration on an Android device or emulator.
