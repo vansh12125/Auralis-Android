@@ -433,6 +433,12 @@ fun AeriApp() {
     var isPlaying by remember { mutableStateOf(false) }
     var isVideoMode by remember { mutableStateOf(false) }
     var tab by remember { mutableIntStateOf(0) }
+    var showAbout by remember { mutableStateOf(false) }
+    var autoUpdate by remember { mutableStateOf(prefs(context).getBoolean("auto_update", true)) }
+    var updateStatus by remember { mutableStateOf("Updates are checked using GitHub Releases.") }
+    var availableUpdate by remember { mutableStateOf<ReleaseInfo?>(null) }
+    var isCheckingUpdate by remember { mutableStateOf(false) }
+    var isDownloadingUpdate by remember { mutableStateOf(false) }
     var showFullPlayer by remember { mutableStateOf(false) }
     var showDescription by remember { mutableStateOf(false) }
     var showQueue by remember { mutableStateOf(false) }
