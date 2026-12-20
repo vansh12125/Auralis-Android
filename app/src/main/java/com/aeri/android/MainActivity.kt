@@ -606,13 +606,16 @@ fun AeriApp() {
 
     fun addToQueue(track: AeriTrack, playNext: Boolean = false) {
         val safeTrack = track.copy(streamUrl = "")
-        queue = if (queue.isEmpty() || queueIndex !in queue.indices) {
-            listOfNotNull(currentTrack?.copy(streamUrl = ""), safeTrack).distinctBy { it.uri }
-        } else if (playNext) {
-            queue.toMutableList().apply { add((queueIndex + 1).coerceAtMost(size), safeTrack) }
+        val activeQueue = queue.toMutableList()
+        if (activeQueue.isEmpty() || queueIndex !in activeQueue.indices) {
+            activeQueue.clear()
+            currentTrack?.let { activeQueue.add(it.copy(streamUrl = "")) }
+            activeQueue.add(safeTrack)
         } else {
-            queue + safeTrack
+            val insertAt = if (playNext) queueIndex + 1 else activeQueue.size
+            activeQueue.add(insertAt.coerceIn(0, activeQueue.size), safeTrack)
         }
+        queue = activeQueue
         notice = if (playNext) "Added to play next" else "Added to queue"
     }
 
@@ -1036,6 +1039,7 @@ fun AeriApp() {
                             onDownload = { enqueueDownload(it) },
                             onFavorite = { toggleFavorite(it) },
                             onAddQueue = { addToQueue(it) },
+                            onPlayNext = { addToQueue(it, playNext = true) },
                             onPlayHome = { tracks, index -> playFromList(tracks, index) },
                             favorites = favorites
                         )
@@ -1362,6 +1366,7 @@ private fun DiscoverScreen(
     onDownload: (AeriTrack) -> Unit,
     onFavorite: (AeriTrack) -> Unit,
     onAddQueue: (AeriTrack) -> Unit,
+    onPlayNext: (AeriTrack) -> Unit,
     onPlayHome: (List<AeriTrack>, Int) -> Unit,
     favorites: Set<String>
 ) {
@@ -1502,7 +1507,8 @@ private fun DiscoverScreen(
                 loading = homeLoading,
                 lowMemory = liteMode,
                 onPlay = { section, index -> onPlayHome(section, index) },
-                onAddQueue = onAddQueue
+                onAddQueue = onAddQueue,
+                onPlayNext = onPlayNext
             )
         } else if (results.isNotEmpty() && !showLiveSuggestions) {
             Spacer(Modifier.height(12.dp))
@@ -1522,7 +1528,8 @@ private fun DiscoverScreen(
                         onPlay = { onPlay(index) },
                         onDownload = { onDownload(track) },
                         onFavorite = { onFavorite(track) },
-                        onAddQueue = { onAddQueue(track) }
+                        onAddQueue = { onAddQueue(track) },
+                        onPlayNext = { onPlayNext(track) }
                     )
                 }
             }
@@ -1536,7 +1543,8 @@ private fun HomeDiscovery(
     loading: Boolean,
     lowMemory: Boolean,
     onPlay: (List<AeriTrack>, Int) -> Unit,
-    onAddQueue: (AeriTrack) -> Unit
+    onAddQueue: (AeriTrack) -> Unit,
+    onPlayNext: (AeriTrack) -> Unit
 ) {
     if (loading) {
         Column(Modifier.fillMaxWidth().padding(top = 28.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -1563,6 +1571,7 @@ private fun HomeDiscovery(
                 Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     itemsIndexed(tracks, key = { _, track -> track.uri }) { index, track ->
+                        var menuExpanded by remember(track.uri) { mutableStateOf(false) }
                         Column(Modifier.width(142.dp)) {
                             Box {
                                 ArtworkView(track.thumbnailUrl, Modifier.fillMaxWidth().aspectRatio(1f), 16.dp, lowMemory)
@@ -1576,8 +1585,22 @@ private fun HomeDiscovery(
                             Text(track.title, maxLines = 2, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
                             Text(track.artist, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                IconButton(onClick = { onAddQueue(track) }, modifier = Modifier.size(34.dp)) {
-                                    Icon(Icons.Default.PlaylistAdd, contentDescription = "Add ${track.title} to queue", modifier = Modifier.size(19.dp))
+                                Box {
+                                    IconButton(onClick = { menuExpanded = true }, modifier = Modifier.size(34.dp)) {
+                                        Icon(Icons.Default.MoreVert, contentDescription = "Queue options for ${track.title}", modifier = Modifier.size(19.dp))
+                                    }
+                                    DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
+                                        DropdownMenuItem(
+                                            text = { Text("Play next") },
+                                            leadingIcon = { Icon(Icons.Default.SkipNext, null) },
+                                            onClick = { menuExpanded = false; onPlayNext(track) }
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Add to queue") },
+                                            leadingIcon = { Icon(Icons.Default.PlaylistAdd, null) },
+                                            onClick = { menuExpanded = false; onAddQueue(track) }
+                                        )
+                                    }
                                 }
                                 Text(formatDuration(track.durationSeconds), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
@@ -1600,8 +1623,10 @@ private fun TrackCard(
     onPlay: () -> Unit,
     onDownload: () -> Unit,
     onFavorite: () -> Unit,
-    onAddQueue: () -> Unit
+    onAddQueue: () -> Unit,
+    onPlayNext: () -> Unit
 ) {
+    var menuExpanded by remember(track.uri) { mutableStateOf(false) }
     Surface(
         color = MaterialTheme.colorScheme.surface,
         shape = RoundedCornerShape(if (compact) 16.dp else 22.dp),
@@ -1654,8 +1679,22 @@ private fun TrackCard(
                     IconButton(onClick = onDownload, modifier = Modifier.size(34.dp)) {
                         Icon(Icons.Default.Download, contentDescription = "Download", modifier = Modifier.size(18.dp))
                     }
-                    IconButton(onClick = onAddQueue, modifier = Modifier.size(34.dp)) {
-                        Icon(Icons.Default.PlaylistAdd, contentDescription = "Add to queue", modifier = Modifier.size(18.dp))
+                    Box {
+                        IconButton(onClick = { menuExpanded = true }, modifier = Modifier.size(34.dp)) {
+                            Icon(Icons.Default.MoreVert, contentDescription = "More track actions", modifier = Modifier.size(18.dp))
+                        }
+                        DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
+                            DropdownMenuItem(
+                                text = { Text("Play next") },
+                                leadingIcon = { Icon(Icons.Default.SkipNext, null) },
+                                onClick = { menuExpanded = false; onPlayNext() }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Add to queue") },
+                                leadingIcon = { Icon(Icons.Default.PlaylistAdd, null) },
+                                onClick = { menuExpanded = false; onAddQueue() }
+                            )
+                        }
                     }
                 }
             }
