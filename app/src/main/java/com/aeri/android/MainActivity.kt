@@ -64,6 +64,9 @@ import coil.request.CachePolicy
 import coil.request.ImageRequest
 import com.google.common.util.concurrent.MoreExecutors
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
@@ -399,6 +402,7 @@ fun AeriApp() {
     var controller by remember { mutableStateOf<MediaController?>(null) }
     var currentTrack by remember { mutableStateOf<AeriTrack?>(null) }
     var searchResults by remember { mutableStateOf(emptyList<AeriTrack>()) }
+    var homeSections by remember { mutableStateOf(emptyList<Pair<String, List<AeriTrack>>>()) }
     var localTracks by remember { mutableStateOf(readLocalTracks(context)) }
     var downloads by remember { mutableStateOf(emptyList<DownloadRecord>()) }
     var favoriteTracks by remember { mutableStateOf(readFavoriteTracks(context)) }
@@ -723,6 +727,22 @@ fun AeriApp() {
         }
     }
 
+    LaunchedEffect(Unit) {
+        runCatching {
+            val categories = listOf(
+                "Trending music · 2026" to "trending songs 2026",
+                "Popular music videos" to "popular music videos 2026",
+                "New music releases" to "new music releases 2026"
+            )
+            val loaded = coroutineScope {
+                categories.map { (title, searchTerm) ->
+                    async { title to NewPipeSource.searchYouTubeMusic(searchTerm).map(::toAeriTrack).take(12) }
+                }.awaitAll()
+            }
+            homeSections = loaded.filter { it.second.isNotEmpty() }
+        }
+    }
+
     LaunchedEffect(query, tab, showFullPlayer, hasSubmittedSearch, liteMode) {
         val normalized = query.trim()
         if (tab != 0 || showFullPlayer || hasSubmittedSearch || normalized.length < 2) {
@@ -905,6 +925,7 @@ fun AeriApp() {
                             compactRows = compactRows,
                             showStats = showStats,
                             suggestions = suggestionTracks,
+                            homeSections = homeSections,
                             suggestionLoading = isSuggesting,
                             showSuggestions = !hasSubmittedSearch,
                             liteMode = liteMode,
@@ -951,6 +972,7 @@ fun AeriApp() {
                             onDownload = { enqueueDownload(it) },
                             onFavorite = { toggleFavorite(it) },
                             onAddQueue = { addToQueue(it) },
+                            onPlayHome = { tracks, index -> playFromList(tracks, index) },
                             favorites = favorites
                         )
                         1 -> LibraryScreen(
@@ -1211,6 +1233,7 @@ private fun DiscoverScreen(
     compactRows: Boolean,
     showStats: Boolean,
     suggestions: List<AeriTrack>,
+    homeSections: List<Pair<String, List<AeriTrack>>>,
     suggestionLoading: Boolean,
     showSuggestions: Boolean,
     liteMode: Boolean,
@@ -1220,6 +1243,7 @@ private fun DiscoverScreen(
     onDownload: (AeriTrack) -> Unit,
     onFavorite: (AeriTrack) -> Unit,
     onAddQueue: (AeriTrack) -> Unit,
+    onPlayHome: (List<AeriTrack>, Int) -> Unit,
     favorites: Set<String>
 ) {
     val focusManager = LocalFocusManager.current
@@ -1354,31 +1378,13 @@ private fun DiscoverScreen(
             }
         }
         if (results.isEmpty() && !showLiveSuggestions) {
-            Spacer(Modifier.height(28.dp))
-            Surface(
-                color = MaterialTheme.colorScheme.surface,
-                shape = RoundedCornerShape(26.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    Modifier.padding(24.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Box(
-                        Modifier.size(82.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(Icons.Default.Headphones, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(40.dp))
-                    }
-                    Text("A little space for good music.", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    Text(
-                        "Search YouTube through NewPipe. Pick a result to play, add it to favourites or save an offline copy.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
+            HomeDiscovery(
+                sections = homeSections,
+                loading = homeSections.isEmpty(),
+                lowMemory = liteMode,
+                onPlay = { section, index -> onPlayHome(section, index) },
+                onAddQueue = onAddQueue
+            )
         } else if (results.isNotEmpty() && !showLiveSuggestions) {
             Spacer(Modifier.height(12.dp))
             LazyColumn(
@@ -1399,6 +1405,65 @@ private fun DiscoverScreen(
                         onFavorite = { onFavorite(track) },
                         onAddQueue = { onAddQueue(track) }
                     )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeDiscovery(
+    sections: List<Pair<String, List<AeriTrack>>>,
+    loading: Boolean,
+    lowMemory: Boolean,
+    onPlay: (List<AeriTrack>, Int) -> Unit,
+    onAddQueue: (AeriTrack) -> Unit
+) {
+    if (loading) {
+        Column(Modifier.fillMaxWidth().padding(top = 28.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            CircularProgressIndicator()
+            Spacer(Modifier.height(12.dp))
+            Text("Finding music for you…", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        return
+    }
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(top = 18.dp, bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(22.dp)
+    ) {
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("GOOD MUSIC, RIGHT NOW", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium, letterSpacing = 1.4.sp)
+                Text("Your daily soundtrack", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                Text("Discover picks from YouTube Music searches", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+            }
+        }
+        items(sections, key = { it.first }) { (title, tracks) ->
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    itemsIndexed(tracks, key = { _, track -> track.uri }) { index, track ->
+                        Column(Modifier.width(142.dp)) {
+                            Box {
+                                ArtworkView(track.thumbnailUrl, Modifier.fillMaxWidth().aspectRatio(1f), 16.dp, lowMemory)
+                                FilledIconButton(
+                                    onClick = { onPlay(tracks, index) },
+                                    modifier = Modifier.align(Alignment.BottomEnd).padding(7.dp).size(40.dp),
+                                    shape = CircleShape
+                                ) { Icon(Icons.Default.PlayArrow, contentDescription = "Play ${track.title}") }
+                            }
+                            Spacer(Modifier.height(7.dp))
+                            Text(track.title, maxLines = 2, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
+                            Text(track.artist, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(onClick = { onAddQueue(track) }, modifier = Modifier.size(34.dp)) {
+                                    Icon(Icons.Default.PlaylistAdd, contentDescription = "Add ${track.title} to queue", modifier = Modifier.size(19.dp))
+                                }
+                                Text(formatDuration(track.durationSeconds), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
                 }
             }
         }
