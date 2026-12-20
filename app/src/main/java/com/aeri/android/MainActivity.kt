@@ -1,5 +1,6 @@
 package com.aeri.android
 
+import android.app.ActivityManager
 import android.app.DownloadManager
 import android.content.ComponentName
 import android.content.Context
@@ -12,6 +13,12 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -23,6 +30,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -34,6 +43,9 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -44,8 +56,12 @@ import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import coil.compose.AsyncImage
+import coil.request.CachePolicy
+import coil.request.ImageRequest
 import com.google.common.util.concurrent.MoreExecutors
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
@@ -307,6 +323,20 @@ private fun mergeResolved(track: AeriTrack, resolved: ResolvedAudio): AeriTrack 
     sourceLabel = "YouTube"
 )
 
+private fun toAeriTrack(item: OnlineTrack): AeriTrack = AeriTrack(
+    title = item.title,
+    artist = item.artist,
+    uri = "youtube:" + item.pageUrl,
+    thumbnailUrl = item.thumbnailUrl,
+    durationSeconds = item.durationSeconds,
+    viewCount = item.viewCount,
+    uploadDate = item.uploadDate,
+    description = item.shortDescription,
+    uploaderUrl = item.uploaderUrl,
+    uploaderVerified = item.uploaderVerified,
+    sourceLabel = "YouTube"
+)
+
 private fun formatCount(value: Long): String {
     if (value < 0L) return "—"
     return when {
@@ -348,16 +378,29 @@ private fun downloadStatusLabel(status: Int): String = when (status) {
 fun AeriApp() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val activityManager = remember(context) {
+        context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+    }
+    var liteMode by remember {
+        mutableStateOf(
+            prefs(context).getBoolean("lite_mode", activityManager.isLowRamDevice)
+        )
+    }
 
     var controller by remember { mutableStateOf<MediaController?>(null) }
     var currentTrack by remember { mutableStateOf<AeriTrack?>(null) }
     var searchResults by remember { mutableStateOf(emptyList<AeriTrack>()) }
     var localTracks by remember { mutableStateOf(readLocalTracks(context)) }
-    var downloads by remember { mutableStateOf(loadDownloadRecords(context)) }
+    var downloads by remember { mutableStateOf(emptyList<DownloadRecord>()) }
     var favoriteTracks by remember { mutableStateOf(readFavoriteTracks(context)) }
-    val favorites = favoriteTracks.map { it.uri }.toSet()
+    val favorites = remember(favoriteTracks) { favoriteTracks.map { it.uri }.toSet() }
 
     var query by remember { mutableStateOf("") }
+    var suggestionTracks by remember { mutableStateOf(emptyList<AeriTrack>()) }
+    var suggestionQuery by remember { mutableStateOf("") }
+    var isSuggesting by remember { mutableStateOf(false) }
+    var hasSubmittedSearch by remember { mutableStateOf(false) }
+    var isSearching by remember { mutableStateOf(false) }
     var statusMessage by remember { mutableStateOf("Discover something worth replaying.") }
     var isLoading by remember { mutableStateOf(false) }
     var isPlaying by remember { mutableStateOf(false) }
@@ -431,7 +474,10 @@ fun AeriApp() {
     }
 
     fun refreshDownloads() {
-        downloads = loadDownloadRecords(context)
+        scope.launch {
+            val latest = withContext(Dispatchers.IO) { loadDownloadRecords(context) }
+            if (latest != downloads) downloads = latest
+        }
     }
 
     fun playableDownloads(): List<AeriTrack> = downloads.mapNotNull { item ->
@@ -616,23 +662,67 @@ fun AeriApp() {
         onDispose { controller?.removeListener(listener) }
     }
 
-    LaunchedEffect(controller) {
+    LaunchedEffect(controller, liteMode) {
         while (true) {
-            controller?.let { mediaController ->
-                if (!isScrubbing) positionMs = mediaController.currentPosition.coerceAtLeast(0L)
+            val mediaController = controller
+            if (mediaController != null) {
+                if (!isScrubbing) {
+                    val nextPosition = mediaController.currentPosition.coerceAtLeast(0L)
+                    if (kotlin.math.abs(nextPosition - positionMs) >= 450L) positionMs = nextPosition
+                }
                 val realDuration = mediaController.duration
-                durationMs = if (realDuration > 0L) realDuration
+                val nextDuration = if (realDuration > 0L) realDuration
                 else (currentTrack?.durationSeconds ?: 0L) * 1000L
-                isPlaying = mediaController.isPlaying
+                if (nextDuration != durationMs) durationMs = nextDuration
+                val nextPlaying = mediaController.isPlaying
+                if (nextPlaying != isPlaying) isPlaying = nextPlaying
             }
-            delay(450L)
+            delay(
+                when {
+                    mediaController?.isPlaying == true && liteMode -> 950L
+                    mediaController?.isPlaying == true -> 500L
+                    liteMode -> 1800L
+                    else -> 1300L
+                }
+            )
         }
     }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(tab, liteMode) {
         while (true) {
             refreshDownloads()
-            delay(1800L)
+            delay(
+                when {
+                    tab == 2 && liteMode -> 4200L
+                    tab == 2 -> 2200L
+                    liteMode -> 12000L
+                    else -> 8000L
+                }
+            )
+        }
+    }
+
+    LaunchedEffect(query, tab, showFullPlayer, hasSubmittedSearch, liteMode) {
+        val normalized = query.trim()
+        suggestionTracks = emptyList()
+        suggestionQuery = ""
+        if (tab != 0 || showFullPlayer || hasSubmittedSearch || normalized.length < 2) {
+            isSuggesting = false
+            return@LaunchedEffect
+        }
+        delay(if (liteMode) 900L else 620L)
+        isSuggesting = true
+        try {
+            val found = NewPipeSource.searchYouTubeMusic(normalized).map(::toAeriTrack)
+            if (query.trim().equals(normalized, ignoreCase = true)) {
+                suggestionTracks = found
+                suggestionQuery = normalized
+            }
+        } catch (_: Exception) {
+            suggestionTracks = emptyList()
+            suggestionQuery = normalized
+        } finally {
+            isSuggesting = false
         }
     }
 
@@ -701,6 +791,7 @@ fun AeriApp() {
                                 track = track,
                                 playing = isPlaying,
                                 progress = if (durationMs > 0L) (positionMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f,
+                                lowMemory = liteMode,
                                 onOpen = { showFullPlayer = true },
                                 onPlayPause = {
                                     controller?.let {
@@ -789,40 +880,49 @@ fun AeriApp() {
                             onQueryChange = { query = it },
                             results = searchResults,
                             status = statusMessage,
-                            loading = isLoading,
+                            loading = isSearching || isLoading,
                             compactRows = compactRows,
                             showStats = showStats,
-                            onSearch = {
-                                scope.launch {
-                                    isLoading = true
-                                    statusMessage = "Searching YouTube…"
-                                    try {
-                                        searchResults = NewPipeSource.searchYouTubeMusic(query.trim()).map { item ->
-                                            AeriTrack(
-                                                title = item.title,
-                                                artist = item.artist,
-                                                uri = "youtube:" + item.pageUrl,
-                                                thumbnailUrl = item.thumbnailUrl,
-                                                durationSeconds = item.durationSeconds,
-                                                viewCount = item.viewCount,
-                                                uploadDate = item.uploadDate,
-                                                description = item.shortDescription,
-                                                uploaderUrl = item.uploaderUrl,
-                                                uploaderVerified = item.uploaderVerified,
-                                                sourceLabel = "YouTube"
-                                            )
+                            suggestions = suggestionTracks,
+                            suggestionLoading = isSuggesting,
+                            showSuggestions = !hasSubmittedSearch,
+                            liteMode = liteMode,
+                            onSearch = { submittedQuery ->
+                                val normalized = submittedQuery.trim()
+                                if (normalized.isNotBlank()) {
+                                    hasSubmittedSearch = true
+                                    scope.launch {
+                                        isSearching = true
+                                        statusMessage = "Searching YouTube…"
+                                        try {
+                                            searchResults = if (
+                                                suggestionQuery.equals(normalized, ignoreCase = true) &&
+                                                suggestionTracks.isNotEmpty()
+                                            ) {
+                                                suggestionTracks
+                                            } else {
+                                                NewPipeSource.searchYouTubeMusic(normalized).map(::toAeriTrack)
+                                            }
+                                            statusMessage = if (searchResults.isEmpty()) {
+                                                "No results found. Try another search."
+                                            } else {
+                                                searchResults.size.toString() + " tracks found · tap one to listen"
+                                            }
+                                        } catch (error: Exception) {
+                                            statusMessage = error.message?.take(150) ?: "Search failed. Check your connection."
+                                        } finally {
+                                            isSearching = false
                                         }
-                                        statusMessage = if (searchResults.isEmpty()) {
-                                            "No results found. Try another search."
-                                        } else {
-                                            searchResults.size.toString() + " tracks found · tap one to listen"
-                                        }
-                                    } catch (error: Exception) {
-                                        statusMessage = error.message?.take(150) ?: "Search failed. Check your connection."
-                                    } finally {
-                                        isLoading = false
                                     }
                                 }
+                            },
+                            onSuggestionPlay = { index ->
+                                hasSubmittedSearch = true
+                                playFromList(suggestionTracks, index)
+                            },
+                            onQueryChange = {
+                                query = it
+                                hasSubmittedSearch = false
                             },
                             onPlay = { index -> playFromList(searchResults, index) },
                             onDownload = { enqueueDownload(it) },
@@ -882,6 +982,11 @@ fun AeriApp() {
                             compactRows = compactRows,
                             showStats = showStats,
                             largeArtwork = useLargeArtwork,
+                            liteMode = liteMode,
+                            onLiteMode = {
+                                liteMode = it
+                                prefs(context).edit().putBoolean("lite_mode", it).apply()
+                            },
                             onTheme = {
                                 themeIndex = it
                                 persistTheme()
@@ -988,7 +1093,8 @@ fun AeriApp() {
 private fun ArtworkView(
     url: String,
     modifier: Modifier = Modifier,
-    radius: androidx.compose.ui.unit.Dp = 18.dp
+    radius: androidx.compose.ui.unit.Dp = 18.dp,
+    lowMemory: Boolean = false
 ) {
     Box(
         modifier = modifier
@@ -997,8 +1103,20 @@ private fun ArtworkView(
         contentAlignment = Alignment.Center
     ) {
         if (url.isNotBlank()) {
+            val context = LocalContext.current
+            val requestSize = if (lowMemory) 256 else 480
+            val imageRequest = remember(url, lowMemory) {
+                ImageRequest.Builder(context)
+                    .data(url)
+                    .size(requestSize)
+                    .crossfade(false)
+                    .memoryCachePolicy(CachePolicy.ENABLED)
+                    .diskCachePolicy(CachePolicy.ENABLED)
+                    .networkCachePolicy(CachePolicy.ENABLED)
+                    .build()
+            }
             AsyncImage(
-                model = url,
+                model = imageRequest,
                 contentDescription = "Track artwork",
                 modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop
@@ -1019,12 +1137,14 @@ private fun MiniPlayerBar(
     track: AeriTrack,
     playing: Boolean,
     progress: Float,
+    lowMemory: Boolean = false,
     onOpen: () -> Unit,
     onPlayPause: () -> Unit
 ) {
     Column(
         Modifier.fillMaxWidth()
             .background(MaterialTheme.colorScheme.surfaceVariant)
+            .animateContentSize(animationSpec = tween(if (lowMemory) 100 else 180))
             .clickable(onClick = onOpen)
     ) {
         LinearProgressIndicator(
@@ -1037,7 +1157,7 @@ private fun MiniPlayerBar(
             Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            ArtworkView(track.thumbnailUrl, Modifier.size(44.dp), 12.dp)
+            ArtworkView(track.thumbnailUrl, Modifier.size(44.dp), 12.dp, lowMemory)
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(track.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
@@ -1062,13 +1182,29 @@ private fun DiscoverScreen(
     loading: Boolean,
     compactRows: Boolean,
     showStats: Boolean,
-    onSearch: () -> Unit,
+    suggestions: List<AeriTrack>,
+    suggestionLoading: Boolean,
+    showSuggestions: Boolean,
+    liteMode: Boolean,
+    onSearch: (String) -> Unit,
+    onSuggestionPlay: (Int) -> Unit,
     onPlay: (Int) -> Unit,
     onDownload: (AeriTrack) -> Unit,
     onFavorite: (AeriTrack) -> Unit,
     favorites: Set<String>
 ) {
-    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    fun submitSearch() {
+        val text = query.trim()
+        if (text.isNotBlank() && !loading) {
+            focusManager.clearFocus()
+            keyboardController?.hide()
+            onSearch(text)
+        }
+    }
+
+    Column(Modifier.fillMaxSize().imePadding().padding(horizontal = 16.dp)) {
         Spacer(Modifier.height(8.dp))
         Surface(
             color = MaterialTheme.colorScheme.surfaceVariant,
@@ -1085,8 +1221,10 @@ private fun DiscoverScreen(
                     value = query,
                     onValueChange = onQueryChange,
                     modifier = Modifier.weight(1f),
-                    placeholder = { Text("Songs, artists, albums…") },
+                    placeholder = { Text("Search songs, artists…") },
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { submitSearch() }),
                     colors = TextFieldDefaults.colors(
                         focusedContainerColor = Color.Transparent,
                         unfocusedContainerColor = Color.Transparent,
@@ -1095,8 +1233,67 @@ private fun DiscoverScreen(
                         unfocusedIndicatorColor = Color.Transparent
                     )
                 )
-                IconButton(onClick = onSearch, enabled = query.isNotBlank() && !loading) {
-                    Icon(Icons.Default.ArrowForward, contentDescription = "Search")
+                IconButton(onClick = { submitSearch() }, enabled = query.isNotBlank() && !loading) {
+                    Icon(Icons.Default.Search, contentDescription = "Search")
+                }
+            }
+        }
+        AnimatedVisibility(
+            visible = showSuggestions && query.trim().length >= 2 &&
+                (suggestionLoading || suggestions.isNotEmpty()),
+            enter = fadeIn(tween(if (liteMode) 90 else 170)) +
+                expandVertically(tween(if (liteMode) 90 else 170)),
+            exit = fadeOut(tween(100)) + shrinkVertically(tween(100))
+        ) {
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                shape = RoundedCornerShape(18.dp),
+                modifier = Modifier.fillMaxWidth().animateContentSize(
+                    animationSpec = tween(if (liteMode) 90 else 170)
+                )
+            ) {
+                Column(Modifier.padding(vertical = 6.dp)) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 13.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Default.ManageSearch, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(17.dp))
+                        Spacer(Modifier.width(7.dp))
+                        Text(
+                            "QUICK SUGGESTIONS",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 1.sp
+                        )
+                        Spacer(Modifier.weight(1f))
+                        if (suggestionLoading) {
+                            CircularProgressIndicator(modifier = Modifier.size(15.dp), strokeWidth = 1.8.dp)
+                        }
+                    }
+                    suggestions.take(5).forEachIndexed { index, track ->
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .clickable { onSuggestionPlay(index) }
+                                .padding(horizontal = 12.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            ArtworkView(track.thumbnailUrl, Modifier.size(40.dp), 10.dp, lowMemory = liteMode)
+                            Spacer(Modifier.width(10.dp))
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(track.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium, style = MaterialTheme.typography.bodyMedium)
+                                Text(track.artist, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
+                            }
+                            Icon(Icons.Default.PlayArrow, "Play suggestion", tint = MaterialTheme.colorScheme.primary)
+                        }
+                    }
+                    if (suggestions.isNotEmpty()) {
+                        TextButton(onClick = { submitSearch() }, modifier = Modifier.align(Alignment.End)) {
+                            Text("See all results")
+                            Spacer(Modifier.width(4.dp))
+                            Icon(Icons.Default.ArrowForward, null, modifier = Modifier.size(16.dp))
+                        }
+                    }
                 }
             }
         }
@@ -1120,7 +1317,7 @@ private fun DiscoverScreen(
             Spacer(Modifier.height(10.dp))
             LinearProgressIndicator(Modifier.fillMaxWidth())
         }
-        if (results.isEmpty()) {
+        if (results.isEmpty() && !(showSuggestions && query.trim().length >= 2)) {
             Spacer(Modifier.height(28.dp))
             Surface(
                 color = MaterialTheme.colorScheme.surface,
@@ -1146,21 +1343,22 @@ private fun DiscoverScreen(
                     )
                 }
             }
-        } else {
+        } else if (results.isNotEmpty()) {
             Spacer(Modifier.height(12.dp))
             LazyColumn(
                 modifier = Modifier.weight(1f),
                 contentPadding = PaddingValues(bottom = 20.dp),
                 verticalArrangement = Arrangement.spacedBy(if (compactRows) 7.dp else 10.dp)
             ) {
-                items(results, key = { it.uri }) { track ->
+                itemsIndexed(results, key = { _, track -> track.uri }) { index, track ->
                     TrackCard(
                         track = track,
                         compact = compactRows,
                         showStats = showStats,
                         favorite = favorites.contains(track.uri),
-                        onClick = { onPlay(results.indexOf(track)) },
-                        onPlay = { onPlay(results.indexOf(track)) },
+                        lowMemory = liteMode,
+                        onClick = { onPlay(index) },
+                        onPlay = { onPlay(index) },
                         onDownload = { onDownload(track) },
                         onFavorite = { onFavorite(track) }
                     )
@@ -1176,6 +1374,7 @@ private fun TrackCard(
     compact: Boolean,
     showStats: Boolean,
     favorite: Boolean,
+    lowMemory: Boolean = false,
     onClick: () -> Unit,
     onPlay: () -> Unit,
     onDownload: () -> Unit,
@@ -1184,13 +1383,15 @@ private fun TrackCard(
     Surface(
         color = MaterialTheme.colorScheme.surface,
         shape = RoundedCornerShape(if (compact) 16.dp else 22.dp),
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick)
+        modifier = Modifier.fillMaxWidth()
+            .animateContentSize(animationSpec = tween(if (lowMemory) 100 else 170))
+            .clickable(onClick = onClick)
     ) {
         Row(
             Modifier.padding(if (compact) 9.dp else 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            ArtworkView(track.thumbnailUrl, Modifier.size(if (compact) 56.dp else 70.dp), if (compact) 13.dp else 17.dp)
+            ArtworkView(track.thumbnailUrl, Modifier.size(if (compact) 56.dp else 70.dp), if (compact) 13.dp else 17.dp, lowMemory)
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(track.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
@@ -1378,6 +1579,8 @@ private fun ThemesScreen(
     compactRows: Boolean,
     showStats: Boolean,
     largeArtwork: Boolean,
+    liteMode: Boolean,
+    onLiteMode: (Boolean) -> Unit,
     onTheme: (Int) -> Unit,
     onAccent: (Int) -> Unit,
     onCompactRows: (Boolean) -> Unit,
@@ -1432,6 +1635,7 @@ private fun ThemesScreen(
         }
         HorizontalDivider()
         Spacer(Modifier.height(8.dp))
+        PreferenceSwitch("Lite mode", "Lower image memory use, fewer background updates and gentler animations.", liteMode, onLiteMode)
         PreferenceSwitch("Compact search rows", "Fit more tracks on screen.", compactRows, onCompactRows)
         PreferenceSwitch("Show track statistics", "Views, upload date and duration.", showStats, onShowStats)
         PreferenceSwitch("Large player artwork", "Use a full-size cover on the now-playing screen.", largeArtwork, onLargeArtwork)
