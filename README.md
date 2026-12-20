@@ -21,6 +21,8 @@
 
 ## Overview
 
+Version **0.2.3** adds a dedicated About page with README and release links, version information, and an in-app GitHub release updater.
+
 Auralis is an Android music player project built with Kotlin and Jetpack Compose. It brings online music discovery and a personal music library together in one customizable interface. Playback runs through AndroidX Media3, so music can continue while the app is in the background.
 
 > Auralis is an independent, community-style project. It is not affiliated with, endorsed by, or an official client of YouTube, YouTube Music, Spotify, or Google.
