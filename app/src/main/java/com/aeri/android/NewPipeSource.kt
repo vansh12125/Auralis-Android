@@ -6,6 +6,7 @@ import kotlinx.coroutines.withContext
 import org.schabi.newpipe.extractor.ServiceList
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
+import org.schabi.newpipe.extractor.stream.AudioTrackType
 import java.util.concurrent.ConcurrentHashMap
 
 data class OnlineTrack(
@@ -94,10 +95,25 @@ object NewPipeSource {
             extractor.fetchPage()
 
             val info = StreamInfo.getInfo(extractor)
-            val audio = extractor.audioStreams
+            val availableAudio = extractor.audioStreams
                 .filter { it.content.startsWith("https://") || it.content.startsWith("http://") }
-                .maxByOrNull { it.averageBitrate }
-                ?: throw IllegalStateException("No compatible audio stream was returned")
+
+            // Never let a higher-bitrate auto-dub replace the creator's original audio.
+            // Older/single-track extractor responses may not expose track metadata, so
+            // an unlabelled stream is accepted only when no explicit track metadata exists.
+            val originalAudio = availableAudio
+                .filter { it.audioTrackType == AudioTrackType.ORIGINAL }
+            val audio = originalAudio.maxByOrNull { it.averageBitrate }
+                ?: if (availableAudio.none { it.audioTrackType != null }) {
+                    availableAudio.maxByOrNull { it.averageBitrate }
+                } else {
+                    availableAudio
+                        .filter { it.audioTrackType == null }
+                        .maxByOrNull { it.averageBitrate }
+                }
+                ?: throw IllegalStateException(
+                    "The original audio track is unavailable for this video."
+                )
             val video = info.videoStreams
                 .filter { it.content.startsWith("https://") || it.content.startsWith("http://") }
                 .maxByOrNull { it.resolution.filter(Char::isDigit).toIntOrNull() ?: 0 }
