@@ -1103,17 +1103,28 @@ fun AeriApp() {
         if (showQueue) {
             AlertDialog(
                 onDismissRequest = { showQueue = false },
-                title = { Text("Up next", fontWeight = FontWeight.Bold) },
+                title = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Queue", fontWeight = FontWeight.Bold)
+                            Text("${queue.size} tracks · Up next", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        TextButton(onClick = {
+                            val nowPlaying = queue.getOrNull(queueIndex)
+                            queue = listOfNotNull(nowPlaying)
+                            queueIndex = if (nowPlaying == null) -1 else 0
+                        }, enabled = queue.size > 1) { Text("Clear") }
+                    }
+                },
                 text = {
                     if (queue.isEmpty()) {
-                        Text("Your play queue is empty.")
+                        Text("Your queue is empty. Add tracks from Discover or Home.")
                     } else {
                         LazyColumn(
-                            modifier = Modifier.heightIn(max = 420.dp),
+                            modifier = Modifier.heightIn(max = 440.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            items(queue.size) { index ->
-                                val item = queue[index]
+                            itemsIndexed(queue, key = { index, item -> item.uri + index }) { index, item ->
                                 Row(
                                     Modifier.fillMaxWidth()
                                         .clip(RoundedCornerShape(14.dp))
@@ -1126,16 +1137,31 @@ fun AeriApp() {
                                             playCurrentQueueItem()
                                             showQueue = false
                                         }
-                                        .padding(8.dp),
+                                        .padding(start = 8.dp, top = 7.dp, bottom = 7.dp, end = 3.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     ArtworkView(item.thumbnailUrl, Modifier.size(44.dp), 12.dp)
                                     Spacer(Modifier.width(10.dp))
                                     Column(Modifier.weight(1f)) {
                                         Text(item.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
-                                        Text(item.artist, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
+                                        Text(
+                                            if (index == queueIndex) "Now playing" else item.artist,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = if (index == queueIndex) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
                                     }
-                                    if (index == queueIndex) Icon(Icons.Default.Equalizer, null, tint = MaterialTheme.colorScheme.primary)
+                                    if (index == queueIndex) {
+                                        Icon(Icons.Default.Equalizer, null, tint = MaterialTheme.colorScheme.primary)
+                                    } else {
+                                        IconButton(onClick = {
+                                            queue = queue.toMutableList().apply { removeAt(index) }
+                                            if (index < queueIndex) queueIndex--
+                                        }) {
+                                            Icon(Icons.Default.Close, contentDescription = "Remove from queue", modifier = Modifier.size(18.dp))
+                                        }
+                                    }
                                 }
                             }
                         }
