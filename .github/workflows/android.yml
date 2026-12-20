@@ -9,6 +9,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: auralis-android-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     name: Build Auralis APK
@@ -35,6 +39,12 @@ jobs:
 
       - name: Install Android SDK packages
         run: sdkmanager "platforms;android-36" "build-tools;36.0.0"
+
+      - name: Restore stable debug signing key
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: auralis-debug-signing-v1
 
       - name: Build debug APK
         run: gradle --no-daemon assembleDebug
