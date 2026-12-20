@@ -4,7 +4,7 @@ Auralis incorporates or uses the following open-source projects and APIs. Their 
 
 | Project | Author / maintainer | Purpose | License |
 |---|---|---|---|
-| [NewPipe Extractor](https://github.com/TeamNewPipe/NewPipeExtractor) | TeamNewPipe contributors | Metadata and stream extraction | GPL-3.0-or-later |
+| [NewPipe Extractor](https://github.com/TeamNewPipe/NewPipeExtractor) | TeamNewPipe contributors | Metadata and stream extraction | GPL-3.0 |
 | [NewValve](https://github.com/shalva97/NewValve) | shalva97 | OkHttp downloader integration for NewPipe Extractor | GPL-3.0 |
 | [AndroidX Media3](https://github.com/androidx/media) | Android Open Source Project / Google | ExoPlayer, MediaSession and media UI | Apache-2.0 |
 | [Jetpack Compose](https://developer.android.com/compose) | Android Open Source Project / Google | UI toolkit | Apache-2.0 |
