@@ -70,6 +70,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.MutableStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -135,14 +136,20 @@ private val accentPalette = listOf(
 )
 
 class MainActivity : ComponentActivity() {
+    companion object {
+        val openPlayerRequests = MutableStateFlow(0)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (intent.getBooleanExtra("open_player", false)) openPlayerRequests.value++
         setContent { AeriApp() }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        if (intent.getBooleanExtra("open_player", false)) openPlayerRequests.value++
     }
 }
 
@@ -390,6 +397,7 @@ private fun downloadStatusLabel(status: Int): String = when (status) {
 fun AeriApp() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val openPlayerRequest by MainActivity.openPlayerRequests.collectAsState()
     val activityManager = remember(context) {
         context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
     }
@@ -480,6 +488,24 @@ fun AeriApp() {
             MoreExecutors.directExecutor()
         )
         onDispose { MediaController.releaseFuture(future) }
+    }
+
+    LaunchedEffect(openPlayerRequest, controller) {
+        if (openPlayerRequest > 0) {
+            val item = controller?.currentMediaItem
+            if (item != null) {
+                val metadata = item.mediaMetadata
+                currentTrack = AeriTrack(
+                    title = metadata.title?.toString().orEmpty().ifBlank { "Now playing" },
+                    artist = metadata.artist?.toString().orEmpty(),
+                    uri = item.mediaId,
+                    thumbnailUrl = metadata.artworkUri?.toString().orEmpty(),
+                    streamUrl = item.localConfiguration?.uri?.toString().orEmpty(),
+                    sourceLabel = metadata.albumTitle?.toString().orEmpty().ifBlank { "YouTube" }
+                )
+                showFullPlayer = true
+            }
+        }
     }
 
     fun persistTheme() {
@@ -751,7 +777,7 @@ fun AeriApp() {
         }
         suggestionTracks = emptyList()
         suggestionQuery = ""
-        delay(if (liteMode) 900L else 620L)
+        delay(if (liteMode) 480L else 340L)
         isSuggesting = true
         try {
             val found = NewPipeSource.searchYouTubeMusic(normalized).map(::toAeriTrack)
