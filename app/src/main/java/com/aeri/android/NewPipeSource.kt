@@ -6,6 +6,7 @@ import kotlinx.coroutines.withContext
 import org.schabi.newpipe.extractor.ServiceList
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
+import java.util.concurrent.ConcurrentHashMap
 
 data class OnlineTrack(
     val title: String,
@@ -40,6 +41,7 @@ object NewPipeSource {
 
     @Volatile
     private var initialized = false
+    private val searchCache = ConcurrentHashMap<String, List<OnlineTrack>>()
 
     @Synchronized
     private fun ensureInitialized() {
@@ -56,10 +58,12 @@ object NewPipeSource {
 
     suspend fun searchYouTubeMusic(query: String): List<OnlineTrack> =
         withContext(Dispatchers.IO) {
+            val key = query.trim().lowercase()
+            searchCache[key]?.let { return@withContext it }
             ensureInitialized()
             val extractor = ServiceList.YouTube.getSearchExtractor(query)
             extractor.fetchPage()
-            extractor.initialPage.items
+            val tracks = extractor.initialPage.items
                 .filterIsInstance<StreamInfoItem>()
                 .map { item ->
                     OnlineTrack(
@@ -77,6 +81,9 @@ object NewPipeSource {
                 }
                 .distinctBy { it.pageUrl }
                 .take(30)
+            if (searchCache.size > 80) searchCache.clear()
+            searchCache[key] = tracks
+            tracks
         }
 
     suspend fun resolveTrack(pageUrl: String): ResolvedAudio =
