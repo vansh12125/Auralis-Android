@@ -885,10 +885,16 @@ fun AeriApp() {
                             MiniPlayerBar(
                                 track = track,
                                 playing = isPlaying,
+                                isFavorite = favorites.contains(track.uri),
+                                repeatMode = repeatMode,
                                 positionState = positionMsState,
                                 durationState = durationMsState,
                                 lowMemory = liteMode,
                                 onOpen = { showFullPlayer = true },
+                                onFavorite = { toggleFavorite(track) },
+                                onReplay = { seekBy(-10_000L) },
+                                onNext = { skipNext() },
+                                onRepeat = { repeatMode = (repeatMode + 1) % 3 },
                                 onPlayPause = {
                                     controller?.let {
                                         if (it.isPlaying) it.pause() else it.play()
@@ -897,7 +903,7 @@ fun AeriApp() {
                             )
                         }
                         NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
-                            val labels = listOf("Discover", "Library", "Downloads", "Lyrics", "Themes")
+                            val labels = listOf("Home", "Library", "Offline", "Lyrics", "Themes")
                             val icons = listOf(
                                 Icons.Default.Explore,
                                 Icons.Default.LibraryMusic,
@@ -1266,10 +1272,16 @@ private fun ArtworkView(
 private fun MiniPlayerBar(
     track: AeriTrack,
     playing: Boolean,
+    isFavorite: Boolean,
+    repeatMode: Int,
     positionState: androidx.compose.runtime.LongState,
     durationState: androidx.compose.runtime.LongState,
     lowMemory: Boolean = false,
     onOpen: () -> Unit,
+    onFavorite: () -> Unit,
+    onReplay: () -> Unit,
+    onNext: () -> Unit,
+    onRepeat: () -> Unit,
     onPlayPause: () -> Unit
  ) {
     val progress = if (durationState.longValue > 0L) {
@@ -1279,7 +1291,6 @@ private fun MiniPlayerBar(
         Modifier.fillMaxWidth()
             .background(MaterialTheme.colorScheme.surfaceVariant)
             .animateContentSize(animationSpec = tween(if (lowMemory) 100 else 180))
-            .clickable(onClick = onOpen)
     ) {
         LinearProgressIndicator(
             progress = { progress },
@@ -1288,22 +1299,45 @@ private fun MiniPlayerBar(
             trackColor = MaterialTheme.colorScheme.surfaceVariant
         )
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            ArtworkView(track.thumbnailUrl, Modifier.size(44.dp), 12.dp, lowMemory)
-            Spacer(Modifier.width(10.dp))
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(track.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
-                Text(track.artist, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+            ArtworkView(track.thumbnailUrl, Modifier.size(42.dp).clickable(onClick = onOpen), 11.dp, lowMemory)
+            Spacer(Modifier.width(8.dp))
+            Column(
+                Modifier.weight(1f).clickable(onClick = onOpen),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(track.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodySmall)
+                Text(track.artist, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
             }
-            IconButton(onClick = onPlayPause) {
-                Icon(if (playing) Icons.Default.Pause else Icons.Default.PlayArrow, contentDescription = "Play or pause")
-            }
-            IconButton(onClick = onOpen) {
-                Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Expand player")
-            }
+            MiniPlayerAction(Icons.Default.Favorite.takeIf { isFavorite } ?: Icons.Default.FavoriteBorder, "Favourite", onFavorite, if (isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+            MiniPlayerAction(Icons.Default.Replay10, "Replay 10 seconds", onReplay)
+            MiniPlayerAction(Icons.Default.SkipNext, "Next track", onNext)
+            MiniPlayerAction(
+                if (repeatMode == 2) Icons.Default.RepeatOne else Icons.Default.Repeat,
+                when (repeatMode) { 1 -> "Loop queue"; 2 -> "Loop track"; else -> "Loop off" },
+                onRepeat,
+                if (repeatMode > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            MiniPlayerAction(if (playing) Icons.Default.Pause else Icons.Default.PlayArrow, "Play or pause", onPlayPause)
+            MiniPlayerAction(Icons.Default.KeyboardArrowUp, "Expand player", onOpen)
         }
+    }
+}
+
+@Composable
+private fun MiniPlayerAction(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    description: String,
+    onClick: () -> Unit,
+    tint: Color = MaterialTheme.colorScheme.onSurface
+) {
+    Box(
+        Modifier.size(34.dp).clip(CircleShape).clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(icon, contentDescription = description, tint = tint, modifier = Modifier.size(20.dp))
     }
 }
 
