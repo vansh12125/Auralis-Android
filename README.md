@@ -1,1 +1,145 @@
-# Aeri-Android
+<div align="center">
+
+  <img src="docs/auralis-logo.png" alt="Auralis logo" width="240" />
+
+  # Auralis
+
+  **Your music. Your mood. Your space.**
+
+  A lightweight, customizable Android music player with online discovery, queue management, offline downloads, local music, and background playback.
+
+  [![Android CI](https://github.com/vansh12125/Aeri-Android/actions/workflows/android.yml/badge.svg)](https://github.com/vansh12125/Aeri-Android/actions/workflows/android.yml)
+  [![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B-3DDC84?logo=android&logoColor=white)](https://developer.android.com/about/versions/oreo)
+  [![Kotlin](https://img.shields.io/badge/Kotlin-Compose-7F52FF?logo=kotlin&logoColor=white)](https://kotlinlang.org/)
+  [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
+
+  **[Download APK](https://github.com/vansh12125/Aeri-Android/actions/workflows/android.yml) · [Download Source](https://github.com/vansh12125/Aeri-Android/archive/refs/heads/main.zip) · [Releases](https://github.com/vansh12125/Aeri-Android/releases)**
+
+</div>
+
+---
+
+## Overview
+
+Auralis is an Android music player project built with Kotlin and Jetpack Compose. It brings online music discovery and a personal music library together in one customizable interface. Playback runs through AndroidX Media3, so music can continue while the app is in the background.
+
+> Auralis is an independent, community-style project. It is not affiliated with, endorsed by, or an official client of YouTube, YouTube Music, Spotify, or Google.
+
+## Features
+
+- **Discover music** — browse curated search-based shelves for trending tracks, music videos, new releases, and album/mix searches.
+- **Search** — search online tracks, see suggestions, and open a result directly.
+- **Player** — artwork, track and channel information, timeline seeking, 10-second skip, shuffle, repeat, speed control, and playback queue.
+- **Queue management** — play next, add to queue, remove items, clear upcoming tracks, and jump to a queued track.
+- **Video mode** — play a compatible available video stream in the player.
+- **Offline downloads** — save supported audio streams for offline playback, with download status and progress.
+- **Library** — keep favourites and import audio files stored on the device.
+- **Lyrics** — store your own timed LRC lyrics locally.
+- **Themes** — multiple colour themes, accent colours, and layout preferences.
+- **Background playback** — Media3 media session, media notification, audio focus handling, and pause-on-headphone-disconnect behaviour.
+- **Low-memory mode** — adapts selected image and layout behaviour on low-RAM devices.
+
+Feature availability depends on the source stream and the Android device. Search-based discovery shelves are not an official real-time chart feed.
+
+## Screenshots
+
+Screenshots will be added as the interface stabilizes. The logo above is the project-provided Auralis brand artwork.
+
+## Download and install
+
+### Latest development APK
+
+1. Open [GitHub Actions](https://github.com/vansh12125/Aeri-Android/actions/workflows/android.yml).
+2. Select the latest successful **Android APK** workflow run.
+3. In **Artifacts**, download `auralis-debug`.
+4. Extract the ZIP and install `app-debug.apk`.
+
+GitHub Actions artifacts are temporary and may expire. For stable versioned builds, use the [Releases](https://github.com/vansh12125/Aeri-Android/releases) page. Pushing a tag named `v*` (for example, `v0.2.0`) triggers a versioned APK release. GitHub also provides the matching source archives on each release page.
+
+The current CI package is a **debug build**, not a Play Store release. Android may ask you to allow installation from the app used to open the APK.
+
+## Build from source
+
+### Requirements
+
+- Android Studio with Android SDK 36
+- JDK 17
+- Android Gradle Plugin 9.3.1 / Gradle 9.5.0 (the CI workflow uses Gradle 9.5.0)
+- Internet access to resolve Maven and JitPack dependencies
+
+### Clone
+
+```bash
+git clone https://github.com/vansh12125/Aeri-Android.git
+cd Aeri-Android
+```
+
+Open the folder in Android Studio and allow Gradle to sync. Then run the **app** configuration on an Android device or emulator.
+
+To build from a terminal with Gradle 9.5.0 installed:
+
+```bash
+gradle --no-daemon assembleDebug
+```
+
+The APK is generated at:
+
+```
+app/build/outputs/apk/debug/app-debug.apk
+```
+
+Minimum Android version: **Android 8.0 (API 26)**.
+
+## Technology
+
+| Area | Technology |
+|---|---|
+| Language | Kotlin |
+| UI | Jetpack Compose, Material 3 |
+| Playback | AndroidX Media3 / ExoPlayer / MediaSession |
+| Artwork | Coil |
+| Online extraction | NewValve + NewPipe Extractor |
+| Downloads | Android DownloadManager |
+| Async work | Kotlin coroutines |
+
+## Privacy
+
+- No Auralis account is required.
+- Favourites, preferences, imported-library references, and lyrics are stored locally on the device.
+- Online search and stream extraction make network requests to the selected media provider.
+- Downloads are stored in the app-specific Music directory.
+- Auralis does not claim to provide an official YouTube API integration.
+
+## Credits and acknowledgements
+
+Auralis is an independent project. It uses and acknowledges the work of these upstream projects:
+
+- **[NewPipe Extractor](https://github.com/TeamNewPipe/NewPipeExtractor)** — media metadata and stream extraction. Copyright and licensing remain with the NewPipe contributors; GPL-3.0-or-later.
+- **[NewValve](https://github.com/shalva97/NewValve)** by **shalva97** — OkHttp-backed NewPipe Extractor downloader integration. GPL-3.0.
+- **[AndroidX Media3](https://github.com/androidx/media)** by the Android Open Source Project / Google — media playback and session APIs. Apache-2.0.
+- **[Jetpack Compose](https://developer.android.com/compose)** by the Android Open Source Project / Google — declarative Android UI toolkit. Apache-2.0.
+- **[Coil](https://github.com/coil-kt/coil)** — image loading for Kotlin and Android. Apache-2.0.
+- **[Kotlin](https://kotlinlang.org/)** by JetBrains and the Kotlin contributors — programming language and tooling.
+- **Auralis logo** — artwork supplied by the Auralis project owner for this project.
+
+See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for license and attribution details. Third-party names and trademarks belong to their respective owners.
+
+## Licensing
+
+Auralis is distributed under the **GNU General Public License v3.0 or later**. The project includes GPL-licensed NewPipe/NewValve components; see [LICENSE](LICENSE). Third-party dependencies retain their own copyright and license terms.
+
+## Responsible use
+
+Auralis is a player interface, not a content-hosting service. You are responsible for complying with the applicable laws, platform terms, and rights of content owners. Only save or redistribute content when you have permission or another valid legal basis. Availability and compatibility of third-party streams can change without notice.
+
+## Contributing
+
+Issues and pull requests are welcome. Please include:
+- Device model and Android version
+- A clear reproduction sequence
+- Relevant logs or screenshots (remove personal information)
+- The commit or APK version being tested
+
+## Project status
+
+Auralis is under active development. CI confirms that the app compiles and packages; it does not guarantee every online source, stream, download, or device-specific behaviour works at runtime.
