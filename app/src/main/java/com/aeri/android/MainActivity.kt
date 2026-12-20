@@ -9,6 +9,8 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Environment
 import android.provider.OpenableColumns
+import android.text.Html
+import android.app.PendingIntent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -133,6 +135,11 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent { AeriApp() }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
     }
 }
 
@@ -408,9 +415,9 @@ fun AeriApp() {
     var isPlaying by remember { mutableStateOf(false) }
     var tab by remember { mutableIntStateOf(0) }
     var showFullPlayer by remember { mutableStateOf(false) }
+    var showDescription by remember { mutableStateOf(false) }
     var showQueue by remember { mutableStateOf(false) }
     var showSpeedDialog by remember { mutableStateOf(false) }
-    var showDescription by remember { mutableStateOf(false) }
     var showStats by remember { mutableStateOf(prefs(context).getBoolean("stats", true)) }
     var compactRows by remember { mutableStateOf(prefs(context).getBoolean("compact", false)) }
     var useLargeArtwork by remember { mutableStateOf(prefs(context).getBoolean("artwork", true)) }
@@ -557,6 +564,18 @@ fun AeriApp() {
         queue = tracks
         queueIndex = index
         playCurrentQueueItem()
+    }
+
+    fun addToQueue(track: AeriTrack, playNext: Boolean = false) {
+        val safeTrack = track.copy(streamUrl = "")
+        queue = if (queue.isEmpty() || queueIndex !in queue.indices) {
+            listOfNotNull(currentTrack?.copy(streamUrl = ""), safeTrack).distinctBy { it.uri }
+        } else if (playNext) {
+            queue.toMutableList().apply { add((queueIndex + 1).coerceAtMost(size), safeTrack) }
+        } else {
+            queue + safeTrack
+        }
+        notice = if (playNext) "Added to play next" else "Added to queue"
     }
 
     fun skipNext() {
@@ -931,6 +950,7 @@ fun AeriApp() {
                             onPlay = { index -> playFromList(searchResults, index) },
                             onDownload = { enqueueDownload(it) },
                             onFavorite = { toggleFavorite(it) },
+                            onAddQueue = { addToQueue(it) },
                             favorites = favorites
                         )
                         1 -> LibraryScreen(
@@ -1199,6 +1219,7 @@ private fun DiscoverScreen(
     onPlay: (Int) -> Unit,
     onDownload: (AeriTrack) -> Unit,
     onFavorite: (AeriTrack) -> Unit,
+    onAddQueue: (AeriTrack) -> Unit,
     favorites: Set<String>
 ) {
     val focusManager = LocalFocusManager.current
@@ -1375,7 +1396,8 @@ private fun DiscoverScreen(
                         onClick = { onPlay(index) },
                         onPlay = { onPlay(index) },
                         onDownload = { onDownload(track) },
-                        onFavorite = { onFavorite(track) }
+                        onFavorite = { onFavorite(track) },
+                        onAddQueue = { onAddQueue(track) }
                     )
                 }
             }
@@ -1393,7 +1415,8 @@ private fun TrackCard(
     onClick: () -> Unit,
     onPlay: () -> Unit,
     onDownload: () -> Unit,
-    onFavorite: () -> Unit
+    onFavorite: () -> Unit,
+    onAddQueue: () -> Unit
 ) {
     Surface(
         color = MaterialTheme.colorScheme.surface,
@@ -1446,6 +1469,9 @@ private fun TrackCard(
                     }
                     IconButton(onClick = onDownload, modifier = Modifier.size(34.dp)) {
                         Icon(Icons.Default.Download, contentDescription = "Download", modifier = Modifier.size(18.dp))
+                    }
+                    IconButton(onClick = onAddQueue, modifier = Modifier.size(34.dp)) {
+                        Icon(Icons.Default.PlaylistAdd, contentDescription = "Add to queue", modifier = Modifier.size(18.dp))
                     }
                 }
             }
@@ -1846,21 +1872,9 @@ private fun FullPlayerScreen(
         }
         Spacer(Modifier.height(10.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            OutlinedButton(onClick = onQueue, modifier = Modifier.weight(1f), shape = RoundedCornerShape(15.dp)) {
-                Icon(Icons.Default.QueueMusic, null)
-                Spacer(Modifier.width(6.dp))
-                Text("Queue (" + queue.size + ")")
-            }
-            OutlinedButton(onClick = onDownload, modifier = Modifier.weight(1f), shape = RoundedCornerShape(15.dp)) {
-                Icon(Icons.Default.Download, null)
-                Spacer(Modifier.width(6.dp))
-                Text("Download")
-            }
-            OutlinedButton(onClick = onLyrics, modifier = Modifier.weight(1f), shape = RoundedCornerShape(15.dp)) {
-                Icon(Icons.Default.MusicNote, null)
-                Spacer(Modifier.width(6.dp))
-                Text("Lyrics")
-            }
+            PlayerActionButton(Icons.Default.QueueMusic, "Queue", onQueue, Modifier.weight(1f), queue.size)
+            PlayerActionButton(Icons.Default.Download, "Download", onDownload, Modifier.weight(1f))
+            PlayerActionButton(Icons.Default.MusicNote, "Lyrics", onLyrics, Modifier.weight(1f))
         }
         Spacer(Modifier.height(8.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
@@ -1903,12 +1917,37 @@ private fun FullPlayerScreen(
                     }
                     if (expandedDescription) {
                         Spacer(Modifier.height(8.dp))
-                        Text(track.description, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                        Text(
+                            Html.fromHtml(track.description, Html.FROM_HTML_MODE_COMPACT).toString().trim(),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall
+                        )
                     }
                 }
             }
         }
         Spacer(Modifier.height(24.dp))
+    }
+}
+
+@Composable
+private fun PlayerActionButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    count: Int? = null
+) {
+    OutlinedButton(
+        onClick = onClick,
+        modifier = modifier.heightIn(min = 68.dp),
+        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
+        shape = RoundedCornerShape(16.dp)
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Icon(icon, contentDescription = label, modifier = Modifier.size(21.dp))
+            Text(if (count != null && count > 0) "$label ($count)" else label, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
+        }
     }
 }
 
