@@ -18,6 +18,7 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -26,6 +27,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -704,12 +706,12 @@ fun AeriApp() {
 
     LaunchedEffect(query, tab, showFullPlayer, hasSubmittedSearch, liteMode) {
         val normalized = query.trim()
-        suggestionTracks = emptyList()
-        suggestionQuery = ""
         if (tab != 0 || showFullPlayer || hasSubmittedSearch || normalized.length < 2) {
             isSuggesting = false
             return@LaunchedEffect
         }
+        suggestionTracks = emptyList()
+        suggestionQuery = ""
         delay(if (liteMode) 900L else 620L)
         isSuggesting = true
         try {
@@ -1203,6 +1205,7 @@ private fun DiscoverScreen(
             onSearch(text)
         }
     }
+    val showLiveSuggestions = showSuggestions && query.trim().length >= 2
 
     Column(Modifier.fillMaxSize().imePadding().padding(horizontal = 16.dp)) {
         Spacer(Modifier.height(8.dp))
@@ -1239,7 +1242,7 @@ private fun DiscoverScreen(
             }
         }
         AnimatedVisibility(
-            visible = showSuggestions && query.trim().length >= 2 &&
+            visible = showLiveSuggestions &&
                 (suggestionLoading || suggestions.isNotEmpty()),
             enter = fadeIn(tween(if (liteMode) 90 else 170)) +
                 expandVertically(tween(if (liteMode) 90 else 170)),
@@ -1274,7 +1277,11 @@ private fun DiscoverScreen(
                     suggestions.take(5).forEachIndexed { index, track ->
                         Row(
                             Modifier.fillMaxWidth()
-                                .clickable { onSuggestionPlay(index) }
+                                .clickable {
+                                    focusManager.clearFocus()
+                                    keyboardController?.hide()
+                                    onSuggestionPlay(index)
+                                }
                                 .padding(horizontal = 12.dp, vertical = 7.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -1297,27 +1304,29 @@ private fun DiscoverScreen(
                 }
             }
         }
-        Spacer(Modifier.height(16.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("DISCOVER", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, letterSpacing = 1.6.sp)
-                Text("Find your next repeat.", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-            }
-            Surface(shape = CircleShape, color = MaterialTheme.colorScheme.primary.copy(alpha = 0.13f)) {
-                Row(Modifier.padding(horizontal = 10.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.Public, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(15.dp))
-                    Spacer(Modifier.width(5.dp))
-                    Text("NEWPIPE", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+        if (!showLiveSuggestions) {
+            Spacer(Modifier.height(16.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("DISCOVER", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, letterSpacing = 1.6.sp)
+                    Text("Find your next repeat.", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                }
+                Surface(shape = CircleShape, color = MaterialTheme.colorScheme.primary.copy(alpha = 0.13f)) {
+                    Row(Modifier.padding(horizontal = 10.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.Public, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text("NEWPIPE", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                    }
                 }
             }
+            Spacer(Modifier.height(8.dp))
+            Text(status, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+            if (loading) {
+                Spacer(Modifier.height(10.dp))
+                LinearProgressIndicator(Modifier.fillMaxWidth())
+            }
         }
-        Spacer(Modifier.height(8.dp))
-        Text(status, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-        if (loading) {
-            Spacer(Modifier.height(10.dp))
-            LinearProgressIndicator(Modifier.fillMaxWidth())
-        }
-        if (results.isEmpty() && !(showSuggestions && query.trim().length >= 2)) {
+        if (results.isEmpty() && !showLiveSuggestions) {
             Spacer(Modifier.height(28.dp))
             Surface(
                 color = MaterialTheme.colorScheme.surface,
