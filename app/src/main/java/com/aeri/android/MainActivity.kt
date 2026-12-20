@@ -952,7 +952,47 @@ fun AeriApp() {
             }
         ) { padding ->
             Box(Modifier.fillMaxSize().padding(padding)) {
-                if (showFullPlayer && currentTrack != null) {
+                if (showAbout) {
+                    AboutScreen(
+                        autoUpdate = autoUpdate,
+                        updateStatus = updateStatus,
+                        checking = isCheckingUpdate,
+                        downloading = isDownloadingUpdate,
+                        availableUpdate = availableUpdate,
+                        onAutoUpdateChange = { enabled ->
+                            autoUpdate = enabled
+                            prefs(context).edit().putBoolean("auto_update", enabled).apply()
+                        },
+                        onCheckUpdates = {
+                            scope.launch {
+                                isCheckingUpdate = true
+                                updateStatus = "Checking for updates..."
+                                val release = runCatching { checkLatestAuralisRelease(context) }.getOrNull()
+                                isCheckingUpdate = false
+                                availableUpdate = release?.takeIf { it.isNewerThanInstalled }
+                                updateStatus = when {
+                                    release == null -> "Could not check for updates. Check your connection."
+                                    release.isNewerThanInstalled -> "Auralis ${release.versionName} is available."
+                                    else -> "You're using the latest version."
+                                }
+                            }
+                        },
+                        onInstallUpdate = {
+                            availableUpdate?.let { release ->
+                                scope.launch {
+                                    isDownloadingUpdate = true
+                                    updateStatus = "Downloading Auralis ${release.versionName}..."
+                                    val result = runCatching { downloadAndInstallAuralisRelease(context, release) }
+                                    isDownloadingUpdate = false
+                                    updateStatus = result.fold(
+                                        { "Download complete. Android installer opened." },
+                                        { "Update failed: ${it.message ?: "unknown error"}" }
+                                    )
+                                }
+                            }
+                        }
+                    )
+                } else if (showFullPlayer && currentTrack != null) {
                     val track = currentTrack!!
                     FullPlayerScreen(
                         track = track,
