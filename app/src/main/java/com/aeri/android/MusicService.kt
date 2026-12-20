@@ -2,7 +2,6 @@ package com.aeri.android
 
 import android.app.PendingIntent
 import android.content.Intent
-import android.net.Uri
 import android.os.Bundle
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -15,7 +14,6 @@ import androidx.media3.session.CommandButton
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import androidx.media3.session.SessionCommand
-import androidx.media3.session.SessionCommands
 import androidx.media3.session.SessionResult
 import com.google.common.util.concurrent.Futures
 import org.json.JSONArray
@@ -71,7 +69,7 @@ class MusicService : MediaSessionService() {
             session: MediaSession,
             controller: MediaSession.ControllerInfo
         ): MediaSession.ConnectionResult {
-            val commands = ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon().apply {
+            val commands = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon().apply {
                 customActions.forEach { add(command(it)) }
             }.build()
             return MediaSession.ConnectionResult.AcceptedResultBuilder(session, controller)
@@ -132,7 +130,7 @@ class MusicService : MediaSessionService() {
                     .put("artist", metadata.artist?.toString().orEmpty().ifBlank { "Unknown artist" })
                     .put("uri", uri)
                     .put("thumbnailUrl", artwork)
-                    .put("durationSeconds", (item.mediaMetadata.durationMsOrZero() / 1000L))
+                    .put("durationSeconds", 0L)
                     .put("viewCount", -1L)
                     .put("likeCount", -1L)
                     .put("uploadDate", "")
@@ -144,8 +142,6 @@ class MusicService : MediaSessionService() {
         }
         preferences.edit().putString(FAVORITES_KEY, updated.toString()).apply()
     }
-
-    private fun androidx.media3.common.MediaMetadata.durationMsOrZero(): Long = 0L
 
     @OptIn(UnstableApi::class)
     override fun onCreate() {
