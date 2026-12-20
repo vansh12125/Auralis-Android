@@ -1739,10 +1739,6 @@ private fun FullPlayerScreen(
     onPlayQueueItem: (Int) -> Unit,
     onShare: () -> Unit
  ) {
-    val positionMs = positionState.longValue
-    val durationMs = durationState.longValue
-    val scrubPosition = scrubPositionState.floatValue
-    val progress = if (durationMs > 0L) (positionMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f
     Column(
         Modifier.fillMaxSize()
             .background(
@@ -1795,20 +1791,15 @@ private fun FullPlayerScreen(
             }
         }
         Spacer(Modifier.height(15.dp))
-        Slider(
-            value = if (scrubbing) scrubPosition else progress,
-            onValueChange = {
-                if (!scrubbing) onSeekStart()
-                onSeekChange(it)
-            },
-            onValueChangeFinished = { onSeekFinish(if (scrubbing) scrubPosition else progress) },
-            enabled = durationMs > 0L,
-            modifier = Modifier.fillMaxWidth()
+        PlayerTimeline(
+            positionState = positionState,
+            durationState = durationState,
+            scrubbing = scrubbing,
+            scrubPositionState = scrubPositionState,
+            onSeekStart = onSeekStart,
+            onSeekChange = onSeekChange,
+            onSeekFinish = onSeekFinish
         )
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(formatTime(if (scrubbing) (scrubPosition * durationMs).toLong() else positionMs), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text(formatTime(durationMs), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
         Spacer(Modifier.height(10.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
             TextButton(onClick = onSeekBack) {
@@ -1918,6 +1909,49 @@ private fun FullPlayerScreen(
             }
         }
         Spacer(Modifier.height(24.dp))
+    }
+}
+
+@Composable
+private fun PlayerTimeline(
+    positionState: androidx.compose.runtime.LongState,
+    durationState: androidx.compose.runtime.LongState,
+    scrubbing: Boolean,
+    scrubPositionState: androidx.compose.runtime.FloatState,
+    onSeekStart: () -> Unit,
+    onSeekChange: (Float) -> Unit,
+    onSeekFinish: (Float) -> Unit
+) {
+    val positionMs = positionState.longValue
+    val durationMs = durationState.longValue
+    val scrubPosition = scrubPositionState.floatValue
+    val progress = if (durationMs > 0L) {
+        (positionMs.toFloat() / durationMs).coerceIn(0f, 1f)
+    } else 0f
+
+    Column {
+        Slider(
+            value = if (scrubbing) scrubPosition else progress,
+            onValueChange = {
+                if (!scrubbing) onSeekStart()
+                onSeekChange(it)
+            },
+            onValueChangeFinished = { onSeekFinish(if (scrubbing) scrubPosition else progress) },
+            enabled = durationMs > 0L,
+            modifier = Modifier.fillMaxWidth()
+        )
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(
+                formatTime(if (scrubbing) (scrubPosition * durationMs).toLong() else positionMs),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                formatTime(durationMs),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
     }
 }
 
