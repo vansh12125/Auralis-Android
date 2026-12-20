@@ -879,7 +879,6 @@ fun AeriApp() {
                     when (tab) {
                         0 -> DiscoverScreen(
                             query = query,
-                            onQueryChange = { query = it },
                             results = searchResults,
                             status = statusMessage,
                             loading = isSearching || isLoading,
