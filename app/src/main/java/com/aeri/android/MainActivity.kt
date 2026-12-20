@@ -854,8 +854,22 @@ fun AeriApp() {
     }
 
     MaterialTheme(colorScheme = colorScheme) {
-        BackHandler(enabled = showFullPlayer) {
-            showFullPlayer = false
+        BackHandler(enabled = showAbout || showFullPlayer) {
+            if (showAbout) showAbout = false else showFullPlayer = false
+        }
+        LaunchedEffect(autoUpdate) {
+            if (autoUpdate) {
+                isCheckingUpdate = true
+                updateStatus = "Checking for updates..."
+                val release = runCatching { checkLatestAuralisRelease(context) }.getOrNull()
+                isCheckingUpdate = false
+                availableUpdate = release?.takeIf { it.isNewerThanInstalled }
+                updateStatus = when {
+                    release == null -> "Could not check for updates. Try again later."
+                    release.isNewerThanInstalled -> "Auralis ${release.versionName} is available."
+                    else -> "You're using the latest version."
+                }
+            }
         }
         Scaffold(
             containerColor = MaterialTheme.colorScheme.background,
