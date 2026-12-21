@@ -6,7 +6,7 @@
 
   **Your music. Your mood. Your space.**
 
-  A lightweight, customizable Android music player with multi-provider YouTube discovery and stream resolution, queue management, offline downloads, a local music library, and background playback.
+  A lightweight, customizable Android music player with multi-source music discovery and playback, queue management, offline downloads, a local music library, and background playback.
 
   [![Android CI](https://github.com/vansh12125/Auralis-Android/actions/workflows/android.yml/badge.svg)](https://github.com/vansh12125/Auralis-Android/actions/workflows/android.yml)
   [![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B-3DDC84?logo=android&logoColor=white)](https://developer.android.com/about/versions/oreo)
@@ -21,7 +21,7 @@
 
 ## Overview
 
-Version **0.2.3** adds a dedicated About page with README and release links, version information, and an in-app GitHub release updater. The current development branch also introduces a provider abstraction with NewPipe as primary and Piped as a fallback backend.
+Version **0.2.3** adds a dedicated About page with README and release links, version information, and an in-app GitHub release updater. The current development branch adds a provider abstraction with YouTube, SoundCloud and Bandcamp search/playback, plus Piped as a YouTube fallback backend.
 
 Auralis is an Android music player project built with Kotlin and Jetpack Compose. It brings online music discovery and a personal music library together in one customizable interface. Playback runs through AndroidX Media3, so music can continue while the app is in the background.
 
@@ -105,7 +105,7 @@ Minimum Android version: **Android 8.0 (API 26)**.
 | UI | Jetpack Compose, Material 3 |
 | Playback | AndroidX Media3 / ExoPlayer / MediaSession |
 | Artwork | Coil |
-| Online extraction | Provider manager, NewPipe Extractor, Piped API fallback |
+| Online extraction | Provider manager, NewPipe Extractor (YouTube, SoundCloud, Bandcamp), Piped API fallback |
 | Downloads | Android DownloadManager |
 | Async work | Kotlin coroutines |
 
@@ -113,7 +113,7 @@ Minimum Android version: **Android 8.0 (API 26)**.
 
 - No Auralis account is required.
 - Favourites, preferences, imported-library references, and lyrics are stored locally on the device.
-- Online search and stream extraction make network requests to NewPipe or, when needed, a public Piped API instance. Public Piped instances are independently operated third-party services.
+- Online search and stream extraction make network requests to NewPipe Extractor services or, for YouTube fallback, a public Piped API instance. Public Piped instances are independently operated third-party services.
 - Downloads are stored in the app-specific Music directory.
 - Auralis does not claim to provide an official YouTube API integration.
 
