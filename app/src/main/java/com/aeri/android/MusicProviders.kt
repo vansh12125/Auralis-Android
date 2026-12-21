@@ -155,7 +155,8 @@ private object PipedMusicProvider : MusicProvider {
             uploaderUrl = info.optString("uploaderUrl").let {
                 if (it.startsWith("http")) it else "https://www.youtube.com$it"
             },
-            uploaderVerified = info.optBoolean("uploaderVerified")
+            uploaderVerified = info.optBoolean("uploaderVerified"),
+            providerName = "Piped"
         )
     }
 
