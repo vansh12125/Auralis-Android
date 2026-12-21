@@ -3,6 +3,8 @@ package com.aeri.android
 import android.app.PendingIntent
 import android.content.Intent
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.Player
@@ -31,6 +33,8 @@ private const val PLAYER_STATE_KEY = "player_state"
 @UnstableApi
 class MusicService : MediaSessionService() {
     private var mediaSession: MediaSession? = null
+    private val stateHandler = Handler(Looper.getMainLooper())
+    private var persistTask: Runnable? = null
 
     private val customActions = listOf(
         ACTION_REWIND, ACTION_FORWARD, ACTION_REPEAT, ACTION_SHUFFLE, ACTION_FAVORITE
@@ -180,17 +184,26 @@ class MusicService : MediaSessionService() {
 
 
         fun persistPlayerState() {
-            val item = player.currentMediaItem ?: return
-            val streamUri = item.localConfiguration?.uri?.toString().orEmpty()
-            if (streamUri.isBlank()) return
-            val metadata = item.mediaMetadata
+            val playlist = JSONArray()
+            for (index in 0 until player.mediaItemCount) {
+                val item = player.getMediaItemAt(index)
+                val streamUri = item.localConfiguration?.uri?.toString().orEmpty()
+                if (streamUri.isBlank()) continue
+                val metadata = item.mediaMetadata
+                playlist.put(
+                    JSONObject()
+                        .put("mediaId", item.mediaId)
+                        .put("streamUri", streamUri)
+                        .put("title", metadata.title?.toString().orEmpty())
+                        .put("artist", metadata.artist?.toString().orEmpty())
+                        .put("album", metadata.albumTitle?.toString().orEmpty())
+                        .put("artwork", metadata.artworkUri?.toString().orEmpty())
+                )
+            }
+            if (playlist.length() == 0) return
             val state = JSONObject()
-                .put("mediaId", item.mediaId)
-                .put("streamUri", streamUri)
-                .put("title", metadata.title?.toString().orEmpty())
-                .put("artist", metadata.artist?.toString().orEmpty())
-                .put("album", metadata.albumTitle?.toString().orEmpty())
-                .put("artwork", metadata.artworkUri?.toString().orEmpty())
+                .put("playlist", playlist)
+                .put("currentIndex", player.currentMediaItemIndex.coerceAtLeast(0))
                 .put("position", player.currentPosition.coerceAtLeast(0L))
                 .put("playWhenReady", player.playWhenReady)
                 .put("repeatMode", player.repeatMode)
@@ -200,6 +213,7 @@ class MusicService : MediaSessionService() {
         }
 
         player.addListener(object : Player.Listener {
+            override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) = persistPlayerState()
             override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) = persistPlayerState()
             override fun onIsPlayingChanged(isPlaying: Boolean) = persistPlayerState()
             override fun onPlaybackStateChanged(playbackState: Int) = persistPlayerState()
@@ -207,32 +221,49 @@ class MusicService : MediaSessionService() {
             override fun onRepeatModeChanged(repeatMode: Int) = persistPlayerState()
             override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) = persistPlayerState()
         })
+        persistTask = object : Runnable {
+            override fun run() {
+                persistPlayerState()
+                stateHandler.postDelayed(this, 5_000L)
+            }
+        }.also { stateHandler.postDelayed(it, 5_000L) }
 
         val savedState = runCatching {
             JSONObject(getSharedPreferences("aeri_player", MODE_PRIVATE).getString(PLAYER_STATE_KEY, "{}") ?: "{}")
         }.getOrDefault(JSONObject())
-        val savedUri = savedState.optString("streamUri")
-        if (savedUri.startsWith("https://") || savedUri.startsWith("http://") || savedUri.startsWith("file://") || savedUri.startsWith("content://")) {
-            val restoredItem = androidx.media3.common.MediaItem.Builder()
-                .setMediaId(savedState.optString("mediaId", savedUri))
-                .setUri(savedUri)
-                .setMediaMetadata(
-                    androidx.media3.common.MediaMetadata.Builder()
-                        .setTitle(savedState.optString("title", "Now playing"))
-                        .setArtist(savedState.optString("artist", ""))
-                        .setAlbumTitle(savedState.optString("album", "YouTube"))
-                        .apply {
-                            savedState.optString("artwork").takeIf { it.startsWith("http") }?.let {
-                                setArtworkUri(android.net.Uri.parse(it))
-                            }
-                        }
+        val savedPlaylist = savedState.optJSONArray("playlist") ?: JSONArray()
+        val restoredItems = buildList {
+            for (index in 0 until savedPlaylist.length()) {
+                val entry = savedPlaylist.optJSONObject(index) ?: continue
+                val uri = entry.optString("streamUri")
+                if (!(uri.startsWith("https://") || uri.startsWith("http://") ||
+                        uri.startsWith("file://") || uri.startsWith("content://"))) continue
+                add(
+                    androidx.media3.common.MediaItem.Builder()
+                        .setMediaId(entry.optString("mediaId", uri))
+                        .setUri(uri)
+                        .setMediaMetadata(
+                            androidx.media3.common.MediaMetadata.Builder()
+                                .setTitle(entry.optString("title", "Now playing"))
+                                .setArtist(entry.optString("artist", ""))
+                                .setAlbumTitle(entry.optString("album", "YouTube"))
+                                .apply {
+                                    entry.optString("artwork").takeIf { it.startsWith("http") }?.let {
+                                        setArtworkUri(android.net.Uri.parse(it))
+                                    }
+                                }
+                                .build()
+                        )
                         .build()
                 )
-                .build()
+            }
+        }
+        if (restoredItems.isNotEmpty()) {
             player.repeatMode = savedState.optInt("repeatMode", Player.REPEAT_MODE_OFF)
                 .coerceIn(Player.REPEAT_MODE_OFF, Player.REPEAT_MODE_ONE)
             player.shuffleModeEnabled = savedState.optBoolean("shuffle", false)
-            player.setMediaItem(restoredItem, savedState.optLong("position", 0L).coerceAtLeast(0L))
+            val currentIndex = savedState.optInt("currentIndex", 0).coerceIn(0, restoredItems.lastIndex)
+            player.setMediaItems(restoredItems, currentIndex, savedState.optLong("position", 0L).coerceAtLeast(0L))
             player.prepare()
             if (savedState.optBoolean("playWhenReady", false)) player.play()
         }
@@ -258,24 +289,36 @@ class MusicService : MediaSessionService() {
         mediaSession
 
     override fun onDestroy() {
-        mediaSession?.player?.currentMediaItem?.let { item ->
-            val player = mediaSession?.player ?: return@let
-            val state = JSONObject()
-                .put("mediaId", item.mediaId)
-                .put("streamUri", item.localConfiguration?.uri?.toString().orEmpty())
-                .put("title", item.mediaMetadata.title?.toString().orEmpty())
-                .put("artist", item.mediaMetadata.artist?.toString().orEmpty())
-                .put("album", item.mediaMetadata.albumTitle?.toString().orEmpty())
-                .put("artwork", item.mediaMetadata.artworkUri?.toString().orEmpty())
-                .put("position", player.currentPosition.coerceAtLeast(0L))
-                .put("playWhenReady", player.playWhenReady)
-                .put("repeatMode", player.repeatMode)
-                .put("shuffle", player.shuffleModeEnabled)
-            getSharedPreferences("aeri_player", MODE_PRIVATE).edit()
-                .putString(PLAYER_STATE_KEY, state.toString()).apply()
-        }
+        persistTask?.let { stateHandler.removeCallbacks(it) }
         mediaSession?.run {
-            player.release()
+            val activePlayer = player
+            val playlist = JSONArray()
+            for (index in 0 until activePlayer.mediaItemCount) {
+                val item = activePlayer.getMediaItemAt(index)
+                val uri = item.localConfiguration?.uri?.toString().orEmpty()
+                if (uri.isBlank()) continue
+                playlist.put(
+                    JSONObject()
+                        .put("mediaId", item.mediaId)
+                        .put("streamUri", uri)
+                        .put("title", item.mediaMetadata.title?.toString().orEmpty())
+                        .put("artist", item.mediaMetadata.artist?.toString().orEmpty())
+                        .put("album", item.mediaMetadata.albumTitle?.toString().orEmpty())
+                        .put("artwork", item.mediaMetadata.artworkUri?.toString().orEmpty())
+                )
+            }
+            if (playlist.length() > 0) {
+                val state = JSONObject()
+                    .put("playlist", playlist)
+                    .put("currentIndex", activePlayer.currentMediaItemIndex.coerceAtLeast(0))
+                    .put("position", activePlayer.currentPosition.coerceAtLeast(0L))
+                    .put("playWhenReady", activePlayer.playWhenReady)
+                    .put("repeatMode", activePlayer.repeatMode)
+                    .put("shuffle", activePlayer.shuffleModeEnabled)
+                getSharedPreferences("aeri_player", MODE_PRIVATE)
+                    .edit().putString(PLAYER_STATE_KEY, state.toString()).apply()
+            }
+            activePlayer.release()
             release()
         }
         mediaSession = null
