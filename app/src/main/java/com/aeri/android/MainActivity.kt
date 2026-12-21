@@ -5,6 +5,7 @@ import android.app.DownloadManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Bundle
 import android.os.Environment
@@ -77,6 +78,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
 import java.util.Locale
 import kotlin.random.Random
 
@@ -84,6 +88,38 @@ private const val PREFS_NAME = "aeri_player"
 private const val KEY_LOCAL_TRACKS = "local_tracks"
 private const val KEY_DOWNLOADS = "downloads"
 private const val KEY_FAVORITES = "favorites"
+
+private data class TimedLyric(val timeMs: Long, val text: String)
+
+private suspend fun fetchTrackLyrics(title: String, artist: String, durationSeconds: Long): Pair<List<TimedLyric>, String> = withContext(Dispatchers.IO) {
+    val query = "track_name=${URLEncoder.encode(title, \"UTF-8\")}&artist_name=${URLEncoder.encode(artist, \"UTF-8\")}" +
+        if (durationSeconds > 0L) "&duration=${durationSeconds}" else ""
+    val connection = (URL("https://lrclib.net/api/get?$query").openConnection() as HttpURLConnection).apply {
+        connectTimeout = 9000
+        readTimeout = 12000
+        setRequestProperty("User-Agent", "Auralis/0.3.1 (Android music player)")
+    }
+    try {
+        if (connection.responseCode !in 200..299) return@withContext emptyList<TimedLyric>() to "No lyrics found for this track."
+        val json = JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
+        val synced = json.optString("syncedLyrics").takeIf { it.isNotBlank() }
+        val plain = json.optString("plainLyrics").takeIf { it.isNotBlank() }
+        if (synced != null) {
+            val pattern = Regex("\\[(\\d{1,2}):(\\d{2})(?:\\.(\\d{1,3}))?\\](.*)")
+            val parsed = synced.lineSequence().mapNotNull { line ->
+                val match = pattern.matchEntire(line.trim()) ?: return@mapNotNull null
+                val mins = match.groupValues[1].toLongOrNull() ?: 0L
+                val secs = match.groupValues[2].toLongOrNull() ?: 0L
+                val fraction = match.groupValues[3].padEnd(3, '0').take(3).toLongOrNull() ?: 0L
+                val text = match.groupValues[4].trim()
+                if (text.isBlank()) null else TimedLyric((mins * 60L + secs) * 1000L + fraction, text)
+            }.sortedBy { it.timeMs }
+            if (parsed.isNotEmpty()) return@withContext parsed to "Synced lyrics · LRCLIB"
+        }
+        if (plain != null) return@withContext plain.lines().filter { it.isNotBlank() }.mapIndexed { index, line -> TimedLyric(index * 4000L, line) } to "Lyrics available · not time-synced"
+        emptyList<TimedLyric>() to "No lyrics found for this track."
+    } finally { connection.disconnect() }
+}
 
 private data class AeriTrack(
     val title: String,
@@ -471,6 +507,12 @@ fun AeriApp() {
     var compactRows by remember { mutableStateOf(prefs(context).getBoolean("compact", false)) }
     var useLargeArtwork by remember { mutableStateOf(prefs(context).getBoolean("artwork", true)) }
     var lyrics by remember { mutableStateOf(prefs(context).getString("lyrics", "") ?: "") }
+    var timedLyrics by remember { mutableStateOf(emptyList<TimedLyric>()) }
+    var lyricsStatus by remember { mutableStateOf("Lyrics will appear here when available.") }
+    val audioManager = remember(context) { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
+    val maxDeviceVolume = remember(audioManager) { audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1) }
+    var deviceVolume by remember(audioManager) { mutableFloatStateOf(audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / maxDeviceVolume) }
+    var songVolume by remember { mutableFloatStateOf(1f) }
     var libraryFilter by remember { mutableIntStateOf(0) }
     var themeIndex by remember {
         mutableIntStateOf(prefs(context).getInt("theme", 0).coerceIn(0, aeriThemes.lastIndex))
@@ -864,6 +906,16 @@ fun AeriApp() {
         onDispose { controller?.removeListener(listener) }
     }
 
+    LaunchedEffect(currentTrack?.title, currentTrack?.artist, currentTrack?.durationSeconds) {
+        val track = currentTrack ?: run { timedLyrics = emptyList(); return@LaunchedEffect }
+        lyricsStatus = "Finding lyrics…"
+        val result = runCatching { fetchTrackLyrics(track.title, track.artist, track.durationSeconds) }
+        if (currentTrack?.uri == track.uri) {
+            timedLyrics = result.getOrNull()?.first.orEmpty()
+            lyricsStatus = result.getOrNull()?.second ?: "Lyrics could not be loaded. Check your connection."
+        }
+    }
+
     LaunchedEffect(controller, liteMode) {
         while (true) {
             val mediaController = controller
@@ -1142,6 +1194,16 @@ fun AeriApp() {
                         expandedDescription = showDescription,
                         videoMode = isVideoMode,
                         player = controller,
+                        deviceVolume = deviceVolume,
+                        songVolume = songVolume,
+                        onDeviceVolume = { value ->
+                            deviceVolume = value.coerceIn(0f, 1f)
+                            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, (deviceVolume * maxDeviceVolume).toInt(), 0)
+                        },
+                        onSongVolume = { value ->
+                            songVolume = value.coerceIn(0f, 1f)
+                            controller?.volume = songVolume
+                        },
                         queue = queue,
                         queueIndex = queueIndex,
                         onBack = { showFullPlayer = false },
@@ -1278,6 +1340,9 @@ fun AeriApp() {
                         )
                         3 -> LyricsScreen(
                             lyrics = lyrics,
+                            timedLyrics = timedLyrics,
+                            lyricsStatus = lyricsStatus,
+                            positionMs = positionMsState.longValue,
                             onLyricsChange = {
                                 lyrics = it
                                 prefs(context).edit().putString("lyrics", it).apply()
@@ -2165,6 +2230,10 @@ private fun FullPlayerScreen(
     expandedDescription: Boolean,
     videoMode: Boolean,
     player: Player?,
+    deviceVolume: Float,
+    songVolume: Float,
+    onDeviceVolume: (Float) -> Unit,
+    onSongVolume: (Float) -> Unit,
     queue: List<AeriTrack>,
     queueIndex: Int,
     onBack: () -> Unit,
@@ -2445,24 +2514,40 @@ private fun DetailMetric(label: String, value: String) {
 @Composable
 private fun LyricsScreen(
     lyrics: String,
+    timedLyrics: List<TimedLyric>,
+    lyricsStatus: String,
+    positionMs: Long,
     onLyricsChange: (String) -> Unit
 ) {
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+    val activeIndex = timedLyrics.indexOfLast { it.timeMs <= positionMs }.coerceAtLeast(0)
+    LaunchedEffect(activeIndex, timedLyrics.size) {
+        if (timedLyrics.isNotEmpty()) listState.animateScrollToItem(activeIndex.coerceAtMost(timedLyrics.lastIndex))
+    }
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         Spacer(Modifier.height(8.dp))
         Text("SING ALONG", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, letterSpacing = 1.5.sp)
-        Text("Your lyrics", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-        Text(
-            "Paste timed LRC lyrics here. Auralis keeps them on this device.",
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            style = MaterialTheme.typography.bodySmall
-        )
+        Text("Live lyrics", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+        Text(lyricsStatus, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
         Spacer(Modifier.height(12.dp))
-        OutlinedTextField(
-            value = lyrics,
-            onValueChange = onLyricsChange,
-            modifier = Modifier.fillMaxSize(),
-            placeholder = { Text("[00:12.00] Your lyrics go here…") },
-            shape = RoundedCornerShape(20.dp)
-        )
+        if (timedLyrics.isNotEmpty()) {
+            LazyColumn(state = listState, modifier = Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(vertical = 32.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
+                itemsIndexed(timedLyrics) { index, line ->
+                    Text(line.text, modifier = Modifier.fillMaxWidth().clickable { }.padding(vertical = 4.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        style = if (index == activeIndex) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleMedium,
+                        fontWeight = if (index == activeIndex) FontWeight.Bold else FontWeight.Medium,
+                        color = if (index == activeIndex) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f))
+                }
+            }
+        } else if (lyrics.isNotBlank()) {
+            Text(lyrics, modifier = Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(12.dp), style = MaterialTheme.typography.bodyLarge)
+        } else {
+            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Text("Lyrics aren't available for this track yet.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        OutlinedTextField(value = lyrics, onValueChange = onLyricsChange, modifier = Modifier.fillMaxWidth(), minLines = 2, maxLines = 4,
+            placeholder = { Text("Paste lyrics or LRC timestamps as a fallback…") }, shape = RoundedCornerShape(18.dp))
+        Spacer(Modifier.height(10.dp))
     }
 }
