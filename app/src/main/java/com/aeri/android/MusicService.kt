@@ -155,7 +155,7 @@ class MusicService : MediaSessionService() {
         val dataSourceFactory = ResolvingDataSource.Factory(upstreamFactory) { dataSpec ->
             if (dataSpec.uri.host.orEmpty().endsWith("googlevideo.com")) {
                 dataSpec.buildUpon()
-                    .setHttpRequestHeaders(PlaybackRequestHeaders.current)
+                    .setHttpRequestHeaders(PlaybackRequestHeaders.forStream(dataSpec.uri.toString()))
                     .build()
             } else {
                 dataSpec
