@@ -113,7 +113,7 @@ private suspend fun fetchTrackLyrics(title: String, artist: String, durationSeco
                 val fraction = match.groupValues[3].padEnd(3, '0').take(3).toLongOrNull() ?: 0L
                 val text = match.groupValues[4].trim()
                 if (text.isBlank()) null else TimedLyric((mins * 60L + secs) * 1000L + fraction, text)
-            }.sortedBy { it.timeMs }
+            }.sortedBy { it.timeMs }.toList()
             if (parsed.isNotEmpty()) return@withContext parsed to "Synced lyrics · LRCLIB"
         }
         if (plain != null) return@withContext emptyList<TimedLyric>() to "PLAIN:$plain"
