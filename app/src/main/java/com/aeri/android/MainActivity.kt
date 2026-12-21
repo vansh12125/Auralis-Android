@@ -627,7 +627,7 @@ fun AeriApp() {
                 if (mediaController == null) {
                     statusMessage = "The player is still connecting. Tap play again."
                 } else {
-                    val activeTrack = resolved.copy(isSuggested = false)
+                    val activeTrack = resolved
                     currentTrack = activeTrack
                     if (queueIndex in queue.indices) {
                         queue = queue.toMutableList().apply { this[queueIndex] = activeTrack }
