@@ -99,8 +99,7 @@ private data class AeriTrack(
     val uploaderVerified: Boolean = false,
     val sourceLabel: String = "YouTube",
     val streamUrl: String = "",
-    val videoUrl: String = "",
-    val isSuggested: Boolean = false
+    val videoUrl: String = ""
 )
 
 private data class AeriTheme(
