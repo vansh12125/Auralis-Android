@@ -710,8 +710,12 @@ fun AeriApp() {
                 val connected = runCatching { future.get() }.getOrNull()
                 controller = connected
                 connected?.let { mediaController ->
-                    mediaController.repeatMode = Player.REPEAT_MODE_OFF
-                    mediaController.shuffleModeEnabled = false
+                    repeatMode = when (mediaController.repeatMode) {
+                        Player.REPEAT_MODE_ONE -> 2
+                        Player.REPEAT_MODE_ALL -> 1
+                        else -> 0
+                    }
+                    shuffleEnabled = mediaController.shuffleModeEnabled
                     val item = mediaController.currentMediaItem
                     if (item != null && currentTrack == null) {
                         val metadata = item.mediaMetadata
@@ -1026,6 +1030,16 @@ fun AeriApp() {
                 isPlaying = isPlayingNow
                 if (isPlayingNow) statusMessage = "Playing"
             }
+            override fun onRepeatModeChanged(mode: Int) {
+                repeatMode = when (mode) {
+                    Player.REPEAT_MODE_ONE -> 2
+                    Player.REPEAT_MODE_ALL -> 1
+                    else -> 0
+                }
+            }
+            override fun onShuffleModeEnabledChanged(enabled: Boolean) {
+                shuffleEnabled = enabled
+            }
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Player.STATE_ENDED) handleEnded.value()
                 if (playbackState == Player.STATE_BUFFERING && !fallbackInProgress) statusMessage = "Buffering audio…"
@@ -1303,7 +1317,15 @@ fun AeriApp() {
                                 onFavorite = { toggleFavorite(track) },
                                 onReplay = { seekBy(-10_000L) },
                                 onNext = { skipNext() },
-                                onRepeat = { repeatMode = (repeatMode + 1) % 3 },
+                                onRepeat = {
+                                    val next = (repeatMode + 1) % 3
+                                    repeatMode = next
+                                    controller?.repeatMode = when (next) {
+                                        1 -> Player.REPEAT_MODE_ALL
+                                        2 -> Player.REPEAT_MODE_ONE
+                                        else -> Player.REPEAT_MODE_OFF
+                                    }
+                                },
                                 onPlayPause = {
                                     controller?.let {
                                         if (it.isPlaying) it.pause() else it.play()
@@ -1443,8 +1465,20 @@ fun AeriApp() {
                             controller?.seekTo((it * durationMsState.longValue).toLong())
                             isScrubbing = false
                         },
-                        onShuffle = { shuffleEnabled = !shuffleEnabled },
-                        onRepeat = { repeatMode = (repeatMode + 1) % 3 },
+                        onShuffle = {
+                            val next = !shuffleEnabled
+                            shuffleEnabled = next
+                            controller?.shuffleModeEnabled = next
+                        },
+                        onRepeat = {
+                            val next = (repeatMode + 1) % 3
+                            repeatMode = next
+                            controller?.repeatMode = when (next) {
+                                1 -> Player.REPEAT_MODE_ALL
+                                2 -> Player.REPEAT_MODE_ONE
+                                else -> Player.REPEAT_MODE_OFF
+                            }
+                        },
                         onSpeed = { showSpeedDialog = true },
                         onFavorite = { toggleFavorite(track) },
                         onDownload = { enqueueDownload(track) },
