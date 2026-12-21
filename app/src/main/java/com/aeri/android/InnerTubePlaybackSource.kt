@@ -58,7 +58,7 @@ internal object InnerTubePlaybackSource {
             audioQuality = AudioQuality.HIGH
         ) ?: throw IllegalStateException("YouTube did not return a playable audio stream.")
 
-        PlaybackRequestHeaders.current = stream.headers
+        PlaybackRequestHeaders.store(stream.audioUrl, stream.headers)
         return ResolvedAudio(
             audioUrl = stream.audioUrl,
             videoUrl = stream.videoUrl.orEmpty(),
