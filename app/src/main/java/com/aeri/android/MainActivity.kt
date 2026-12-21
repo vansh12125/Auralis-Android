@@ -781,10 +781,23 @@ fun AeriApp() {
     suspend fun resolveForPlayback(track: AeriTrack): AeriTrack {
         val onlineReference = onlineTrackReference(track.uri)
         if (onlineReference != null) {
-            return mergeResolved(
-                track,
+            val resolved = if (onlineReference.first == 1) {
+                runCatching {
+                    MusicProviderManager.resolve(onlineReference.second, onlineReference.first)
+                }.getOrElse { soundCloudError ->
+                    runCatching {
+                        MusicProviderManager.resolveYouTubeAlternative(track.title, track.artist)
+                    }.getOrElse {
+                        throw IllegalStateException(
+                            "This SoundCloud track is restricted or has no playable stream, and no YouTube alternative was found.",
+                            soundCloudError
+                        )
+                    }
+                }
+            } else {
                 MusicProviderManager.resolve(onlineReference.second, onlineReference.first)
-            )
+            }
+            return mergeResolved(track, resolved)
         }
         return track.copy(streamUrl = track.streamUrl.ifBlank { track.uri })
     }
