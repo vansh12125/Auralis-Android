@@ -1147,7 +1147,41 @@ fun AeriApp() {
                     return
                 }
                 val onlineReference = onlineTrackReference(failedTrack.uri)
-                if (onlineReference == null || onlineReference.first != 0 || fallbackInProgress) {
+                if (onlineReference == null || fallbackInProgress) {
+                    statusMessage = "Playback failed (" + error.errorCodeName + "). Try another track or network."
+                    notice = statusMessage
+                    return
+                }
+                if (onlineReference.first == 1) {
+                    fallbackInProgress = true
+                    statusMessage = "SoundCloud stream failed; finding a playable YouTube version…"
+                    scope.launch {
+                        try {
+                            val alternative = MusicProviderManager.resolveYouTubeAlternative(
+                                failedTrack.title,
+                                failedTrack.artist
+                            )
+                            val replacement = mergeResolved(failedTrack, alternative)
+                            currentTrack = replacement
+                            if (queueIndex in queue.indices) {
+                                queue = queue.toMutableList().apply { this[queueIndex] = replacement }
+                            }
+                            val activeController = controller ?: throw IllegalStateException("The media player disconnected.")
+                            activeController.setMediaItem(mediaItem(replacement))
+                            activeController.prepare()
+                            activeController.play()
+                            statusMessage = "Playing YouTube alternative"
+                        } catch (fallbackError: Exception) {
+                            statusMessage = "SoundCloud playback failed: " +
+                                (fallbackError.message?.take(100) ?: error.errorCodeName)
+                            notice = statusMessage
+                        } finally {
+                            fallbackInProgress = false
+                        }
+                    }
+                    return
+                }
+                if (onlineReference.first != 0) {
                     statusMessage = "Playback failed (" + error.errorCodeName + "). Try another track or network."
                     notice = statusMessage
                     return
