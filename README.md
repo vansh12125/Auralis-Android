@@ -6,14 +6,14 @@
 
   **Your music. Your mood. Your space.**
 
-  A lightweight, customizable Android music player with multi-source music discovery and playback, queue management, offline downloads, a local music library, and background playback.
+  A modern, open-source Android music player with online music discovery, synced lyrics, dynamic artwork-based theming, queue management, offline downloads, and background playback.
 
   [![Android CI](https://github.com/vansh12125/Auralis-Android/actions/workflows/android.yml/badge.svg)](https://github.com/vansh12125/Auralis-Android/actions/workflows/android.yml)
   [![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B-3DDC84?logo=android&logoColor=white)](https://developer.android.com/about/versions/oreo)
   [![Kotlin](https://img.shields.io/badge/Kotlin-Compose-7F52FF?logo=kotlin&logoColor=white)](https://kotlinlang.org/)
   [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 
-  **[Download Latest APK](https://github.com/vansh12125/Auralis-Android/releases/latest/download/Auralis-v0.3.1.apk) · [All Releases](https://github.com/vansh12125/Auralis-Android/releases) · [Download Source](https://github.com/vansh12125/Auralis-Android/archive/refs/heads/main.zip)**
+  **[Download Latest APK](https://github.com/vansh12125/Auralis-Android/releases/latest/download/Auralis-v0.3.3.apk) · [All Releases](https://github.com/vansh12125/Auralis-Android/releases) · [Download Source](https://github.com/vansh12125/Auralis-Android/archive/refs/heads/main.zip)**
 
 </div>
 
@@ -21,7 +21,7 @@
 
 ## Overview
 
-Version **0.3.1** adds a dedicated About page with README and release links, version information, and an in-app GitHub release updater. The current development branch adds a provider abstraction with YouTube, SoundCloud and Bandcamp search/playback, plus Piped as a YouTube fallback backend.
+Version **0.3.3** brings the latest player experience, including synced lyrics, separate device and in-app song volume controls, artwork-driven theming, and refined media notification controls. Auralis also includes multi-source music discovery and playback through its provider layer, with Piped available as a YouTube fallback backend.
 
 Auralis is an Android music player project built with Kotlin and Jetpack Compose. It brings online music discovery and a personal music library together in one customizable interface. Playback runs through AndroidX Media3, so music can continue while the app is in the background.
 
@@ -39,8 +39,10 @@ Auralis is an Android music player project built with Kotlin and Jetpack Compose
 - **Video mode** — play a compatible available video stream in the player.
 - **Offline downloads** — save supported audio streams for offline playback, with download status and progress.
 - **Library** — keep favourites and import audio files stored on the device.
-- **Lyrics** — store your own timed LRC lyrics locally.
-- **Themes** — multiple colour themes, accent colours, and layout preferences.
+- **Synced lyrics** — fetch timed lyrics through LRCLIB and support locally stored LRC lyrics.
+- **Dynamic themes** — artwork-driven colour theming, multiple colour themes, accent colours, and layout preferences.
+- **Volume controls** — adjust device volume and Auralis playback volume separately.
+- **Media notification** — previous, play/pause, next, favourite, and repeat controls.
 - **Background playback** — Media3 media session, media notification, audio focus handling, and pause-on-headphone-disconnect behaviour.
 - **Low-memory mode** — adapts selected image and layout behaviour on low-RAM devices.
 
@@ -52,9 +54,9 @@ Screenshots will be added as the interface stabilizes. The logo above is the pro
 
 ## Download and install
 
-### Latest version — v0.3.1
+### Latest version — v0.3.3
 
-**[Download Auralis v0.3.1 APK](https://github.com/vansh12125/Auralis-Android/releases/latest/download/Auralis-v0.3.1.apk)**
+**[Download Auralis v0.3.3 APK](https://github.com/vansh12125/Auralis-Android/releases/latest/download/Auralis-v0.3.1.apk)**
 
 1. Download the APK using the link above.
 2. Open the downloaded APK on your Android device.
