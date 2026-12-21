@@ -1047,8 +1047,15 @@ fun AeriApp() {
         onDispose { controller?.removeListener(listener) }
     }
 
-    LaunchedEffect(currentTrack?.title, currentTrack?.artist, currentTrack?.durationSeconds) {
-        val track = currentTrack ?: run { timedLyrics = emptyList(); return@LaunchedEffect }
+    LaunchedEffect(currentTrack?.uri, currentTrack?.title, currentTrack?.artist, currentTrack?.durationSeconds) {
+        val track = currentTrack ?: run {
+            timedLyrics = emptyList()
+            lyrics = ""
+            lyricsStatus = "Lyrics will appear here when available."
+            return@LaunchedEffect
+        }
+        timedLyrics = emptyList()
+        lyrics = ""
         lyricsStatus = "Finding lyrics…"
         val result = runCatching { fetchTrackLyrics(track.title, track.artist, track.durationSeconds) }
         if (currentTrack?.uri == track.uri) {
@@ -1058,6 +1065,7 @@ fun AeriApp() {
                 lyrics = fetchedStatus.removePrefix("PLAIN:")
                 lyricsStatus = "Lyrics available · not time-synced"
             } else {
+                lyrics = ""
                 lyricsStatus = fetchedStatus
             }
         }
