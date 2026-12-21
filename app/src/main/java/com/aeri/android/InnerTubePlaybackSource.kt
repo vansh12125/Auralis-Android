@@ -50,8 +50,12 @@ internal object InnerTubePlaybackSource {
 
         val stream = extractor.extract(
             videoId = videoId,
+            // Keep HLS enabled: YouTube can reject progressive googlevideo URLs on
+            // some VPN exits while its HLS audio segments remain playable. SABR and
+            // bounded-range streams need dedicated transports that Auralis does not
+            // implement yet, so do not advertise support for those.
             hints = ContentHints(wantVideo = false).withStreamCapabilities(
-                allowHls = false,
+                allowHls = true,
                 allowSabr = false,
                 allowBoundedRange = false
             ),
