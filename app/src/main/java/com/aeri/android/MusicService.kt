@@ -32,9 +32,6 @@ import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 
-private const val ACTION_PREVIOUS = "com.auralis.action.PREVIOUS"
-private const val ACTION_PLAY_PAUSE = "com.auralis.action.PLAY_PAUSE"
-private const val ACTION_NEXT = "com.auralis.action.NEXT"
 private const val ACTION_REPEAT = "com.auralis.action.CYCLE_REPEAT"
 private const val ACTION_FAVORITE = "com.auralis.action.TOGGLE_FAVORITE"
 private const val FAVORITES_KEY = "favorites"
@@ -50,9 +47,7 @@ class MusicService : MediaSessionService() {
     private val relatedLoads = mutableSetOf<String>()
     private val streamRetries = mutableSetOf<String>()
 
-    private val customActions = listOf(
-        ACTION_PREVIOUS, ACTION_PLAY_PAUSE, ACTION_NEXT, ACTION_REPEAT, ACTION_FAVORITE
-    )
+    private val customActions = listOf(ACTION_FAVORITE, ACTION_REPEAT)
 
     private fun command(action: String) = SessionCommand(action, Bundle.EMPTY)
 
@@ -68,20 +63,24 @@ class MusicService : MediaSessionService() {
             Player.REPEAT_MODE_ALL -> "Repeat all"
             else -> "Repeat off"
         }
+
+        // Bind the standard transport buttons to real Player commands. This lets
+        // Media3/system controls own Previous, Play/Pause and Next without adding
+        // duplicate custom session actions.
         return listOf(
             CommandButton.Builder(CommandButton.ICON_PREVIOUS)
                 .setDisplayName("Previous")
-                .setSessionCommand(command(ACTION_PREVIOUS))
+                .setPlayerCommand(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
                 .setSlots(CommandButton.SLOT_BACK)
                 .build(),
             CommandButton.Builder(if (player.isPlaying || player.playWhenReady) CommandButton.ICON_PAUSE else CommandButton.ICON_PLAY)
                 .setDisplayName(if (player.isPlaying || player.playWhenReady) "Pause" else "Play")
-                .setSessionCommand(command(ACTION_PLAY_PAUSE))
+                .setPlayerCommand(Player.COMMAND_PLAY_PAUSE)
                 .setSlots(CommandButton.SLOT_CENTRAL)
                 .build(),
             CommandButton.Builder(CommandButton.ICON_NEXT)
                 .setDisplayName("Next")
-                .setSessionCommand(command(ACTION_NEXT))
+                .setPlayerCommand(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
                 .setSlots(CommandButton.SLOT_FORWARD)
                 .build(),
             CommandButton.Builder(if (favorite) CommandButton.ICON_HEART_FILLED else CommandButton.ICON_HEART_UNFILLED)
@@ -235,12 +234,6 @@ class MusicService : MediaSessionService() {
         ) = run {
             val player = session.player
             when (customCommand.customAction) {
-                ACTION_PREVIOUS -> {
-                    if (player.hasPreviousMediaItem()) player.seekToPreviousMediaItem()
-                    else player.seekTo(0L)
-                }
-                ACTION_PLAY_PAUSE -> if (player.isPlaying || player.playWhenReady) player.pause() else player.play()
-                ACTION_NEXT -> if (player.hasNextMediaItem()) player.seekToNextMediaItem() else player.seekTo(0L)
                 ACTION_REPEAT -> player.repeatMode = when (player.repeatMode) {
                     Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
                     Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
