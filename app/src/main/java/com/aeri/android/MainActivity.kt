@@ -324,12 +324,26 @@ private fun enqueueAudioDownload(context: Context, track: AeriTrack): DownloadRe
         fileName = fileName,
         title = track.title,
         artist = track.artist,
-        pageUrl = track.uri.removePrefix("youtube:"),
+        pageUrl = onlineTrackReference(track.uri)?.second ?: track.uri,
         thumbnailUrl = track.thumbnailUrl,
         durationSeconds = track.durationSeconds,
         status = DownloadManager.STATUS_PENDING
     )
 }
+
+private fun onlineTrackReference(uri: String): Pair<Int, String>? {
+    if (uri.startsWith("youtube:")) return 0 to uri.removePrefix("youtube:")
+    if (!uri.startsWith("online:")) return null
+    val value = uri.removePrefix("online:")
+    val separator = value.indexOf(':')
+    if (separator <= 0 || separator == value.lastIndex) return null
+    val serviceId = value.substring(0, separator).toIntOrNull() ?: return null
+    return serviceId to value.substring(separator + 1)
+}
+
+private fun onlineTrackUri(track: OnlineTrack): String =
+    if (track.serviceId == 0) "youtube:${track.pageUrl}"
+    else "online:${track.serviceId}:${track.pageUrl}"
 
 private fun mergeResolved(track: AeriTrack, resolved: ResolvedAudio): AeriTrack = track.copy(
     title = resolved.title.ifBlank { track.title },
@@ -350,7 +364,7 @@ private fun mergeResolved(track: AeriTrack, resolved: ResolvedAudio): AeriTrack 
 private fun toAeriTrack(item: OnlineTrack): AeriTrack = AeriTrack(
     title = item.title,
     artist = item.artist,
-    uri = "youtube:" + item.pageUrl,
+    uri = onlineTrackUri(item),
     thumbnailUrl = item.thumbnailUrl,
     durationSeconds = item.durationSeconds,
     viewCount = item.viewCount,
@@ -358,7 +372,7 @@ private fun toAeriTrack(item: OnlineTrack): AeriTrack = AeriTrack(
     description = item.shortDescription,
     uploaderUrl = item.uploaderUrl,
     uploaderVerified = item.uploaderVerified,
-    sourceLabel = "YouTube"
+    sourceLabel = item.sourceLabel
 )
 
 private fun formatCount(value: Long): String {
@@ -548,8 +562,12 @@ fun AeriApp() {
     }
 
     suspend fun resolveForPlayback(track: AeriTrack): AeriTrack {
-        if (track.uri.startsWith("youtube:")) {
-            return mergeResolved(track, MusicProviderManager.resolve(track.uri.removePrefix("youtube:")))
+        val onlineReference = onlineTrackReference(track.uri)
+        if (onlineReference != null) {
+            return mergeResolved(
+                track,
+                MusicProviderManager.resolve(onlineReference.second, onlineReference.first)
+            )
         }
         return track.copy(streamUrl = track.streamUrl.ifBlank { track.uri })
     }
@@ -1052,7 +1070,7 @@ fun AeriApp() {
                         onShare = {
                             val send = Intent(Intent.ACTION_SEND).apply {
                                 type = "text/plain"
-                                putExtra(Intent.EXTRA_TEXT, track.uri.removePrefix("youtube:"))
+                                putExtra(Intent.EXTRA_TEXT, onlineTrackReference(track.uri)?.second ?: track.uri)
                             }
                             context.startActivity(Intent.createChooser(send, "Share track"))
                         }
