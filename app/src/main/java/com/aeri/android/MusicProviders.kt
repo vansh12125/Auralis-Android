@@ -14,6 +14,7 @@ import org.schabi.newpipe.extractor.stream.StreamInfoItem
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.util.Locale
 
 /**
  * Common contract for every online source. The UI and Media3 player do not know
