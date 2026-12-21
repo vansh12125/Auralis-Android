@@ -145,6 +145,8 @@ class MusicService : MediaSessionService() {
 
         val upstreamFactory = DefaultHttpDataSource.Factory()
             .setUserAgent(NewPipeSource.USER_AGENT)
+            .setConnectTimeoutMs(15_000)
+            .setReadTimeoutMs(30_000)
             .setDefaultRequestProperties(
                 mapOf(
                     "Referer" to "https://www.youtube.com/",
