@@ -273,7 +273,7 @@ object MusicProviderManager {
         private set
 
     suspend fun search(query: String): List<OnlineTrack> = coroutineScope {
-        val youtube = async { searchYouTubeWithFallback(query) }
+        val youtube = async { runCatching { searchYouTubeWithFallback(query) }.getOrDefault(emptyList()) }
         val soundCloudResults = async {
             runCatching { soundCloud.search(query) }.getOrDefault(emptyList())
         }
