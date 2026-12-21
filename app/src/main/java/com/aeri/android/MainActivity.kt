@@ -848,7 +848,37 @@ fun AeriApp() {
                     .map(::toAeriTrack)
                     .filter { it.uri.startsWith("youtube:") && knownUris.add(it.uri) }
                 if (similarSeedUri == seed.uri && suggestions.isNotEmpty()) {
-                    queue = queue + suggestions
+                    val alreadyQueued = queue.map { it.uri }.toSet()
+                    val newSuggestions = suggestions.filterNot { it.uri in alreadyQueued }
+                    queue = queue + newSuggestions
+                    val activeController = controller
+                    if (newSuggestions.isNotEmpty() && activeController != null) {
+                        scope.launch {
+                            val resolvedItems = mutableListOf<MediaItem>()
+                            val resolvedTracks = mutableMapOf<String, AeriTrack>()
+                            for (candidate in newSuggestions) {
+                                if (controller !== activeController ||
+                                    activeController.currentMediaItem?.mediaId != seed.uri
+                                ) break
+                                val resolved = runCatching { resolveForPlayback(candidate) }.getOrNull() ?: continue
+                                if (resolved.streamUrl.isBlank()) continue
+                                resolvedItems += mediaItem(resolved)
+                                resolvedTracks[resolved.uri] = resolved
+                            }
+                            if (resolvedItems.isNotEmpty() &&
+                                controller === activeController &&
+                                activeController.currentMediaItem?.mediaId == seed.uri
+                            ) {
+                                val existingIds = (0 until activeController.mediaItemCount)
+                                    .map { activeController.getMediaItemAt(it).mediaId }.toSet()
+                                val toAppend = resolvedItems.filterNot { it.mediaId in existingIds }
+                                if (toAppend.isNotEmpty()) activeController.addMediaItems(toAppend)
+                                if (resolvedTracks.isNotEmpty()) {
+                                    queue = queue.map { resolvedTracks[it.uri] ?: it }
+                                }
+                            }
+                        }
+                    }
                 }
             } catch (_: Exception) {
                 // Keep the existing queue intact if YouTube has no related results.
@@ -990,7 +1020,9 @@ fun AeriApp() {
             mediaController.seekTo(0L)
             return
         }
-        if (queueIndex > 0) {
+        if (mediaController.hasPreviousMediaItem()) {
+            mediaController.seekToPreviousMediaItem()
+        } else if (queueIndex > 0) {
             queueIndex -= 1
             playCurrentQueueItem()
         } else {
