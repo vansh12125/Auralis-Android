@@ -53,7 +53,7 @@ class MusicService : MediaSessionService() {
         val repeatIcon = when (player.repeatMode) {
             Player.REPEAT_MODE_ONE -> CommandButton.ICON_REPEAT_ONE
             Player.REPEAT_MODE_ALL -> CommandButton.ICON_REPEAT_ALL
-            else -> CommandButton.ICON_REPEAT
+            else -> CommandButton.ICON_REPEAT_ALL
         }
         val repeatLabel = when (player.repeatMode) {
             Player.REPEAT_MODE_ONE -> "Repeat one"
