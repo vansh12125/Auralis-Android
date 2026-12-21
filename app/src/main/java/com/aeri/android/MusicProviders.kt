@@ -381,6 +381,7 @@ object MusicProviderManager {
                 instanceFollowRedirects = true
                 setRequestProperty("User-Agent", NewPipeSource.USER_AGENT)
                 setRequestProperty("Referer", "https://www.youtube.com/")
+                audio.requestHeaders.forEach { (name, value) -> setRequestProperty(name, value) }
                 setRequestProperty("Range", "bytes=0-0")
             }
             try {
@@ -389,6 +390,7 @@ object MusicProviderManager {
                     throw IllegalStateException("Audio CDN returned HTTP $status")
                 }
                 connection.inputStream.use { it.read() }
+                PlaybackRequestHeaders.current = audio.requestHeaders
                 audio
             } finally {
                 connection.disconnect()
