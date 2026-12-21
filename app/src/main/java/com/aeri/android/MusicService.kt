@@ -22,10 +22,10 @@ import com.google.common.util.concurrent.Futures
 import org.json.JSONArray
 import org.json.JSONObject
 
-private const val ACTION_REWIND = "com.auralis.action.REWIND_10"
-private const val ACTION_FORWARD = "com.auralis.action.FORWARD_10"
+private const val ACTION_PREVIOUS = "com.auralis.action.PREVIOUS"
+private const val ACTION_PLAY_PAUSE = "com.auralis.action.PLAY_PAUSE"
+private const val ACTION_NEXT = "com.auralis.action.NEXT"
 private const val ACTION_REPEAT = "com.auralis.action.CYCLE_REPEAT"
-private const val ACTION_SHUFFLE = "com.auralis.action.TOGGLE_SHUFFLE"
 private const val ACTION_FAVORITE = "com.auralis.action.TOGGLE_FAVORITE"
 private const val FAVORITES_KEY = "favorites"
 private const val PLAYER_STATE_KEY = "player_state"
@@ -37,33 +37,60 @@ class MusicService : MediaSessionService() {
     private var persistTask: Runnable? = null
 
     private val customActions = listOf(
-        ACTION_REWIND, ACTION_FORWARD, ACTION_REPEAT, ACTION_SHUFFLE, ACTION_FAVORITE
+        ACTION_PREVIOUS, ACTION_PLAY_PAUSE, ACTION_NEXT, ACTION_REPEAT, ACTION_FAVORITE
     )
 
     private fun command(action: String) = SessionCommand(action, Bundle.EMPTY)
 
-    private fun notificationButtons(): List<CommandButton> = listOf(
-        CommandButton.Builder(CommandButton.ICON_SKIP_BACK_10)
-            .setDisplayName("Rewind 10 seconds")
-            .setSessionCommand(command(ACTION_REWIND))
-            .build(),
-        CommandButton.Builder(CommandButton.ICON_REPEAT_ALL)
-            .setDisplayName("Repeat")
-            .setSessionCommand(command(ACTION_REPEAT))
-            .build(),
-        CommandButton.Builder(CommandButton.ICON_SHUFFLE_ON)
-            .setDisplayName("Shuffle")
-            .setSessionCommand(command(ACTION_SHUFFLE))
-            .build(),
-        CommandButton.Builder(CommandButton.ICON_HEART_UNFILLED)
-            .setDisplayName("Add to favourites")
-            .setSessionCommand(command(ACTION_FAVORITE))
-            .build(),
-        CommandButton.Builder(CommandButton.ICON_SKIP_FORWARD_10)
-            .setDisplayName("Forward 10 seconds")
-            .setSessionCommand(command(ACTION_FORWARD))
-            .build()
-    )
+    private fun notificationButtons(player: Player): List<CommandButton> {
+        val favorite = isFavorite(player.currentMediaItem)
+        val repeatIcon = when (player.repeatMode) {
+            Player.REPEAT_MODE_ONE -> CommandButton.ICON_REPEAT_ONE
+            Player.REPEAT_MODE_ALL -> CommandButton.ICON_REPEAT_ALL
+            else -> CommandButton.ICON_REPEAT
+        }
+        val repeatLabel = when (player.repeatMode) {
+            Player.REPEAT_MODE_ONE -> "Repeat one"
+            Player.REPEAT_MODE_ALL -> "Repeat all"
+            else -> "Repeat off"
+        }
+        return listOf(
+            CommandButton.Builder(CommandButton.ICON_PREVIOUS)
+                .setDisplayName("Previous")
+                .setSessionCommand(command(ACTION_PREVIOUS))
+                .build(),
+            CommandButton.Builder(if (player.isPlaying || player.playWhenReady) CommandButton.ICON_PAUSE else CommandButton.ICON_PLAY)
+                .setDisplayName(if (player.isPlaying || player.playWhenReady) "Pause" else "Play")
+                .setSessionCommand(command(ACTION_PLAY_PAUSE))
+                .build(),
+            CommandButton.Builder(CommandButton.ICON_NEXT)
+                .setDisplayName("Next")
+                .setSessionCommand(command(ACTION_NEXT))
+                .build(),
+            CommandButton.Builder(if (favorite) CommandButton.ICON_HEART_FILLED else CommandButton.ICON_HEART_UNFILLED)
+                .setDisplayName(if (favorite) "Remove favourite" else "Add to favourites")
+                .setSessionCommand(command(ACTION_FAVORITE))
+                .build(),
+            CommandButton.Builder(repeatIcon)
+                .setDisplayName(repeatLabel)
+                .setSessionCommand(command(ACTION_REPEAT))
+                .build()
+        )
+    }
+
+    private fun isFavorite(item: androidx.media3.common.MediaItem?): Boolean {
+        item ?: return false
+        val uri = item.mediaId.ifBlank { item.localConfiguration?.uri?.toString().orEmpty() }
+        if (uri.isBlank()) return false
+        val favorites = runCatching {
+            JSONArray(getSharedPreferences("aeri_player", MODE_PRIVATE).getString(FAVORITES_KEY, "[]") ?: "[]")
+        }.getOrDefault(JSONArray())
+        return (0 until favorites.length()).any { favorites.optJSONObject(it)?.optString("uri") == uri }
+    }
+
+    private fun refreshNotificationLayout() {
+        mediaSession?.setCustomLayout(notificationButtons(mediaSession?.player ?: return))
+    }
 
     private val sessionCallback = object : MediaSession.Callback {
         override fun onConnect(
@@ -86,20 +113,20 @@ class MusicService : MediaSessionService() {
         ) = run {
             val player = session.player
             when (customCommand.customAction) {
-                ACTION_REWIND -> player.seekTo((player.currentPosition - 10_000L).coerceAtLeast(0L))
-                ACTION_FORWARD -> {
-                    val target = player.currentPosition + 10_000L
-                    val duration = player.duration
-                    player.seekTo(if (duration > 0L) target.coerceAtMost(duration) else target)
+                ACTION_PREVIOUS -> {
+                    if (player.hasPreviousMediaItem()) player.seekToPreviousMediaItem()
+                    else player.seekTo(0L)
                 }
+                ACTION_PLAY_PAUSE -> if (player.isPlaying || player.playWhenReady) player.pause() else player.play()
+                ACTION_NEXT -> if (player.hasNextMediaItem()) player.seekToNextMediaItem() else player.seekTo(0L)
                 ACTION_REPEAT -> player.repeatMode = when (player.repeatMode) {
                     Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
                     Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
                     else -> Player.REPEAT_MODE_OFF
                 }
-                ACTION_SHUFFLE -> player.shuffleModeEnabled = !player.shuffleModeEnabled
                 ACTION_FAVORITE -> toggleFavorite(player.currentMediaItem)
             }
+            refreshNotificationLayout()
             Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
         }
     }
@@ -281,8 +308,18 @@ class MusicService : MediaSessionService() {
         mediaSession = MediaSession.Builder(this, player)
             .setSessionActivity(sessionActivity)
             .setCallback(sessionCallback)
-            .setCustomLayout(notificationButtons())
+            .setCustomLayout(notificationButtons(player))
             .build()
+
+        player.addListener(object : Player.Listener {
+            override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) {
+                refreshNotificationLayout()
+                persistPlayerState()
+            }
+            override fun onIsPlayingChanged(isPlaying: Boolean) = refreshNotificationLayout()
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) = refreshNotificationLayout()
+            override fun onRepeatModeChanged(repeatMode: Int) = refreshNotificationLayout()
+        })
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? =
