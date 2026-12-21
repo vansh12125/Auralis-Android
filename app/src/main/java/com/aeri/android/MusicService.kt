@@ -260,7 +260,7 @@ class MusicService : MediaSessionService() {
         }
         if (restoredItems.isNotEmpty()) {
             player.repeatMode = savedState.optInt("repeatMode", Player.REPEAT_MODE_OFF)
-                .coerceIn(Player.REPEAT_MODE_OFF, Player.REPEAT_MODE_ONE)
+                .coerceIn(Player.REPEAT_MODE_OFF, Player.REPEAT_MODE_ALL)
             player.shuffleModeEnabled = savedState.optBoolean("shuffle", false)
             val currentIndex = savedState.optInt("currentIndex", 0).coerceIn(0, restoredItems.lastIndex)
             player.setMediaItems(restoredItems, currentIndex, savedState.optLong("position", 0L).coerceAtLeast(0L))
