@@ -34,7 +34,8 @@ data class ResolvedAudio(
     val uploadDate: String,
     val description: String,
     val uploaderUrl: String,
-    val uploaderVerified: Boolean
+    val uploaderVerified: Boolean,
+    val providerName: String = "NewPipe"
 )
 
 object NewPipeSource {
