@@ -13,7 +13,7 @@
   [![Kotlin](https://img.shields.io/badge/Kotlin-Compose-7F52FF?logo=kotlin&logoColor=white)](https://kotlinlang.org/)
   [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 
-  **[Download Latest APK](https://github.com/vansh12125/Auralis-Android/releases/latest/download/Auralis-v0.3.0.apk) · [All Releases](https://github.com/vansh12125/Auralis-Android/releases) · [Download Source](https://github.com/vansh12125/Auralis-Android/archive/refs/heads/main.zip)**
+  **[Download Latest APK](https://github.com/vansh12125/Auralis-Android/releases/latest/download/Auralis-v0.3.1.apk) · [All Releases](https://github.com/vansh12125/Auralis-Android/releases) · [Download Source](https://github.com/vansh12125/Auralis-Android/archive/refs/heads/main.zip)**
 
 </div>
 
@@ -21,7 +21,7 @@
 
 ## Overview
 
-Version **0.3.0** adds a dedicated About page with README and release links, version information, and an in-app GitHub release updater. The current development branch adds a provider abstraction with YouTube, SoundCloud and Bandcamp search/playback, plus Piped as a YouTube fallback backend.
+Version **0.3.1** adds a dedicated About page with README and release links, version information, and an in-app GitHub release updater. The current development branch adds a provider abstraction with YouTube, SoundCloud and Bandcamp search/playback, plus Piped as a YouTube fallback backend.
 
 Auralis is an Android music player project built with Kotlin and Jetpack Compose. It brings online music discovery and a personal music library together in one customizable interface. Playback runs through AndroidX Media3, so music can continue while the app is in the background.
 
@@ -52,9 +52,9 @@ Screenshots will be added as the interface stabilizes. The logo above is the pro
 
 ## Download and install
 
-### Latest version — v0.3.0
+### Latest version — v0.3.1
 
-**[Download Auralis v0.3.0 APK](https://github.com/vansh12125/Auralis-Android/releases/latest/download/Auralis-v0.3.0.apk)**
+**[Download Auralis v0.3.1 APK](https://github.com/vansh12125/Auralis-Android/releases/latest/download/Auralis-v0.3.1.apk)**
 
 1. Download the APK using the link above.
 2. Open the downloaded APK on your Android device.
