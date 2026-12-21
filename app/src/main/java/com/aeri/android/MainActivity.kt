@@ -92,7 +92,7 @@ private const val KEY_FAVORITES = "favorites"
 private data class TimedLyric(val timeMs: Long, val text: String)
 
 private suspend fun fetchTrackLyrics(title: String, artist: String, durationSeconds: Long): Pair<List<TimedLyric>, String> = withContext(Dispatchers.IO) {
-    val query = "track_name=${URLEncoder.encode(title, \"UTF-8\")}&artist_name=${URLEncoder.encode(artist, \"UTF-8\")}" +
+    val query = "track_name=${URLEncoder.encode(title, "UTF-8")}&artist_name=${URLEncoder.encode(artist, "UTF-8")}" +
         if (durationSeconds > 0L) "&duration=${durationSeconds}" else ""
     val connection = (URL("https://lrclib.net/api/get?$query").openConnection() as HttpURLConnection).apply {
         connectTimeout = 9000
