@@ -46,7 +46,7 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     implementation("io.coil-kt:coil-compose:2.7.0")
     implementation("com.github.shalva97:NewValve:1.6")
-    implementation("com.github.MetrolistGroup.innertubex:innertubex:v0.11.0")
+    implementation("com.github.MetrolistGroup.innertubex:innertubex:v0.14.0")
     implementation("io.ktor:ktor-client-cio:3.6.0")
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.1.5")
 }
