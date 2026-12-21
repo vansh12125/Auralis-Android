@@ -37,8 +37,14 @@ data class ResolvedAudio(
     val description: String,
     val uploaderUrl: String,
     val uploaderVerified: Boolean,
-    val providerName: String = "NewPipe"
+    val providerName: String = "NewPipe",
+    val requestHeaders: Map<String, String> = emptyMap()
 )
+
+internal object PlaybackRequestHeaders {
+    @Volatile
+    var current: Map<String, String> = emptyMap()
+}
 
 object NewPipeSource {
     const val USER_AGENT =
