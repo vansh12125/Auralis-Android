@@ -99,7 +99,8 @@ private data class AeriTrack(
     val uploaderVerified: Boolean = false,
     val sourceLabel: String = "YouTube",
     val streamUrl: String = "",
-    val videoUrl: String = ""
+    val videoUrl: String = "",
+    val isSuggested: Boolean = false
 )
 
 private data class AeriTheme(
@@ -477,6 +478,10 @@ fun AeriApp() {
     var playbackSpeed by remember { mutableFloatStateOf(1f) }
     var queue by remember { mutableStateOf(emptyList<AeriTrack>()) }
     var queueIndex by remember { mutableIntStateOf(-1) }
+    var autoplaySimilar by remember { mutableStateOf(prefs(context).getBoolean("autoplay_similar", true)) }
+    var loadingSimilar by remember { mutableStateOf(false) }
+    var similarSeedUri by remember { mutableStateOf("") }
+    var similarError by remember { mutableStateOf("") }
     val positionMsState = remember { mutableLongStateOf(0L) }
     val durationMsState = remember { mutableLongStateOf(0L) }
     var isScrubbing by remember { mutableStateOf(false) }
@@ -594,6 +599,34 @@ fun AeriApp() {
             .build()
     }
 
+    fun loadSimilarTracks(seed: AeriTrack, force: Boolean = false) {
+        if (!autoplaySimilar || !seed.uri.startsWith("youtube:")) return
+        if (!force && similarSeedUri == seed.uri) return
+        similarSeedUri = seed.uri
+        loadingSimilar = true
+        similarError = ""
+        scope.launch {
+            try {
+                val pageUrl = seed.uri.removePrefix("youtube:")
+                val related = MusicProviderManager.relatedYouTubeTracks(pageUrl, 18)
+                val currentQueue = queue.filterNot { it.isSuggested }
+                val knownUris = currentQueue.mapTo(mutableSetOf()) { it.uri }
+                val suggestions = related
+                    .map(::toAeriTrack)
+                    .filter { it.uri != seed.uri && knownUris.add(it.uri) }
+                    .map { it.copy(isSuggested = true) }
+                queue = currentQueue + suggestions
+                if (suggestions.isEmpty()) {
+                    similarError = "No similar tracks were returned for this song."
+                }
+            } catch (error: Exception) {
+                similarError = error.message?.take(120) ?: "Couldn't load similar tracks."
+            } finally {
+                loadingSimilar = false
+            }
+        }
+    }
+
     fun playCurrentQueueItem() {
         val selected = queue.getOrNull(queueIndex) ?: return
         scope.launch {
@@ -615,6 +648,7 @@ fun AeriApp() {
                     durationMsState.longValue = resolved.durationSeconds * 1000L
                     statusMessage = "Playing from " + resolved.sourceLabel
                     showFullPlayer = true
+                    if (autoplaySimilar) loadSimilarTracks(resolved)
                 }
             } catch (error: Exception) {
                 statusMessage = error.message?.take(140) ?: "Could not load this track. Try again."
@@ -627,13 +661,14 @@ fun AeriApp() {
 
     fun playFromList(tracks: List<AeriTrack>, index: Int) {
         if (tracks.isEmpty() || index !in tracks.indices) return
-        queue = tracks
+        queue = tracks.map { it.copy(isSuggested = false) }
         queueIndex = index
+        similarSeedUri = ""
         playCurrentQueueItem()
     }
 
     fun addToQueue(track: AeriTrack, playNext: Boolean = false) {
-        val safeTrack = track.copy(streamUrl = "")
+        val safeTrack = track.copy(streamUrl = "", isSuggested = false)
         val activeQueue = queue.toMutableList()
         if (activeQueue.isEmpty() || queueIndex !in activeQueue.indices) {
             activeQueue.clear()
@@ -1220,16 +1255,45 @@ fun AeriApp() {
             AlertDialog(
                 onDismissRequest = { showQueue = false },
                 title = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text("Queue", fontWeight = FontWeight.Bold)
-                            Text("${queue.size} tracks · Up next", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text("Queue", fontWeight = FontWeight.Bold)
+                                Text("${queue.size} tracks · Up next", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            TextButton(onClick = {
+                                val nowPlaying = queue.getOrNull(queueIndex)
+                                queue = listOfNotNull(nowPlaying)
+                                queueIndex = if (nowPlaying == null) -1 else 0
+                                similarSeedUri = ""
+                            }, enabled = queue.size > 1) { Text("Clear") }
                         }
-                        TextButton(onClick = {
-                            val nowPlaying = queue.getOrNull(queueIndex)
-                            queue = listOfNotNull(nowPlaying)
-                            queueIndex = if (nowPlaying == null) -1 else 0
-                        }, enabled = queue.size > 1) { Text("Clear") }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text("Autoplay similar songs", style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    when {
+                                        loadingSimilar -> "Finding tracks related to what you're playing"
+                                        similarError.isNotBlank() -> similarError
+                                        else -> "YouTube recommendations · added automatically"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Switch(checked = autoplaySimilar, onCheckedChange = { enabled ->
+                                autoplaySimilar = enabled
+                                prefs(context).edit().putBoolean("autoplay_similar", enabled).apply()
+                                if (enabled) currentTrack?.let { loadSimilarTracks(it, force = true) }
+                                else {
+                                    queue = queue.filterNot { it.isSuggested }
+                                    similarSeedUri = ""
+                                    loadingSimilar = false
+                                }
+                            })
+                        }
                     }
                 },
                 text = {
@@ -1241,6 +1305,10 @@ fun AeriApp() {
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             itemsIndexed(queue, key = { index, item -> item.uri + index }) { index, item ->
+                                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                if (item.isSuggested && (index == 0 || !queue[index - 1].isSuggested)) {
+                                    Text("SUGGESTED FOR YOU", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                                }
                                 Row(
                                     Modifier.fillMaxWidth()
                                         .clip(RoundedCornerShape(14.dp))
@@ -1261,7 +1329,11 @@ fun AeriApp() {
                                     Column(Modifier.weight(1f)) {
                                         Text(item.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
                                         Text(
-                                            if (index == queueIndex) "Now playing" else item.artist,
+                                            when {
+                                                index == queueIndex -> "Now playing"
+                                                item.isSuggested -> item.artist + " · Suggested"
+                                                else -> item.artist
+                                            },
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                             style = MaterialTheme.typography.bodySmall,
@@ -1278,6 +1350,7 @@ fun AeriApp() {
                                             Icon(Icons.Default.Close, contentDescription = "Remove from queue", modifier = Modifier.size(18.dp))
                                         }
                                     }
+                                }
                                 }
                             }
                         }
