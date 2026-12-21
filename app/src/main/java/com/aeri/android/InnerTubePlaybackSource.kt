@@ -54,7 +54,12 @@ internal object InnerTubePlaybackSource {
             // some VPN exits while its HLS audio segments remain playable. SABR and
             // bounded-range streams need dedicated transports that Auralis does not
             // implement yet, so do not advertise support for those.
-            hints = ContentHints(wantVideo = false),
+            hints = ContentHints(wantVideo = false).withStreamCapabilities(
+                allowHls = true,
+                allowSabr = false,
+                allowBoundedRange = false,
+                allowProgressive = true
+            ),
             audioQuality = AudioQuality.HIGH
         ) ?: throw IllegalStateException("YouTube did not return a playable audio stream.")
 
@@ -75,7 +80,8 @@ internal object InnerTubePlaybackSource {
             uploaderUrl = "",
             uploaderVerified = false,
             providerName = "YouTube · InnerTubeX",
-            requestHeaders = stream.headers
+            requestHeaders = stream.headers,
+            audioMimeType = stream.mimeType.orEmpty()
         )
     }
 
