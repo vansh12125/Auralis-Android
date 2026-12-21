@@ -1051,7 +1051,7 @@ fun AeriApp() {
 
     LaunchedEffect(query, tab, showFullPlayer, hasSubmittedSearch, liteMode) {
         val normalized = query.trim()
-        if (tab != 0 || showFullPlayer || hasSubmittedSearch || normalized.length < 2) {
+        if (tab != 1 || showFullPlayer || hasSubmittedSearch || normalized.length < 2) {
             isSuggesting = false
             return@LaunchedEffect
         }
@@ -1863,14 +1863,12 @@ private fun DiscoverScreen(
             }
         }
         if (results.isEmpty() && !showLiveSuggestions) {
-            HomeDiscovery(
-                sections = homeSections,
-                loading = homeLoading,
-                lowMemory = liteMode,
-                onPlay = { section, index -> onPlayHome(section, index) },
-                onAddQueue = onAddQueue,
-                onPlayNext = onPlayNext
-            )
+            Column(Modifier.fillMaxWidth().padding(top = 38.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Icon(Icons.Default.Search, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(42.dp))
+                Spacer(Modifier.height(12.dp))
+                Text("Find your next favourite", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text("Search songs, artists, albums and mixes.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         } else if (results.isNotEmpty() && !showLiveSuggestions) {
             Spacer(Modifier.height(12.dp))
             LazyColumn(
