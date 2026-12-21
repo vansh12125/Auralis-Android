@@ -35,9 +35,6 @@ private object PipedMusicProvider : MusicProvider {
         "https://pipedapi.kavin.rocks",
         "https://pipedapi.adminforge.de",
         "https://api.piped.yt",
-        "https://pipedapi.owo.si",
-        "https://pipedapi.darkness.services",
-        "https://api.piped.private.coffee"
     )
 
     @Volatile
@@ -45,8 +42,8 @@ private object PipedMusicProvider : MusicProvider {
 
     private fun requestJson(base: String, path: String): JSONObject {
         val connection = (URL(base.trimEnd('/') + path).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 7000
-            readTimeout = 10000
+            connectTimeout = 4000
+            readTimeout = 6000
             requestMethod = "GET"
             setRequestProperty("Accept", "application/json")
             setRequestProperty("User-Agent", "Auralis-Android")
