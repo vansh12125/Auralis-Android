@@ -4,6 +4,8 @@ on:
   push:
     branches: [ main ]
     tags: [ "v*" ]
+  pull_request:
+    branches: [ main ]
   workflow_dispatch:
 
 permissions:
@@ -30,7 +32,7 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '9.5.0'
+          gradle-version: '9.6.0'
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
@@ -38,7 +40,7 @@ jobs:
           packages: platform-tools
 
       - name: Install Android SDK packages
-        run: sdkmanager "platforms;android-36" "build-tools;36.0.0"
+        run: sdkmanager "platforms;android-37.0" "build-tools;37.0.0"
 
       - name: Restore stable debug signing key
         uses: actions/cache@v4
@@ -55,7 +57,9 @@ jobs:
           if [[ "$GITHUB_REF" == "refs/heads/main" ]]; then
             APK_NAME="Auralis-v0.3.1.apk"
           else
-            APK_NAME="Auralis-${GITHUB_REF_NAME}.apk"
+            SAFE_REF="${GITHUB_REF_NAME//\//-}"
+            SAFE_REF="${SAFE_REF//[^A-Za-z0-9._-]/-}"
+            APK_NAME="Auralis-${SAFE_REF}.apk"
           fi
           cp app/build/outputs/apk/debug/app-debug.apk "$APK_NAME"
           echo "APK_NAME=$APK_NAME" >> "$GITHUB_ENV"

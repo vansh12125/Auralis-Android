@@ -37,8 +37,26 @@ data class ResolvedAudio(
     val description: String,
     val uploaderUrl: String,
     val uploaderVerified: Boolean,
-    val providerName: String = "NewPipe"
+    val providerName: String = "NewPipe",
+    val requestHeaders: Map<String, String> = emptyMap()
 )
+
+internal object PlaybackRequestHeaders {
+    private val headersByStreamUrl = ConcurrentHashMap<String, Map<String, String>>()
+
+    fun store(streamUrl: String, headers: Map<String, String>) {
+        if (streamUrl.isBlank()) return
+        if (headers.isEmpty()) {
+            headersByStreamUrl.remove(streamUrl)
+            return
+        }
+        if (headersByStreamUrl.size >= 32) headersByStreamUrl.clear()
+        headersByStreamUrl[streamUrl] = headers.toMap()
+    }
+
+    fun forStream(streamUrl: String): Map<String, String> =
+        headersByStreamUrl[streamUrl].orEmpty()
+}
 
 object NewPipeSource {
     const val USER_AGENT =
@@ -89,6 +107,40 @@ object NewPipeSource {
             if (searchCache.size > 80) searchCache.clear()
             searchCache[key] = tracks
             tracks
+        }
+
+    /**
+     * Fetch YouTube's own related-stream shelf for a seed video. These are
+     * server-ranked recommendations, not title-search guesses.
+     */
+    suspend fun relatedYouTubeTracks(pageUrl: String, limit: Int = 18): List<OnlineTrack> =
+        withContext(Dispatchers.IO) {
+            ensureInitialized()
+            val extractor = ServiceList.YouTube.getStreamExtractor(pageUrl)
+            extractor.fetchPage()
+            val info = StreamInfo.getInfo(extractor)
+            info.relatedItems
+                .filterIsInstance<StreamInfoItem>()
+                .asSequence()
+                .filter { it.duration > 0L && it.url.startsWith("http") }
+                .map { item ->
+                    OnlineTrack(
+                        title = item.name,
+                        artist = item.uploaderName,
+                        pageUrl = item.url,
+                        thumbnailUrl = bestThumbnail(item.thumbnails),
+                        durationSeconds = item.duration,
+                        viewCount = item.viewCount,
+                        uploadDate = item.textualUploadDate.orEmpty(),
+                        uploaderUrl = item.uploaderUrl,
+                        uploaderVerified = item.isUploaderVerified,
+                        serviceId = 0,
+                        sourceLabel = "YouTube"
+                    )
+                }
+                .distinctBy { it.pageUrl }
+                .take(limit)
+                .toList()
         }
 
     suspend fun resolveTrack(pageUrl: String): ResolvedAudio =
