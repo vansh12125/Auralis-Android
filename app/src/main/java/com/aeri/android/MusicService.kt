@@ -26,6 +26,7 @@ private const val ACTION_REPEAT = "com.auralis.action.CYCLE_REPEAT"
 private const val ACTION_SHUFFLE = "com.auralis.action.TOGGLE_SHUFFLE"
 private const val ACTION_FAVORITE = "com.auralis.action.TOGGLE_FAVORITE"
 private const val FAVORITES_KEY = "favorites"
+private const val PLAYER_STATE_KEY = "player_state"
 
 @UnstableApi
 class MusicService : MediaSessionService() {
@@ -177,6 +178,65 @@ class MusicService : MediaSessionService() {
             .setWakeMode(C.WAKE_MODE_LOCAL)
             .build()
 
+
+        fun persistPlayerState() {
+            val item = player.currentMediaItem ?: return
+            val streamUri = item.localConfiguration?.uri?.toString().orEmpty()
+            if (streamUri.isBlank()) return
+            val metadata = item.mediaMetadata
+            val state = JSONObject()
+                .put("mediaId", item.mediaId)
+                .put("streamUri", streamUri)
+                .put("title", metadata.title?.toString().orEmpty())
+                .put("artist", metadata.artist?.toString().orEmpty())
+                .put("album", metadata.albumTitle?.toString().orEmpty())
+                .put("artwork", metadata.artworkUri?.toString().orEmpty())
+                .put("position", player.currentPosition.coerceAtLeast(0L))
+                .put("playWhenReady", player.playWhenReady)
+                .put("repeatMode", player.repeatMode)
+                .put("shuffle", player.shuffleModeEnabled)
+            getSharedPreferences("aeri_player", MODE_PRIVATE)
+                .edit().putString(PLAYER_STATE_KEY, state.toString()).apply()
+        }
+
+        player.addListener(object : Player.Listener {
+            override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) = persistPlayerState()
+            override fun onIsPlayingChanged(isPlaying: Boolean) = persistPlayerState()
+            override fun onPlaybackStateChanged(playbackState: Int) = persistPlayerState()
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) = persistPlayerState()
+            override fun onRepeatModeChanged(repeatMode: Int) = persistPlayerState()
+            override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) = persistPlayerState()
+        })
+
+        val savedState = runCatching {
+            JSONObject(getSharedPreferences("aeri_player", MODE_PRIVATE).getString(PLAYER_STATE_KEY, "{}") ?: "{}")
+        }.getOrDefault(JSONObject())
+        val savedUri = savedState.optString("streamUri")
+        if (savedUri.startsWith("https://") || savedUri.startsWith("http://") || savedUri.startsWith("file://") || savedUri.startsWith("content://")) {
+            val restoredItem = androidx.media3.common.MediaItem.Builder()
+                .setMediaId(savedState.optString("mediaId", savedUri))
+                .setUri(savedUri)
+                .setMediaMetadata(
+                    androidx.media3.common.MediaMetadata.Builder()
+                        .setTitle(savedState.optString("title", "Now playing"))
+                        .setArtist(savedState.optString("artist", ""))
+                        .setAlbumTitle(savedState.optString("album", "YouTube"))
+                        .apply {
+                            savedState.optString("artwork").takeIf { it.startsWith("http") }?.let {
+                                setArtworkUri(android.net.Uri.parse(it))
+                            }
+                        }
+                        .build()
+                )
+                .build()
+            player.repeatMode = savedState.optInt("repeatMode", Player.REPEAT_MODE_OFF)
+                .coerceIn(Player.REPEAT_MODE_OFF, Player.REPEAT_MODE_ONE)
+            player.shuffleModeEnabled = savedState.optBoolean("shuffle", false)
+            player.setMediaItem(restoredItem, savedState.optLong("position", 0L).coerceAtLeast(0L))
+            player.prepare()
+            if (savedState.optBoolean("playWhenReady", false)) player.play()
+        }
+
         val openPlayerIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
             putExtra("open_player", true)
@@ -198,6 +258,22 @@ class MusicService : MediaSessionService() {
         mediaSession
 
     override fun onDestroy() {
+        mediaSession?.player?.currentMediaItem?.let { item ->
+            val player = mediaSession?.player ?: return@let
+            val state = JSONObject()
+                .put("mediaId", item.mediaId)
+                .put("streamUri", item.localConfiguration?.uri?.toString().orEmpty())
+                .put("title", item.mediaMetadata.title?.toString().orEmpty())
+                .put("artist", item.mediaMetadata.artist?.toString().orEmpty())
+                .put("album", item.mediaMetadata.albumTitle?.toString().orEmpty())
+                .put("artwork", item.mediaMetadata.artworkUri?.toString().orEmpty())
+                .put("position", player.currentPosition.coerceAtLeast(0L))
+                .put("playWhenReady", player.playWhenReady)
+                .put("repeatMode", player.repeatMode)
+                .put("shuffle", player.shuffleModeEnabled)
+            getSharedPreferences("aeri_player", MODE_PRIVATE).edit()
+                .putString(PLAYER_STATE_KEY, state.toString()).apply()
+        }
         mediaSession?.run {
             player.release()
             release()
