@@ -45,7 +45,7 @@ internal object InnerTubePlaybackSource {
     }
 
     suspend fun resolve(pageUrl: String): ResolvedAudio {
-        val videoId = VIDEO_ID.find(pageUrl)?.value
+        val videoId = VIDEO_ID.find(pageUrl)?.groupValues?.getOrNull(1)
             ?: throw IllegalArgumentException("This is not a supported YouTube video URL.")
 
         val stream = extractor.extract(
@@ -62,9 +62,11 @@ internal object InnerTubePlaybackSource {
         return ResolvedAudio(
             audioUrl = stream.audioUrl,
             videoUrl = stream.videoUrl.orEmpty(),
-            title = pageUrl,
-            artist = "YouTube",
-            thumbnailUrl = "https://i.ytimg.com/vi/$videoId/hqdefault.jpg",
+            // Keep the search-result metadata already held by the UI. The extractor
+            // resolves a stream here; it must not replace the song title with its URL.
+            title = "",
+            artist = "",
+            thumbnailUrl = "",
             durationSeconds = 0L,
             viewCount = -1L,
             likeCount = -1L,
@@ -77,5 +79,5 @@ internal object InnerTubePlaybackSource {
         )
     }
 
-    private val VIDEO_ID = Regex("(?<=v=)[A-Za-z0-9_-]{11}|(?<=youtu\\.be/)[A-Za-z0-9_-]{11}|(?<=/shorts/)[A-Za-z0-9_-]{11}|(?<=/embed/)[A-Za-z0-9_-]{11}")
+    private val VIDEO_ID = Regex("(?:[?&]v=|youtu\\.be/|/shorts/|/embed/)([A-Za-z0-9_-]{11})")
 }
