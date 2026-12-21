@@ -109,6 +109,40 @@ object NewPipeSource {
             tracks
         }
 
+    /**
+     * Fetch YouTube's own related-stream shelf for a seed video. These are
+     * server-ranked recommendations, not title-search guesses.
+     */
+    suspend fun relatedYouTubeTracks(pageUrl: String, limit: Int = 18): List<OnlineTrack> =
+        withContext(Dispatchers.IO) {
+            ensureInitialized()
+            val extractor = ServiceList.YouTube.getStreamExtractor(pageUrl)
+            extractor.fetchPage()
+            val info = StreamInfo.getInfo(extractor)
+            info.relatedItems
+                .filterIsInstance<StreamInfoItem>()
+                .asSequence()
+                .filter { it.duration > 0L && it.url.startsWith("http") }
+                .map { item ->
+                    OnlineTrack(
+                        title = item.name,
+                        artist = item.uploaderName,
+                        pageUrl = item.url,
+                        thumbnailUrl = bestThumbnail(item.thumbnails),
+                        durationSeconds = item.duration,
+                        viewCount = item.viewCount,
+                        uploadDate = item.textualUploadDate.orEmpty(),
+                        uploaderUrl = item.uploaderUrl,
+                        uploaderVerified = item.isUploaderVerified,
+                        serviceId = 0,
+                        sourceLabel = "YouTube"
+                    )
+                }
+                .distinctBy { it.pageUrl }
+                .take(limit)
+                .toList()
+        }
+
     suspend fun resolveTrack(pageUrl: String): ResolvedAudio =
         withContext(Dispatchers.IO) {
             ensureInitialized()
