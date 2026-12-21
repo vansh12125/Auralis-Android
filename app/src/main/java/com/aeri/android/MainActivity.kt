@@ -549,7 +549,7 @@ fun AeriApp() {
 
     suspend fun resolveForPlayback(track: AeriTrack): AeriTrack {
         if (track.uri.startsWith("youtube:")) {
-            return mergeResolved(track, NewPipeSource.resolveTrack(track.uri.removePrefix("youtube:")))
+            return mergeResolved(track, MusicProviderManager.resolve(track.uri.removePrefix("youtube:")))
         }
         return track.copy(streamUrl = track.streamUrl.ifBlank { track.uri })
     }
@@ -795,7 +795,7 @@ fun AeriApp() {
             )
             val loaded = coroutineScope {
                 categories.map { (title, searchTerm) ->
-                    async { title to NewPipeSource.searchYouTubeMusic(searchTerm).map(::toAeriTrack).take(12) }
+                    async { title to MusicProviderManager.search(searchTerm).map(::toAeriTrack).take(12) }
                 }.awaitAll()
             }
             homeSections = loaded.filter { it.second.isNotEmpty() }
@@ -814,7 +814,7 @@ fun AeriApp() {
         delay(if (liteMode) 480L else 340L)
         isSuggesting = true
         try {
-            val found = NewPipeSource.searchYouTubeMusic(normalized).map(::toAeriTrack)
+            val found = MusicProviderManager.search(normalized).map(::toAeriTrack)
             if (query.trim().equals(normalized, ignoreCase = true)) {
                 suggestionTracks = found
                 suggestionQuery = normalized
@@ -1087,7 +1087,7 @@ fun AeriApp() {
                                             ) {
                                                 suggestionTracks
                                             } else {
-                                                NewPipeSource.searchYouTubeMusic(normalized).map(::toAeriTrack)
+                                                MusicProviderManager.search(normalized).map(::toAeriTrack)
                                             }
                                             statusMessage = if (searchResults.isEmpty()) {
                                                 "No results found. Try another search."
