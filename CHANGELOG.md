@@ -1,3 +1,11 @@
+## [0.3.1] - 2026-12-21
+
+### Fixed
+- Replace the three hardcoded Piped fallback hosts with dynamic instance discovery from the official Piped instance directory.
+- Cache discovered instances for 30 minutes and retain a broader fallback list if the directory is unreachable.
+- Try the remembered working instance first, then all discovered and fallback instances.
+- Report the number of attempted servers and the last connection errors instead of a generic failure.
+
 # Changelog
 
 ## [0.3.0] - 2026-12-21
