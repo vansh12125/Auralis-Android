@@ -6,7 +6,7 @@
 
   **Your music. Your mood. Your space.**
 
-  A lightweight, customizable Android music player with YouTube-powered discovery, queue management, offline downloads, a local music library, and background playback.
+  A lightweight, customizable Android music player with multi-provider YouTube discovery and stream resolution, queue management, offline downloads, a local music library, and background playback.
 
   [![Android CI](https://github.com/vansh12125/Auralis-Android/actions/workflows/android.yml/badge.svg)](https://github.com/vansh12125/Auralis-Android/actions/workflows/android.yml)
   [![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B-3DDC84?logo=android&logoColor=white)](https://developer.android.com/about/versions/oreo)
@@ -21,7 +21,7 @@
 
 ## Overview
 
-Version **0.2.3** adds a dedicated About page with README and release links, version information, and an in-app GitHub release updater.
+Version **0.2.3** adds a dedicated About page with README and release links, version information, and an in-app GitHub release updater. The current development branch also introduces a provider abstraction with NewPipe as primary and Piped as a fallback backend.
 
 Auralis is an Android music player project built with Kotlin and Jetpack Compose. It brings online music discovery and a personal music library together in one customizable interface. Playback runs through AndroidX Media3, so music can continue while the app is in the background.
 
@@ -32,7 +32,8 @@ Auralis is an Android music player project built with Kotlin and Jetpack Compose
 - **In-app updates** — checks GitHub Releases for newer versions and can download the APK and open Android's installer. Android still requires the user to confirm installation. CI reuses a stable signing identity so later APK updates can install over the existing app.
 
 - **Discover music** — browse curated search-based shelves for trending tracks, music videos, new releases, and album/mix searches.
-- **Search** — search online tracks, see suggestions, and open a result directly.
+- **Search** — search online tracks, see suggestions, and open a result directly. NewPipe is primary; Piped is attempted if NewPipe fails or returns no results.
+- **Provider fallback** — stream resolution retries through Piped public API instances if NewPipe cannot resolve a track. The provider layer is isolated so another extractor can be added without rewriting the player.
 - **Player** — artwork, track and channel information, timeline seeking, 10-second skip, shuffle, repeat, speed control, and playback queue.
 - **Queue management** — play next, add to queue, remove items, clear upcoming tracks, and jump to a queued track.
 - **Video mode** — play a compatible available video stream in the player.
@@ -104,7 +105,7 @@ Minimum Android version: **Android 8.0 (API 26)**.
 | UI | Jetpack Compose, Material 3 |
 | Playback | AndroidX Media3 / ExoPlayer / MediaSession |
 | Artwork | Coil |
-| Online extraction | NewValve + NewPipe Extractor |
+| Online extraction | Provider manager, NewPipe Extractor, Piped API fallback |
 | Downloads | Android DownloadManager |
 | Async work | Kotlin coroutines |
 
@@ -112,7 +113,7 @@ Minimum Android version: **Android 8.0 (API 26)**.
 
 - No Auralis account is required.
 - Favourites, preferences, imported-library references, and lyrics are stored locally on the device.
-- Online search and stream extraction make network requests to the selected media provider.
+- Online search and stream extraction make network requests to NewPipe or, when needed, a public Piped API instance. Public Piped instances are independently operated third-party services.
 - Downloads are stored in the app-specific Music directory.
 - Auralis does not claim to provide an official YouTube API integration.
 
@@ -122,6 +123,7 @@ Auralis is an independent project. It uses and acknowledges the work of these up
 
 - **[NewPipe Extractor](https://github.com/TeamNewPipe/NewPipeExtractor)** — media metadata and stream extraction. Copyright and licensing remain with the NewPipe contributors; GPL-3.0.
 - **[NewValve](https://github.com/shalva97/NewValve)** by **shalva97** — OkHttp-backed NewPipe Extractor downloader integration. GPL-3.0.
+- **[Piped](https://github.com/TeamPiped/Piped)** by TeamPiped — public API fallback for search metadata and stream resolution. Auralis uses the API; it does not bundle the Piped server.
 - **[AndroidX Media3](https://github.com/androidx/media)** by the Android Open Source Project / Google — media playback and session APIs. Apache-2.0.
 - **[Jetpack Compose](https://developer.android.com/compose)** by the Android Open Source Project / Google — declarative Android UI toolkit. Apache-2.0.
 - **[Coil](https://github.com/coil-kt/coil)** — image loading for Kotlin and Android. Apache-2.0.
@@ -136,7 +138,7 @@ Auralis is distributed under the **GNU General Public License v3.0 or later**. T
 
 ## Responsible use
 
-Auralis is a player interface, not a content-hosting service. You are responsible for complying with the applicable laws, platform terms, and rights of content owners. Only save or redistribute content when you have permission or another valid legal basis. Availability and compatibility of third-party streams can change without notice.
+Auralis is a player interface, not a content-hosting service. You are responsible for complying with the applicable laws, platform terms, and rights of content owners. Only save or redistribute content when you have permission or another valid legal basis. Availability and compatibility of third-party streams and public API instances can change without notice. The Piped fallback improves resilience but does not guarantee playback when YouTube changes its systems or all public instances are unavailable.
 
 ## Contributing
 
