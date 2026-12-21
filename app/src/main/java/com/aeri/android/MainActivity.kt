@@ -2384,6 +2384,23 @@ private fun FullPlayerScreen(
                 PlayerActionButton(Icons.Default.OndemandVideo, if (videoMode) "Audio" else "Video", onVideo, Modifier.weight(1f))
             }
         }
+        Spacer(Modifier.height(12.dp))
+        Surface(color = MaterialTheme.colorScheme.surface, shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.VolumeUp, null, tint = MaterialTheme.colorScheme.primary)
+                    Text("Device volume", modifier = Modifier.weight(1f), fontWeight = FontWeight.Medium)
+                    Text("${(deviceVolume * 100).toInt()}%", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Slider(value = deviceVolume, onValueChange = onDeviceVolume, modifier = Modifier.fillMaxWidth())
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.GraphicEq, null, tint = MaterialTheme.colorScheme.primary)
+                    Text("Song volume", modifier = Modifier.weight(1f), fontWeight = FontWeight.Medium)
+                    Text("${(songVolume * 100).toInt()}%", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Slider(value = songVolume, onValueChange = onSongVolume, modifier = Modifier.fillMaxWidth())
+            }
+        }
         Spacer(Modifier.height(8.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
             TextButton(onClick = onSpeed) {
