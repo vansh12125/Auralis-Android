@@ -351,6 +351,9 @@ object MusicProviderManager {
         all.distinctBy { "${it.serviceId}:${it.pageUrl}" }.take(60)
     }
 
+    suspend fun relatedYouTubeTracks(pageUrl: String, limit: Int = 18): List<OnlineTrack> =
+        NewPipeSource.relatedYouTubeTracks(pageUrl, limit)
+
     private suspend fun searchYouTubeWithFallback(query: String): List<OnlineTrack> {
         try {
             val results = NewPipeYouTubeProvider.search(query)
