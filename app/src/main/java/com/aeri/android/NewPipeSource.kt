@@ -42,8 +42,20 @@ data class ResolvedAudio(
 )
 
 internal object PlaybackRequestHeaders {
-    @Volatile
-    var current: Map<String, String> = emptyMap()
+    private val headersByStreamUrl = ConcurrentHashMap<String, Map<String, String>>()
+
+    fun store(streamUrl: String, headers: Map<String, String>) {
+        if (streamUrl.isBlank()) return
+        if (headers.isEmpty()) {
+            headersByStreamUrl.remove(streamUrl)
+            return
+        }
+        if (headersByStreamUrl.size >= 32) headersByStreamUrl.clear()
+        headersByStreamUrl[streamUrl] = headers.toMap()
+    }
+
+    fun forStream(streamUrl: String): Map<String, String> =
+        headersByStreamUrl[streamUrl].orEmpty()
 }
 
 object NewPipeSource {
