@@ -365,11 +365,41 @@ object MusicProviderManager {
         return fallback
     }
 
+
+    /**
+     * Resolve success is not enough on VPNs: a provider can return a signed
+     * media URL whose CDN is blocked or rejects the current exit IP. Probe a
+     * single byte before handing the URL to Media3 so the next provider can
+     * be tried instead of failing later inside the player.
+     */
+    private suspend fun verifyYouTubeStream(audio: ResolvedAudio): ResolvedAudio =
+        withContext(Dispatchers.IO) {
+            val connection = (URL(audio.audioUrl).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 7000
+                readTimeout = 7000
+                requestMethod = "GET"
+                instanceFollowRedirects = true
+                setRequestProperty("User-Agent", NewPipeSource.USER_AGENT)
+                setRequestProperty("Referer", "https://www.youtube.com/")
+                setRequestProperty("Range", "bytes=0-0")
+            }
+            try {
+                val status = connection.responseCode
+                if (status !in 200..299) {
+                    throw IllegalStateException("Audio CDN returned HTTP $status")
+                }
+                connection.inputStream.use { it.read() }
+                audio
+            } finally {
+                connection.disconnect()
+            }
+        }
+
     suspend fun resolve(pageUrl: String, serviceId: Int = 0): ResolvedAudio {
         if (serviceId == 0) {
             var newPipeError: Exception? = null
             try {
-                val result = NewPipeYouTubeProvider.resolve(pageUrl)
+                val result = verifyYouTubeStream(NewPipeYouTubeProvider.resolve(pageUrl))
                 lastProviderId = NewPipeYouTubeProvider.id
                 return result
             } catch (error: Exception) {
@@ -378,7 +408,7 @@ object MusicProviderManager {
 
             var innerTubeError: Exception? = null
             try {
-                val result = InnerTubePlaybackSource.resolve(pageUrl)
+                val result = verifyYouTubeStream(InnerTubePlaybackSource.resolve(pageUrl))
                 lastProviderId = "innertubex"
                 return result
             } catch (error: Exception) {
@@ -386,7 +416,7 @@ object MusicProviderManager {
             }
 
             try {
-                val result = PipedMusicProvider.resolve(pageUrl)
+                val result = verifyYouTubeStream(PipedMusicProvider.resolve(pageUrl))
                 lastProviderId = PipedMusicProvider.id
                 return result
             } catch (pipedError: Exception) {
