@@ -478,6 +478,7 @@ fun AeriApp() {
     var queue by remember { mutableStateOf(emptyList<AeriTrack>()) }
     var queueIndex by remember { mutableIntStateOf(-1) }
     var similarSeedUri by remember { mutableStateOf("") }
+    var loadingSimilar by remember { mutableStateOf(false) }
     val positionMsState = remember { mutableLongStateOf(0L) }
     val durationMsState = remember { mutableLongStateOf(0L) }
     var isScrubbing by remember { mutableStateOf(false) }
@@ -599,19 +600,26 @@ fun AeriApp() {
         if (!seed.uri.startsWith("youtube:")) return
         if (similarSeedUri == seed.uri) return
         similarSeedUri = seed.uri
+        loadingSimilar = true
+        // The Up next list is a radio queue for this song, not the old manual queue.
+        queue = listOf(seed.copy(streamUrl = ""))
+        queueIndex = 0
         scope.launch {
             try {
                 val pageUrl = seed.uri.removePrefix("youtube:")
                 val related = MusicProviderManager.relatedYouTubeTracks(pageUrl, 30)
-                val knownUris = queue.mapTo(mutableSetOf()) { it.uri }
+                val knownUris = mutableSetOf(seed.uri)
                 val suggestions = related
                     .map(::toAeriTrack)
-                    .filter { it.uri != seed.uri && knownUris.add(it.uri) }
-                if (suggestions.isNotEmpty()) {
-                    queue = queue + suggestions
+                    .filter { it.uri.startsWith("youtube:") && knownUris.add(it.uri) }
+                if (similarSeedUri == seed.uri && suggestions.isNotEmpty()) {
+                    queue = listOf(seed.copy(streamUrl = "")) + suggestions
+                    queueIndex = 0
                 }
             } catch (_: Exception) {
-                // Keep the existing queue intact if recommendations are unavailable.
+                // Keep the current song in Up next if YouTube has no related results.
+            } finally {
+                if (similarSeedUri == seed.uri) loadingSimilar = false
             }
         }
     }
@@ -1248,24 +1256,22 @@ fun AeriApp() {
             AlertDialog(
                 onDismissRequest = { showQueue = false },
                 title = {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text("Queue", fontWeight = FontWeight.Bold)
-                                Text("${queue.size} tracks · Up next", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                            TextButton(onClick = {
-                                val nowPlaying = queue.getOrNull(queueIndex)
-                                queue = listOfNotNull(nowPlaying)
-                                queueIndex = if (nowPlaying == null) -1 else 0
-                                similarSeedUri = ""
-                            }, enabled = queue.size > 1) { Text("Clear") }
-                        }
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("Up next", fontWeight = FontWeight.Bold)
+                        Text(
+                            when {
+                                loadingSimilar -> "Finding songs similar to what's playing…"
+                                queue.size > 1 -> "${queue.size - 1} recommendations"
+                                else -> "YouTube recommendations"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 },
                 text = {
                     if (queue.isEmpty()) {
-                        Text("Your queue is empty. Add tracks from Discover or Home.")
+                        Text(if (loadingSimilar) "Finding similar songs…" else "No YouTube recommendations available for this track.")
                     } else {
                         LazyColumn(
                             modifier = Modifier.heightIn(max = 440.dp),
@@ -1309,13 +1315,6 @@ fun AeriApp() {
                                     )
                                     if (index == queueIndex) {
                                         Icon(Icons.Default.Equalizer, null, tint = MaterialTheme.colorScheme.primary)
-                                    } else {
-                                        IconButton(onClick = {
-                                            queue = queue.toMutableList().apply { removeAt(index) }
-                                            if (index < queueIndex) queueIndex--
-                                        }) {
-                                            Icon(Icons.Default.Close, contentDescription = "Remove from queue", modifier = Modifier.size(18.dp))
-                                        }
                                     }
                                 }
                             }
