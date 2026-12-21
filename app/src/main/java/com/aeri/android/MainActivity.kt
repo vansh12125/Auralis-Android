@@ -1,6 +1,7 @@
 package com.aeri.android
 
 import android.app.ActivityManager
+import android.graphics.BitmapFactory
 import android.app.DownloadManager
 import android.content.ComponentName
 import android.content.Context
@@ -23,6 +24,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -45,7 +47,10 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Brush
+import androidx.palette.graphics.Palette
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -78,6 +83,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.net.URLConnection
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
@@ -119,6 +125,35 @@ private suspend fun fetchTrackLyrics(title: String, artist: String, durationSeco
         if (plain != null) return@withContext emptyList<TimedLyric>() to "PLAIN:$plain"
         emptyList<TimedLyric>() to "No lyrics found for this track."
     } finally { connection.disconnect() }
+}
+
+
+private suspend fun extractArtworkAccent(imageUrl: String): Color? = withContext(Dispatchers.IO) {
+    if (imageUrl.isBlank()) return@withContext null
+    runCatching {
+        val connection = (URL(imageUrl).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 7000
+            readTimeout = 9000
+            instanceFollowRedirects = true
+            setRequestProperty("User-Agent", "Auralis/0.3.1")
+        }
+        try {
+            val options = BitmapFactory.Options().apply { inSampleSize = 8 }
+            val bitmap = connection.inputStream.use { BitmapFactory.decodeStream(it, null, options) }
+                ?: return@withContext null
+            try {
+                val palette = Palette.from(bitmap).clearFilters().generate()
+                val rgb = palette.vibrantSwatch?.rgb
+                    ?: palette.mutedSwatch?.rgb
+                    ?: palette.dominantSwatch?.rgb
+                rgb?.let { Color(it) }
+            } finally {
+                bitmap.recycle()
+            }
+        } finally {
+            connection.disconnect()
+        }
+    }.getOrNull()
 }
 
 private data class AeriTrack(
@@ -535,12 +570,35 @@ fun AeriApp() {
 
     val selectedTheme = aeriThemes[themeIndex]
     val accent = Color(accentPalette[accentIndex])
+    var artworkAccent by remember { mutableStateOf(accent) }
+    val ambientAccent by animateColorAsState(
+        targetValue = artworkAccent,
+        animationSpec = tween(durationMillis = if (liteMode) 250 else 850),
+        label = "Auralis ambient accent"
+    )
+    LaunchedEffect(currentTrack?.thumbnailUrl, themeIndex, accentIndex) {
+        val fallback = accent
+        artworkAccent = fallback
+        val url = currentTrack?.thumbnailUrl.orEmpty()
+        if (url.isNotBlank()) {
+            val extracted = extractArtworkAccent(url)
+            if (currentTrack?.thumbnailUrl == url && extracted != null) {
+                artworkAccent = extracted
+            }
+        }
+    }
+    val themedBackground = androidx.compose.ui.graphics.lerp(
+        Color(selectedTheme.background), ambientAccent, if (currentTrack == null) 0f else 0.055f
+    )
+    val themedSurface = androidx.compose.ui.graphics.lerp(
+        Color(selectedTheme.surface), ambientAccent, if (currentTrack == null) 0f else 0.075f
+    )
     val colorScheme = if (selectedTheme.light) {
         lightColorScheme(
-            primary = accent,
+            primary = ambientAccent,
             secondary = Color(selectedTheme.secondary),
-            background = Color(selectedTheme.background),
-            surface = Color(selectedTheme.surface),
+            background = themedBackground,
+            surface = themedSurface,
             surfaceVariant = Color(0xFFECE8F4),
             onPrimary = Color(0xFF171320),
             onBackground = Color(0xFF211D29),
@@ -549,11 +607,11 @@ fun AeriApp() {
         )
     } else {
         darkColorScheme(
-            primary = accent,
+            primary = ambientAccent,
             secondary = Color(selectedTheme.secondary),
-            background = Color(selectedTheme.background),
-            surface = Color(selectedTheme.surface),
-            surfaceVariant = Color(selectedTheme.surface).copy(alpha = 0.78f),
+            background = themedBackground,
+            surface = themedSurface,
+            surfaceVariant = themedSurface.copy(alpha = 0.82f),
             onPrimary = Color(0xFF14121A),
             onBackground = Color(0xFFF2EFF8),
             onSurface = Color(0xFFF2EFF8),
@@ -1563,7 +1621,7 @@ private fun MiniPlayerBar(
     } else 0f
     Column(
         Modifier.fillMaxWidth()
-            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.96f))
             .animateContentSize(animationSpec = tween(if (lowMemory) 100 else 180))
     ) {
         LinearProgressIndicator(
@@ -1585,17 +1643,12 @@ private fun MiniPlayerBar(
                 Text(track.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodySmall)
                 Text(track.artist, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
             }
-            MiniPlayerAction(Icons.Default.Favorite.takeIf { isFavorite } ?: Icons.Default.FavoriteBorder, "Favourite", onFavorite, if (isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
-            MiniPlayerAction(Icons.Default.Replay10, "Replay 10 seconds", onReplay)
-            MiniPlayerAction(Icons.Default.SkipNext, "Next track", onNext)
             MiniPlayerAction(
-                if (repeatMode == 2) Icons.Default.RepeatOne else Icons.Default.Repeat,
-                when (repeatMode) { 1 -> "Loop queue"; 2 -> "Loop track"; else -> "Loop off" },
-                onRepeat,
-                if (repeatMode > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
+                "Play or pause", onPlayPause, MaterialTheme.colorScheme.onSurface
             )
-            MiniPlayerAction(if (playing) Icons.Default.Pause else Icons.Default.PlayArrow, "Play or pause", onPlayPause)
-            MiniPlayerAction(Icons.Default.KeyboardArrowUp, "Expand player", onOpen)
+            MiniPlayerAction(Icons.Default.SkipNext, "Next track", onNext)
+
         }
     }
 }
@@ -2265,21 +2318,32 @@ private fun FullPlayerScreen(
     onPlayQueueItem: (Int) -> Unit,
     onShare: () -> Unit
  ) {
-    Column(
-        Modifier.fillMaxSize()
-            .background(
+    Box(Modifier.fillMaxSize()) {
+        if (track.thumbnailUrl.isNotBlank() && !videoMode) {
+            AsyncImage(
+                model = track.thumbnailUrl,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize().blur(54.dp).alpha(0.24f)
+            )
+        }
+        Box(
+            Modifier.fillMaxSize().background(
                 Brush.verticalGradient(
                     listOf(
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.17f),
-                        MaterialTheme.colorScheme.background,
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.20f),
+                        MaterialTheme.colorScheme.background.copy(alpha = 0.94f),
                         MaterialTheme.colorScheme.background
                     )
                 )
             )
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 22.dp, vertical = 8.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
+        )
+        Column(
+            Modifier.fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 22.dp, vertical = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) { Icon(Icons.Default.KeyboardArrowDown, "Close player") }
             Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -2460,6 +2524,7 @@ private fun FullPlayerScreen(
             }
         }
         Spacer(Modifier.height(24.dp))
+        }
     }
 }
 
@@ -2471,16 +2536,23 @@ private fun PlayerActionButton(
     modifier: Modifier = Modifier,
     count: Int? = null
 ) {
-    OutlinedButton(
-        onClick = onClick,
-        modifier = modifier.heightIn(min = 68.dp),
-        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
-        shape = RoundedCornerShape(16.dp)
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 9.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Icon(icon, contentDescription = label, modifier = Modifier.size(21.dp))
-            Text(if (count != null && count > 0) "$label ($count)" else label, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
-        }
+        Icon(icon, contentDescription = label, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(22.dp))
+        Text(
+            if (count != null && count > 0) "$label ($count)" else label,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.labelMedium
+        )
     }
 }
 
