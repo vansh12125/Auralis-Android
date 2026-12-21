@@ -344,7 +344,7 @@ private fun mergeResolved(track: AeriTrack, resolved: ResolvedAudio): AeriTrack 
     uploaderVerified = resolved.uploaderVerified,
     streamUrl = resolved.audioUrl,
     videoUrl = resolved.videoUrl,
-    sourceLabel = "YouTube"
+    sourceLabel = if (resolved.providerName == "NewPipe") "YouTube" else "YouTube · ${resolved.providerName}"
 )
 
 private fun toAeriTrack(item: OnlineTrack): AeriTrack = AeriTrack(
