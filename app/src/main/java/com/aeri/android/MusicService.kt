@@ -378,16 +378,16 @@ class MusicService : MediaSessionService() {
 
         player.addListener(object : Player.Listener {
             override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) = persistPlayerState()
-            override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) = persistPlayerState()
+            override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) {
+                persistPlayerState()
+                streamRetries.remove(mediaItem?.mediaId)
+                replenishQueue(player, mediaItem)
+            }
             override fun onIsPlayingChanged(isPlaying: Boolean) = persistPlayerState()
             override fun onPlaybackStateChanged(playbackState: Int) = persistPlayerState()
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) = persistPlayerState()
             override fun onRepeatModeChanged(repeatMode: Int) = persistPlayerState()
             override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) = persistPlayerState()
-            override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) {
-                streamRetries.remove(mediaItem?.mediaId)
-                replenishQueue(player, mediaItem)
-            }
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
                 retryFailedStream(player, error)
             }
