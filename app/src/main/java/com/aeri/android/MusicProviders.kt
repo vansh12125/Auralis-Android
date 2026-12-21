@@ -367,14 +367,35 @@ object MusicProviderManager {
 
     suspend fun resolve(pageUrl: String, serviceId: Int = 0): ResolvedAudio {
         if (serviceId == 0) {
+            var newPipeError: Exception? = null
             try {
                 val result = NewPipeYouTubeProvider.resolve(pageUrl)
                 lastProviderId = NewPipeYouTubeProvider.id
                 return result
-            } catch (_: Exception) {
+            } catch (error: Exception) {
+                newPipeError = error
+            }
+
+            var innerTubeError: Exception? = null
+            try {
+                val result = InnerTubePlaybackSource.resolve(pageUrl)
+                lastProviderId = "innertubex"
+                return result
+            } catch (error: Exception) {
+                innerTubeError = error
+            }
+
+            try {
                 val result = PipedMusicProvider.resolve(pageUrl)
                 lastProviderId = PipedMusicProvider.id
                 return result
+            } catch (pipedError: Exception) {
+                throw IllegalStateException(
+                    "YouTube playback failed. NewPipe: ${newPipeError?.message ?: "unknown error"}. " +
+                        "InnerTubeX: ${innerTubeError?.message ?: "unknown error"}. " +
+                        "Piped: ${pipedError.message ?: "unknown error"}",
+                    pipedError
+                )
             }
         }
         val provider = when (serviceId) {
