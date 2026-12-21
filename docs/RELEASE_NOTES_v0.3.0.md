@@ -17,6 +17,10 @@
 
 The existing Media3 player, background playback, queue actions, favourites, local library, downloads, and dedicated About page remain in place.
 
+## Build
+
+- App version: 0.3.0 (version code 6).
+
 ## Notes
 
 - Public Piped instances are third-party services and can be unavailable.
