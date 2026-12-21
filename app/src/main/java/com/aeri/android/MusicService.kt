@@ -11,6 +11,11 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.ResolvingDataSource
+import androidx.media3.datasource.cache.CacheDataSource
+import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
+import androidx.media3.datasource.cache.SimpleCache
+import androidx.media3.database.StandaloneDatabaseProvider
+import java.io.File
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.CommandButton
@@ -33,6 +38,7 @@ private const val PLAYER_STATE_KEY = "player_state"
 @UnstableApi
 class MusicService : MediaSessionService() {
     private var mediaSession: MediaSession? = null
+    private var audioCache: SimpleCache? = null
     private val stateHandler = Handler(Looper.getMainLooper())
     private var persistTask: Runnable? = null
 
@@ -195,8 +201,20 @@ class MusicService : MediaSessionService() {
                 dataSpec
             }
         }
+        // Keep recently played audio bytes on disk. This makes repeat listens and
+        // returning to already-buffered parts much faster; the LRU cap protects storage.
+        val cache = SimpleCache(
+            File(cacheDir, "auralis_audio_cache"),
+            LeastRecentlyUsedCacheEvictor(300L * 1024L * 1024L),
+            StandaloneDatabaseProvider(this)
+        )
+        audioCache = cache
+        val cachedDataSourceFactory = CacheDataSource.Factory()
+            .setCache(cache)
+            .setUpstreamDataSourceFactory(dataSourceFactory)
+            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
         val mediaSourceFactory = DefaultMediaSourceFactory(this)
-            .setDataSourceFactory(dataSourceFactory)
+            .setDataSourceFactory(cachedDataSourceFactory)
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
@@ -359,6 +377,8 @@ class MusicService : MediaSessionService() {
             release()
         }
         mediaSession = null
+        audioCache?.release()
+        audioCache = null
         super.onDestroy()
     }
 }
