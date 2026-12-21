@@ -13,8 +13,6 @@
 - Existing Media3 player, queue, downloads, and library continue to handle all normalized tracks.
 - README and third-party notices document the additional provider services.
 
-# Changelog
-
 Notable Auralis changes are recorded here.
 
 ## 0.2.0
