@@ -1,0 +1,79 @@
+package com.aeri.android
+
+import com.metrolist.innertubex.InnerTube
+import com.metrolist.innertubex.cipher.PlayerConfigRepository
+import com.metrolist.innertubex.cipher.RemotePlayerConfigStore
+import com.metrolist.innertubex.cipher.YouTubeCipherService
+import com.metrolist.innertubex.extraction.AudioQuality
+import com.metrolist.innertubex.extraction.ContentHints
+import com.metrolist.innertubex.extraction.InnerTubeExtractor
+import com.metrolist.innertubex.extraction.YtConfigParserImpl
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.cio.CIO
+
+/**
+ * Direct YouTube playback through InnerTubeX. Unlike Piped this resolves the
+ * stream against YouTube itself, so a failing public Piped instance is not the
+ * only playback path when NewPipe cannot extract a stream.
+ */
+internal object InnerTubePlaybackSource {
+    private val httpClient by lazy {
+        HttpClient(CIO) {
+            expectSuccess = false
+        }
+    }
+
+    private val innerTube by lazy { InnerTube(httpClient) }
+
+    private val extractor by lazy {
+        val configStore = RemotePlayerConfigStore(
+            httpClient = httpClient,
+            repository = PlayerConfigRepository.disabled()
+        )
+        val cipher = YouTubeCipherService(httpClient, configStore)
+        val configParser = YtConfigParserImpl(
+            httpClient = httpClient,
+            innerTube = innerTube,
+            remotePlayerConfigStore = configStore,
+            cipherService = cipher
+        )
+        InnerTubeExtractor(
+            configParser = configParser,
+            cipherService = cipher,
+            innerTube = innerTube
+        )
+    }
+
+    suspend fun resolve(pageUrl: String): ResolvedAudio {
+        val videoId = VIDEO_ID.find(pageUrl)?.value
+            ?: throw IllegalArgumentException("This is not a supported YouTube video URL.")
+
+        val stream = extractor.extract(
+            videoId = videoId,
+            hints = ContentHints(wantVideo = false).withStreamCapabilities(
+                allowHls = false,
+                allowSabr = false,
+                allowBoundedRange = false
+            ),
+            audioQuality = AudioQuality.HIGH
+        ) ?: throw IllegalStateException("YouTube did not return a playable audio stream.")
+
+        return ResolvedAudio(
+            audioUrl = stream.audioUrl,
+            videoUrl = stream.videoUrl.orEmpty(),
+            title = pageUrl,
+            artist = "YouTube",
+            thumbnailUrl = "https://i.ytimg.com/vi/$videoId/hqdefault.jpg",
+            durationSeconds = 0L,
+            viewCount = -1L,
+            likeCount = -1L,
+            uploadDate = "",
+            description = "",
+            uploaderUrl = "",
+            uploaderVerified = false,
+            providerName = "YouTube · InnerTubeX"
+        )
+    }
+
+    private val VIDEO_ID = Regex("(?<=v=)[A-Za-z0-9_-]{11}|(?<=youtu\\.be/)[A-Za-z0-9_-]{11}|(?<=/shorts/)[A-Za-z0-9_-]{11}|(?<=/embed/)[A-Za-z0-9_-]{11}")
+}
