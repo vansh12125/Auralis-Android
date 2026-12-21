@@ -8,6 +8,7 @@ import androidx.media3.common.C
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.CommandButton
@@ -142,7 +143,7 @@ class MusicService : MediaSessionService() {
     override fun onCreate() {
         super.onCreate()
 
-        val dataSourceFactory = DefaultHttpDataSource.Factory()
+        val upstreamFactory = DefaultHttpDataSource.Factory()
             .setUserAgent(NewPipeSource.USER_AGENT)
             .setDefaultRequestProperties(
                 mapOf(
@@ -151,6 +152,15 @@ class MusicService : MediaSessionService() {
                 )
             )
             .setAllowCrossProtocolRedirects(true)
+        val dataSourceFactory = ResolvingDataSource.Factory(upstreamFactory) { dataSpec ->
+            if (dataSpec.uri.host.orEmpty().endsWith("googlevideo.com")) {
+                dataSpec.buildUpon()
+                    .setHttpRequestHeaders(PlaybackRequestHeaders.current)
+                    .build()
+            } else {
+                dataSpec
+            }
+        }
         val mediaSourceFactory = DefaultMediaSourceFactory(this)
             .setDataSourceFactory(dataSourceFactory)
         val audioAttributes = AudioAttributes.Builder()
