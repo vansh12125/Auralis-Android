@@ -19,7 +19,9 @@ data class OnlineTrack(
     val uploadDate: String = "",
     val shortDescription: String = "",
     val uploaderUrl: String = "",
-    val uploaderVerified: Boolean = false
+    val uploaderVerified: Boolean = false,
+    val serviceId: Int = 0,
+    val sourceLabel: String = "YouTube"
 )
 
 data class ResolvedAudio(
@@ -47,14 +49,14 @@ object NewPipeSource {
     private val searchCache = ConcurrentHashMap<String, List<OnlineTrack>>()
 
     @Synchronized
-    private fun ensureInitialized() {
+    internal fun ensureInitialized() {
         if (!initialized) {
             initNewPipe()
             initialized = true
         }
     }
 
-    private fun bestThumbnail(images: List<org.schabi.newpipe.extractor.Image>): String =
+    internal fun bestThumbnail(images: List<org.schabi.newpipe.extractor.Image>): String =
         images.maxByOrNull { image ->
             image.width.toLong().coerceAtLeast(0L) * image.height.toLong().coerceAtLeast(0L)
         }?.url.orEmpty()
