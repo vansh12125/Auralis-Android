@@ -38,11 +38,13 @@ data class ResolvedAudio(
     val uploaderUrl: String,
     val uploaderVerified: Boolean,
     val providerName: String = "NewPipe",
-    val requestHeaders: Map<String, String> = emptyMap()
+    val requestHeaders: Map<String, String> = emptyMap(),
+    val audioMimeType: String = ""
 )
 
 internal object PlaybackRequestHeaders {
     private val headersByStreamUrl = ConcurrentHashMap<String, Map<String, String>>()
+    private val headersByHost = ConcurrentHashMap<String, Map<String, String>>()
 
     fun store(streamUrl: String, headers: Map<String, String>) {
         if (streamUrl.isBlank()) return
@@ -51,11 +53,18 @@ internal object PlaybackRequestHeaders {
             return
         }
         if (headersByStreamUrl.size >= 32) headersByStreamUrl.clear()
-        headersByStreamUrl[streamUrl] = headers.toMap()
+        val safeHeaders = headers.toMap()
+        headersByStreamUrl[streamUrl] = safeHeaders
+        runCatching { java.net.URI(streamUrl).host }.getOrNull()?.let { host ->
+            headersByHost[host] = safeHeaders
+        }
     }
 
-    fun forStream(streamUrl: String): Map<String, String> =
-        headersByStreamUrl[streamUrl].orEmpty()
+    fun forStream(streamUrl: String): Map<String, String> {
+        headersByStreamUrl[streamUrl]?.let { return it }
+        val host = runCatching { java.net.URI(streamUrl).host }.getOrNull()
+        return headersByHost[host].orEmpty()
+    }
 }
 
 object NewPipeSource {
