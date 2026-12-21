@@ -97,36 +97,117 @@ private const val KEY_FAVORITES = "favorites"
 
 private data class TimedLyric(val timeMs: Long, val text: String)
 
-private suspend fun fetchTrackLyrics(title: String, artist: String, durationSeconds: Long): Pair<List<TimedLyric>, String> = withContext(Dispatchers.IO) {
-    val query = "track_name=${URLEncoder.encode(title, "UTF-8")}&artist_name=${URLEncoder.encode(artist, "UTF-8")}" +
-        if (durationSeconds > 0L) "&duration=${durationSeconds}" else ""
-    val connection = (URL("https://lrclib.net/api/get?$query").openConnection() as HttpURLConnection).apply {
-        connectTimeout = 9000
-        readTimeout = 12000
-        setRequestProperty("User-Agent", "Auralis/0.3.1 (Android music player)")
-    }
-    try {
-        if (connection.responseCode !in 200..299) return@withContext emptyList<TimedLyric>() to "No lyrics found for this track."
-        val json = JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
-        val synced = json.optString("syncedLyrics").takeIf { it.isNotBlank() }
-        val plain = json.optString("plainLyrics").takeIf { it.isNotBlank() }
-        if (synced != null) {
-            val pattern = Regex("\\[(\\d{1,2}):(\\d{2})(?:\\.(\\d{1,3}))?\\](.*)")
-            val parsed = synced.lineSequence().mapNotNull { line ->
-                val match = pattern.matchEntire(line.trim()) ?: return@mapNotNull null
-                val mins = match.groupValues[1].toLongOrNull() ?: 0L
-                val secs = match.groupValues[2].toLongOrNull() ?: 0L
-                val fraction = match.groupValues[3].padEnd(3, '0').take(3).toLongOrNull() ?: 0L
-                val text = match.groupValues[4].trim()
-                if (text.isBlank()) null else TimedLyric((mins * 60L + secs) * 1000L + fraction, text)
-            }.sortedBy { it.timeMs }.toList()
-            if (parsed.isNotEmpty()) return@withContext parsed to "Synced lyrics · LRCLIB"
+private fun lyricText(json: JSONObject, key: String): String? =
+    json.optString(key).takeIf { it.isNotBlank() && it != "null" && it != "undefined" }
+
+private fun parseSyncedLyrics(raw: String): List<TimedLyric> {
+    val timestamp = Regex("\\[(\\d{1,2}):(\\d{2})(?:[.:](\\d{1,3}))?\\]")
+    return raw.lineSequence().flatMap { line ->
+        val matches = timestamp.findAll(line).toList()
+        if (matches.isEmpty()) return@flatMap emptySequence()
+        val text = line.substring(matches.last().range.last + 1).trim()
+        if (text.isBlank()) return@flatMap emptySequence()
+        matches.asSequence().map { match ->
+            val mins = match.groupValues[1].toLongOrNull() ?: 0L
+            val secs = match.groupValues[2].toLongOrNull() ?: 0L
+            val fraction = match.groupValues[3].padEnd(3, '0').take(3).toLongOrNull() ?: 0L
+            TimedLyric((mins * 60L + secs) * 1000L + fraction, text)
         }
-        if (plain != null) return@withContext emptyList<TimedLyric>() to "PLAIN:$plain"
-        emptyList<TimedLyric>() to "No lyrics found for this track."
-    } finally { connection.disconnect() }
+    }.sortedBy { it.timeMs }.toList()
 }
 
+private fun lyricsFromRecord(json: JSONObject): Pair<List<TimedLyric>, String>? {
+    val synced = lyricText(json, "syncedLyrics")
+    if (synced != null) {
+        val parsed = parseSyncedLyrics(synced)
+        if (parsed.isNotEmpty()) return parsed to "Synced lyrics · LRCLIB"
+    }
+    val plain = lyricText(json, "plainLyrics")
+    if (plain != null) return emptyList<TimedLyric>() to "PLAIN:$plain"
+    return null
+}
+
+private suspend fun fetchTrackLyrics(title: String, artist: String, durationSeconds: Long): Pair<List<TimedLyric>, String> = withContext(Dispatchers.IO) {
+    val cleanTitle = title
+        .replace(Regex("(?i)\\s*\\((?:from|official|lyrics?|audio|video|visualizer)[^)]*\\)"), "")
+        .replace(Regex("(?i)\\s*\\[(?:official|lyrics?|audio|video|visualizer)[^]]*]"), "")
+        .replace(Regex("(?i)\\s*[-|]\\s*(?:official\\s+)?(?:music\\s+)?(?:video|lyrics?|audio)$"), "")
+        .trim()
+    val cleanArtist = artist.substringBefore(" • ").substringBefore(" | ").trim()
+    val base = "https://lrclib.net/api"
+    val clientAgent = "Auralis/0.3.1 (https://github.com/vansh12125/Auralis-Android)"
+    
+    suspend fun requestJson(url: String): String? = withContext(Dispatchers.IO) {
+        val connection = (URL(url).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 7000
+            readTimeout = 10000
+            instanceFollowRedirects = true
+            setRequestProperty("User-Agent", clientAgent)
+            setRequestProperty("Accept", "application/json")
+        }
+        try {
+            if (connection.responseCode !in 200..299) return@withContext null
+            connection.inputStream.bufferedReader().use { it.readText() }
+        } finally { connection.disconnect() }
+    }
+
+    fun enc(value: String) = URLEncoder.encode(value, "UTF-8")
+    val titleCandidates = linkedSetOf(cleanTitle, title.trim()).filter { it.isNotBlank() }
+    val artistCandidates = linkedSetOf(cleanArtist, artist.trim()).filter { it.isNotBlank() }
+
+    // Exact lookup with duration can fail when YouTube reports a different cut/intro length.
+    for (candidateTitle in titleCandidates) {
+        for (candidateArtist in artistCandidates) {
+            if (durationSeconds > 0L) {
+                val exact = requestJson("$base/get?track_name=${enc(candidateTitle)}&artist_name=${enc(candidateArtist)}&duration=$durationSeconds")
+                if (exact != null) runCatching { lyricsFromRecord(JSONObject(exact)) }.getOrNull()?.let { return@withContext it }
+            }
+            val withoutDuration = requestJson("$base/get?track_name=${enc(candidateTitle)}&artist_name=${enc(candidateArtist)}")
+            if (withoutDuration != null) runCatching { lyricsFromRecord(JSONObject(withoutDuration)) }.getOrNull()?.let { return@withContext it }
+        }
+    }
+
+    // Search is deliberately used as a fallback: YouTube titles often contain film names,
+    // "From ..." suffixes, or uploader metadata that do not match lyric database signatures.
+    val queries = linkedSetOf(
+        listOf(cleanTitle, cleanArtist).filter { it.isNotBlank() }.joinToString(" "),
+        cleanTitle,
+        title.trim()
+    ).filter { it.isNotBlank() }
+
+    fun normalize(value: String): String = value.lowercase(Locale.ROOT)
+        .replace(Regex("[^\\p{L}\\p{N} ]"), " ")
+        .replace(Regex("\\s+"), " ").trim()
+
+    val wantedTitle = normalize(cleanTitle)
+    val wantedArtist = normalize(cleanArtist)
+    for (query in queries) {
+        val body = requestJson("$base/search?q=${enc(query)}") ?: continue
+        val records = runCatching { JSONArray(body) }.getOrNull() ?: continue
+        val candidates = (0 until records.length()).mapNotNull { records.optJSONObject(it) }
+            .mapNotNull { record ->
+                val recordTitle = normalize(record.optString("trackName", record.optString("name")))
+                val recordArtist = normalize(record.optString("artistName"))
+                val titleMatch = recordTitle == wantedTitle ||
+                    (wantedTitle.isNotBlank() && (recordTitle.contains(wantedTitle) || wantedTitle.contains(recordTitle)))
+                val titleTokens = wantedTitle.split(" ").filter { it.length > 1 }.toSet()
+                val recordTokens = recordTitle.split(" ").toSet()
+                val overlap = if (titleTokens.isEmpty()) 0.0 else titleTokens.intersect(recordTokens).size.toDouble() / titleTokens.size
+                val artistMatch = wantedArtist.isBlank() || recordArtist.contains(wantedArtist) ||
+                    wantedArtist.contains(recordArtist) || wantedArtist.split(" ").any { it.length > 2 && it in recordArtist }
+                val duration = record.optDouble("duration", -1.0)
+                val durationPenalty = if (durationSeconds > 0L && duration > 0) kotlin.math.abs(duration - durationSeconds) / 120.0 else 0.0
+                val score = (if (titleMatch) 3.0 else overlap * 2.0) + (if (artistMatch) 1.5 else 0.0) - durationPenalty
+                if (overlap >= 0.5 || titleMatch) record to score else null
+            }.sortedByDescending { it.second }
+        val best = candidates.firstOrNull()
+        if (best != null) {
+            val result = lyricsFromRecord(best.first)
+            if (result != null) return@withContext result
+        }
+    }
+    emptyList<TimedLyric>() to "No lyrics found in LRCLIB. Try searching lyrics manually."
+}
 
 private suspend fun extractArtworkAccent(imageUrl: String): Color? = withContext(Dispatchers.IO) {
     if (imageUrl.isBlank()) return@withContext null
