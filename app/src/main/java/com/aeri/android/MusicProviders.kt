@@ -111,38 +111,99 @@ private object PipedMusicProvider : MusicProvider {
     override val id = "piped"
     override val serviceId = 0
 
-    private val instances = listOf(
+    // Last-resort seeds keep fallback useful even if the instance directory is unreachable.
+    private val fallbackInstances = listOf(
         "https://pipedapi.kavin.rocks",
+        "https://pipedapi.leptons.xyz",
+        "https://pipedapi.nosebs.ru",
+        "https://pipedapi-libre.kavin.rocks",
+        "https://piped-api.privacy.com.de",
         "https://pipedapi.adminforge.de",
-        "https://api.piped.yt"
+        "https://api.piped.yt",
+        "https://pipedapi.drgns.space",
+        "https://pipedapi.owo.si",
+        "https://pipedapi.ducks.party",
+        "https://piped-api.codespace.cz",
+        "https://pipedapi.reallyaweso.me",
+        "https://api.piped.private.coffee",
+        "https://pipedapi.darkness.services",
+        "https://pipedapi.orangenet.cc"
     )
+
+    private const val INSTANCE_DIRECTORY = "https://piped-instances.kavin.rocks/"
+    private const val INSTANCE_CACHE_MS = 30 * 60 * 1000L
 
     @Volatile
     private var preferredInstance: String? = null
+    @Volatile
+    private var cachedInstances: List<String> = emptyList()
+    @Volatile
+    private var instancesFetchedAt: Long = 0L
 
     private fun requestJson(base: String, path: String): JSONObject {
         val connection = (URL(base.trimEnd('/') + path).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 4000
-            readTimeout = 6000
+            connectTimeout = 4500
+            readTimeout = 7000
             requestMethod = "GET"
             setRequestProperty("Accept", "application/json")
             setRequestProperty("User-Agent", "Auralis-Android")
         }
         try {
             val status = connection.responseCode
-            if (status !in 200..299) throw IllegalStateException("Piped returned HTTP $status")
+            if (status !in 200..299) throw IllegalStateException("HTTP $status from ${base}")
             return JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
         } finally {
             connection.disconnect()
         }
     }
 
+    private fun discoverInstances(): List<String> {
+        val now = System.currentTimeMillis()
+        if (cachedInstances.isNotEmpty() && now - instancesFetchedAt < INSTANCE_CACHE_MS) {
+            return cachedInstances
+        }
+
+        val discovered = runCatching {
+            val connection = (URL(INSTANCE_DIRECTORY).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 3500
+                readTimeout = 5000
+                requestMethod = "GET"
+                setRequestProperty("Accept", "application/json")
+                setRequestProperty("User-Agent", "Auralis-Android")
+            }
+            try {
+                val status = connection.responseCode
+                if (status !in 200..299) throw IllegalStateException("Instance directory HTTP $status")
+                val body = connection.inputStream.bufferedReader().use { it.readText() }
+                val array = JSONArray(body)
+                buildList {
+                    for (index in 0 until array.length()) {
+                        val item = array.optJSONObject(index) ?: continue
+                        val api = item.optString("api_url").trim().trimEnd('/')
+                        if (api.startsWith("https://")) add(api)
+                    }
+                }
+            } finally {
+                connection.disconnect()
+            }
+        }.getOrDefault(emptyList())
+
+        val combined = (discovered + fallbackInstances).distinct()
+        if (combined.isNotEmpty()) {
+            cachedInstances = combined
+            instancesFetchedAt = now
+        }
+        return combined
+    }
+
     private suspend fun <T> withInstance(block: (String) -> T): T = withContext(Dispatchers.IO) {
+        val discovered = discoverInstances()
         val ordered = buildList {
             preferredInstance?.let { add(it) }
-            instances.filterNot { it == preferredInstance }.forEach(::add)
+            discovered.filterNot { it == preferredInstance }.forEach(::add)
         }
         var lastError: Exception? = null
+        val failures = mutableListOf<String>()
         for (base in ordered) {
             try {
                 val result = block(base)
@@ -150,9 +211,14 @@ private object PipedMusicProvider : MusicProvider {
                 return@withContext result
             } catch (error: Exception) {
                 lastError = error
+                failures += "${base.removePrefix("https://")}: ${error.message ?: error.javaClass.simpleName}"
             }
         }
-        throw IllegalStateException("All Piped fallback instances are unavailable.", lastError)
+        val detail = failures.takeLast(3).joinToString("; ")
+        throw IllegalStateException(
+            "No Piped instance responded (${ordered.size} tried). Last errors: $detail",
+            lastError
+        )
     }
 
     override suspend fun search(query: String): List<OnlineTrack> = withInstance { base ->
