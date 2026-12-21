@@ -99,7 +99,8 @@ private data class AeriTrack(
     val uploaderVerified: Boolean = false,
     val sourceLabel: String = "YouTube",
     val streamUrl: String = "",
-    val videoUrl: String = ""
+    val videoUrl: String = "",
+    val streamProvider: String = ""
 )
 
 private data class AeriTheme(
@@ -362,7 +363,8 @@ private fun mergeResolved(track: AeriTrack, resolved: ResolvedAudio): AeriTrack 
         "NewPipe" -> track.sourceLabel
         "Piped" -> "YouTube · Piped"
         else -> resolved.providerName
-    }
+    },
+    streamProvider = resolved.providerName
 )
 
 private fun toAeriTrack(item: OnlineTrack): AeriTrack = AeriTrack(
@@ -431,6 +433,8 @@ fun AeriApp() {
     }
 
     var controller by remember { mutableStateOf<MediaController?>(null) }
+    var fallbackInProgress by remember { mutableStateOf(false) }
+    val failedProvidersByTrack = remember { mutableStateMapOf<String, Set<String>>() }
     var currentTrack by remember { mutableStateOf<AeriTrack?>(null) }
     var searchResults by remember { mutableStateOf(emptyList<AeriTrack>()) }
     var homeSections by remember { mutableStateOf(emptyList<Pair<String, List<AeriTrack>>>()) }
@@ -637,6 +641,7 @@ fun AeriApp() {
                 } else {
                     val activeTrack = resolved
                     currentTrack = activeTrack
+                    failedProvidersByTrack.remove(activeTrack.uri)
                     if (queueIndex in queue.indices) {
                         queue = queue.toMutableList().apply { this[queueIndex] = activeTrack }
                     }
@@ -789,14 +794,62 @@ fun AeriApp() {
         }
     })
 
-    DisposableEffect(controller) {
+    DisposableEffect(controller, currentTrack?.uri, currentTrack?.streamProvider, fallbackInProgress) {
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(isPlayingNow: Boolean) {
                 isPlaying = isPlayingNow
+                if (isPlayingNow) statusMessage = "Playing"
             }
-
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Player.STATE_ENDED) handleEnded.value()
+                if (playbackState == Player.STATE_BUFFERING && !fallbackInProgress) statusMessage = "Buffering audio…"
+            }
+            override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                isPlaying = false
+                val failedTrack = currentTrack ?: run {
+                    statusMessage = "Playback failed (" + error.errorCodeName + ")."
+                    notice = statusMessage
+                    return
+                }
+                val onlineReference = onlineTrackReference(failedTrack.uri)
+                if (onlineReference == null || onlineReference.first != 0 || fallbackInProgress) {
+                    statusMessage = "Playback failed (" + error.errorCodeName + "). Try another track or network."
+                    notice = statusMessage
+                    return
+                }
+                val failedProvider = when (failedTrack.streamProvider) {
+                    "NewPipe" -> "newpipe-youtube"
+                    "YouTube · InnerTubeX" -> "innertubex"
+                    "Piped" -> "piped"
+                    else -> "unknown"
+                }
+                val excluded = failedProvidersByTrack[failedTrack.uri].orEmpty() + failedProvider
+                if (excluded.size >= 3) {
+                    statusMessage = "All YouTube playback sources failed (" + error.errorCodeName + ")."
+                    notice = statusMessage
+                    return
+                }
+                failedProvidersByTrack[failedTrack.uri] = excluded
+                fallbackInProgress = true
+                statusMessage = "Stream failed; trying another YouTube source…"
+                scope.launch {
+                    try {
+                        val next = MusicProviderManager.resolveFallback(onlineReference.second, excluded)
+                        val replacement = mergeResolved(failedTrack, next)
+                        currentTrack = replacement
+                        if (queueIndex in queue.indices) queue = queue.toMutableList().apply { this[queueIndex] = replacement }
+                        val activeController = controller ?: throw IllegalStateException("The media player disconnected.")
+                        activeController.setMediaItem(mediaItem(replacement))
+                        activeController.prepare()
+                        activeController.play()
+                        statusMessage = "Retrying with " + next.providerName
+                    } catch (fallbackError: Exception) {
+                        statusMessage = "Playback failed: " + (fallbackError.message?.take(110) ?: error.errorCodeName)
+                        notice = statusMessage
+                    } finally {
+                        fallbackInProgress = false
+                    }
+                }
             }
         }
         controller?.addListener(listener)
