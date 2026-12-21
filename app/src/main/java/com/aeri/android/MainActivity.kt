@@ -100,7 +100,8 @@ private data class AeriTrack(
     val sourceLabel: String = "YouTube",
     val streamUrl: String = "",
     val videoUrl: String = "",
-    val streamProvider: String = ""
+    val streamProvider: String = "",
+    val audioMimeType: String = ""
 )
 
 private data class AeriTheme(
@@ -364,7 +365,8 @@ private fun mergeResolved(track: AeriTrack, resolved: ResolvedAudio): AeriTrack 
         "Piped" -> "YouTube · Piped"
         else -> resolved.providerName
     },
-    streamProvider = resolved.providerName
+    streamProvider = resolved.providerName,
+    audioMimeType = resolved.audioMimeType
 )
 
 private fun toAeriTrack(item: OnlineTrack): AeriTrack = AeriTrack(
@@ -596,6 +598,12 @@ fun AeriApp() {
         return MediaItem.Builder()
             .setMediaId(track.uri)
             .setUri(Uri.parse(if (useVideo && track.videoUrl.isNotBlank()) track.videoUrl else track.streamUrl))
+            .setMimeType(
+                track.audioMimeType.takeIf { it.isNotBlank() }
+                    ?: if (track.streamUrl.substringBefore('?').endsWith(".m3u8", ignoreCase = true)) {
+                        androidx.media3.common.MimeTypes.APPLICATION_M3U8
+                    } else null
+            )
             .setMediaMetadata(metadata)
             .build()
     }
