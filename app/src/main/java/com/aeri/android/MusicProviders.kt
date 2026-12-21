@@ -390,7 +390,7 @@ object MusicProviderManager {
                     throw IllegalStateException("Audio CDN returned HTTP $status")
                 }
                 connection.inputStream.use { it.read() }
-                PlaybackRequestHeaders.current = audio.requestHeaders
+                PlaybackRequestHeaders.store(audio.audioUrl, audio.requestHeaders)
                 audio
             } finally {
                 connection.disconnect()
