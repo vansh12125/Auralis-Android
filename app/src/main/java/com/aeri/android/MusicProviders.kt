@@ -354,6 +354,28 @@ object MusicProviderManager {
     suspend fun relatedYouTubeTracks(pageUrl: String, limit: Int = 18): List<OnlineTrack> =
         NewPipeSource.relatedYouTubeTracks(pageUrl, limit)
 
+    suspend fun resolveYouTubeAlternative(title: String, artist: String): ResolvedAudio {
+        val query = listOf(title, artist).filter { it.isNotBlank() }.joinToString(" ")
+        require(query.isNotBlank()) { "No track details are available for an alternative search." }
+        val results = searchYouTubeWithFallback(query)
+        val normalizedTitle = title.lowercase(Locale.ROOT).replace(Regex("[^\\p{L}\\p{N} ]"), " ").trim()
+        val normalizedArtist = artist.lowercase(Locale.ROOT).replace(Regex("[^\\p{L}\\p{N} ]"), " ").trim()
+        val selected = results.maxByOrNull { candidate ->
+            val candidateTitle = candidate.title.lowercase(Locale.ROOT).replace(Regex("[^\\p{L}\\p{N} ]"), " ").trim()
+            val candidateArtist = candidate.artist.lowercase(Locale.ROOT).replace(Regex("[^\\p{L}\\p{N} ]"), " ").trim()
+            val titleScore = if (candidateTitle == normalizedTitle) 4 else if (
+                candidateTitle.contains(normalizedTitle) || normalizedTitle.contains(candidateTitle)
+            ) 2 else 0
+            val artistScore = if (normalizedArtist.isBlank()) 0 else if (
+                candidateArtist.contains(normalizedArtist) || normalizedArtist.contains(candidateArtist)
+            ) 2 else 0
+            titleScore + artistScore
+        } ?: throw IllegalStateException("No YouTube alternative was found.")
+        return resolveFallback(selected.pageUrl, emptySet()).copy(
+            providerName = "YouTube alternative"
+        )
+    }
+
     private suspend fun searchYouTubeWithFallback(query: String): List<OnlineTrack> {
         try {
             val results = NewPipeYouTubeProvider.search(query)
