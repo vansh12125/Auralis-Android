@@ -50,6 +50,7 @@ internal object PlaybackRequestHeaders {
         if (streamUrl.isBlank()) return
         if (headers.isEmpty()) {
             headersByStreamUrl.remove(streamUrl)
+            runCatching { java.net.URI(streamUrl).host }.getOrNull()?.let(headersByHost::remove)
             return
         }
         if (headersByStreamUrl.size >= 32) headersByStreamUrl.clear()
