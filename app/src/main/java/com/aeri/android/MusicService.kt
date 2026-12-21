@@ -145,14 +145,11 @@ class MusicService : MediaSessionService() {
         current ?: return
         if (player.mediaItemCount - player.currentMediaItemIndex > 2) return
         val mediaId = current.mediaId
+        // Related-track lookup is YouTube-specific. Do not pass SoundCloud,
+        // Bandcamp, or other provider URLs into the YouTube related endpoint.
         val pageUrl = when {
             mediaId.startsWith("youtube:") -> mediaId.removePrefix("youtube:")
-            mediaId.startsWith("online:") -> {
-                val value = mediaId.removePrefix("online:")
-                val separator = value.indexOf(':')
-                if (separator < 1) return
-                value.substring(separator + 1)
-            }
+            mediaId.startsWith("online:0:") -> mediaId.removePrefix("online:0:")
             else -> return
         }
         if (!pageUrl.startsWith("http") || !relatedLoads.add(pageUrl)) return
