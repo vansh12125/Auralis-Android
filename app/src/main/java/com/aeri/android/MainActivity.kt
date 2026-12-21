@@ -1167,7 +1167,7 @@ fun AeriApp() {
                                 queue = queue.toMutableList().apply { this[queueIndex] = replacement }
                             }
                             val activeController = controller ?: throw IllegalStateException("The media player disconnected.")
-                            activeController.setMediaItem(mediaItem(replacement))
+                            activeController.replaceMediaItem(activeController.currentMediaItemIndex, mediaItem(replacement))
                             activeController.prepare()
                             activeController.play()
                             statusMessage = "Playing YouTube alternative"
