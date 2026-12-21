@@ -610,6 +610,8 @@ fun AeriApp() {
                 val pageUrl = seed.uri.removePrefix("youtube:")
                 val related = MusicProviderManager.relatedYouTubeTracks(pageUrl, 18)
                 val currentQueue = queue.filterNot { it.isSuggested }
+                val activeIndex = currentQueue.indexOfFirst { it.uri == seed.uri }
+                if (activeIndex >= 0) queueIndex = activeIndex
                 val knownUris = currentQueue.mapTo(mutableSetOf()) { it.uri }
                 val suggestions = related
                     .map(::toAeriTrack)
