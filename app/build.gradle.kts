@@ -5,7 +5,7 @@ plugins {
 
 android {
     namespace = "com.aeri.android"
-    compileSdk = 37
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.aeri.android"
