@@ -706,7 +706,29 @@ fun AeriApp() {
         val token = SessionToken(context, ComponentName(context, MusicService::class.java))
         val future = MediaController.Builder(context, token).buildAsync()
         future.addListener(
-            { controller = runCatching { future.get() }.getOrNull() },
+            {
+                val connected = runCatching { future.get() }.getOrNull()
+                controller = connected
+                connected?.let { mediaController ->
+                    mediaController.repeatMode = Player.REPEAT_MODE_OFF
+                    mediaController.shuffleModeEnabled = false
+                    val item = mediaController.currentMediaItem
+                    if (item != null && currentTrack == null) {
+                        val metadata = item.mediaMetadata
+                        currentTrack = AeriTrack(
+                            title = metadata.title?.toString().orEmpty().ifBlank { "Now playing" },
+                            artist = metadata.artist?.toString().orEmpty(),
+                            uri = item.mediaId,
+                            thumbnailUrl = metadata.artworkUri?.toString().orEmpty(),
+                            streamUrl = item.localConfiguration?.uri?.toString().orEmpty(),
+                            sourceLabel = metadata.albumTitle?.toString().orEmpty().ifBlank { "YouTube" }
+                        )
+                        isPlaying = mediaController.isPlaying
+                        positionMsState.longValue = mediaController.currentPosition.coerceAtLeast(0L)
+                        durationMsState.longValue = mediaController.duration.coerceAtLeast(0L)
+                    }
+                }
+            },
             MoreExecutors.directExecutor()
         )
         onDispose { MediaController.releaseFuture(future) }
@@ -796,23 +818,23 @@ fun AeriApp() {
         if (similarSeedUri == seed.uri) return
         similarSeedUri = seed.uri
         loadingSimilar = true
-        // The Up next list is a radio queue for this song, not the old manual queue.
-        queue = listOf(seed.copy(streamUrl = ""))
-        queueIndex = 0
+        // Preserve the active playlist/queue. Related tracks are appended after
+        // existing items instead of replacing the user's current Up Next list.
+        loadingSimilar = true
         scope.launch {
             try {
                 val pageUrl = seed.uri.removePrefix("youtube:")
                 val related = MusicProviderManager.relatedYouTubeTracks(pageUrl, 30)
-                val knownUris = mutableSetOf(seed.uri)
+                val knownUris = queue.map { it.uri }.toMutableSet()
+                knownUris.add(seed.uri)
                 val suggestions = related
                     .map(::toAeriTrack)
                     .filter { it.uri.startsWith("youtube:") && knownUris.add(it.uri) }
                 if (similarSeedUri == seed.uri && suggestions.isNotEmpty()) {
-                    queue = listOf(seed.copy(streamUrl = "")) + suggestions
-                    queueIndex = 0
+                    queue = queue + suggestions
                 }
             } catch (_: Exception) {
-                // Keep the current song in Up next if YouTube has no related results.
+                // Keep the existing queue intact if YouTube has no related results.
             } finally {
                 if (similarSeedUri == seed.uri) loadingSimilar = false
             }
@@ -1079,7 +1101,7 @@ fun AeriApp() {
                 if (kotlin.math.abs(actualDeviceVolume - deviceVolume) > 0.01f) deviceVolume = actualDeviceVolume
                 if (!isScrubbing) {
                     val nextPosition = mediaController.currentPosition.coerceAtLeast(0L)
-                    if (kotlin.math.abs(nextPosition - positionMsState.longValue) >= 450L) positionMsState.longValue = nextPosition
+                    if (nextPosition != positionMsState.longValue) positionMsState.longValue = nextPosition
                 }
                 val realDuration = mediaController.duration
                 val nextDuration = if (realDuration > 0L) realDuration
@@ -1090,8 +1112,8 @@ fun AeriApp() {
             }
             delay(
                 when {
-                    mediaController?.isPlaying == true && liteMode -> 950L
-                    mediaController?.isPlaying == true -> 500L
+                    mediaController?.isPlaying == true && liteMode -> 250L
+                    mediaController?.isPlaying == true -> 100L
                     liteMode -> 1800L
                     else -> 1300L
                 }
@@ -2737,15 +2759,20 @@ private fun PlayerTimeline(
     val progress = if (durationMs > 0L) {
         (positionMs.toFloat() / durationMs).coerceIn(0f, 1f)
     } else 0f
+    var latestSeekProgress by remember { mutableFloatStateOf(progress) }
+    LaunchedEffect(progress, scrubbing) {
+        if (!scrubbing) latestSeekProgress = progress
+    }
 
     Column {
         Slider(
             value = if (scrubbing) scrubPosition else progress,
             onValueChange = {
+                latestSeekProgress = it
                 if (!scrubbing) onSeekStart()
                 onSeekChange(it)
             },
-            onValueChangeFinished = { onSeekFinish(if (scrubbing) scrubPosition else progress) },
+            onValueChangeFinished = { onSeekFinish(latestSeekProgress) },
             enabled = durationMs > 0L,
             modifier = Modifier.fillMaxWidth()
         )
