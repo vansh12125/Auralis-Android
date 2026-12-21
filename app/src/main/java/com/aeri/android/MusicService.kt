@@ -24,6 +24,11 @@ import androidx.media3.session.MediaSessionService
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionResult
 import com.google.common.util.concurrent.Futures
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -41,6 +46,9 @@ class MusicService : MediaSessionService() {
     private var audioCache: SimpleCache? = null
     private val stateHandler = Handler(Looper.getMainLooper())
     private var persistTask: Runnable? = null
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val relatedLoads = mutableSetOf<String>()
+    private val streamRetries = mutableSetOf<String>()
 
     private val customActions = listOf(
         ACTION_PREVIOUS, ACTION_PLAY_PAUSE, ACTION_NEXT, ACTION_REPEAT, ACTION_FAVORITE
@@ -64,27 +72,27 @@ class MusicService : MediaSessionService() {
             CommandButton.Builder(CommandButton.ICON_PREVIOUS)
                 .setDisplayName("Previous")
                 .setSessionCommand(command(ACTION_PREVIOUS))
-                .setSlots(intArrayOf(CommandButton.SLOT_BACK))
+                .setSlots(CommandButton.SLOT_BACK)
                 .build(),
             CommandButton.Builder(if (player.isPlaying || player.playWhenReady) CommandButton.ICON_PAUSE else CommandButton.ICON_PLAY)
                 .setDisplayName(if (player.isPlaying || player.playWhenReady) "Pause" else "Play")
                 .setSessionCommand(command(ACTION_PLAY_PAUSE))
-                .setSlots(intArrayOf(CommandButton.SLOT_CENTRAL))
+                .setSlots(CommandButton.SLOT_CENTRAL)
                 .build(),
             CommandButton.Builder(CommandButton.ICON_NEXT)
                 .setDisplayName("Next")
                 .setSessionCommand(command(ACTION_NEXT))
-                .setSlots(intArrayOf(CommandButton.SLOT_FORWARD))
+                .setSlots(CommandButton.SLOT_FORWARD)
                 .build(),
             CommandButton.Builder(if (favorite) CommandButton.ICON_HEART_FILLED else CommandButton.ICON_HEART_UNFILLED)
                 .setDisplayName(if (favorite) "Remove favourite" else "Add to favourites")
                 .setSessionCommand(command(ACTION_FAVORITE))
-                .setSlots(intArrayOf(CommandButton.SLOT_OVERFLOW))
+                .setSlots(CommandButton.SLOT_OVERFLOW)
                 .build(),
             CommandButton.Builder(repeatIcon)
                 .setDisplayName(repeatLabel)
                 .setSessionCommand(command(ACTION_REPEAT))
-                .setSlots(intArrayOf(CommandButton.SLOT_OVERFLOW))
+                .setSlots(CommandButton.SLOT_OVERFLOW)
                 .build()
         )
     }
@@ -101,6 +109,108 @@ class MusicService : MediaSessionService() {
 
     private fun refreshNotificationLayout() {
         mediaSession?.setMediaButtonPreferences(notificationButtons(mediaSession?.player ?: return))
+    }
+
+    private fun mediaItemFromResolved(track: OnlineTrack, resolved: ResolvedAudio): androidx.media3.common.MediaItem {
+        PlaybackRequestHeaders.store(resolved.audioUrl, resolved.requestHeaders)
+        val metadata = androidx.media3.common.MediaMetadata.Builder()
+            .setTitle(resolved.title.ifBlank { track.title })
+            .setDisplayTitle(resolved.title.ifBlank { track.title })
+            .setArtist(resolved.artist.ifBlank { track.artist })
+            .setAlbumTitle(if (resolved.providerName == "Piped") "YouTube · Piped" else track.sourceLabel)
+            .setSubtitle(resolved.artist.ifBlank { track.artist })
+            .apply {
+                val artwork = resolved.thumbnailUrl.ifBlank { track.thumbnailUrl }
+                if (artwork.startsWith("http")) setArtworkUri(android.net.Uri.parse(artwork))
+            }
+            .build()
+        val mime = resolved.audioMimeType.takeIf { it.isNotBlank() }
+            ?: if (resolved.audioUrl.substringBefore('?').endsWith(".m3u8", true))
+                androidx.media3.common.MimeTypes.APPLICATION_M3U8 else null
+        val mediaId = if (track.serviceId == 0) "youtube:${track.pageUrl}"
+            else "online:${track.serviceId}:${track.pageUrl}"
+        return androidx.media3.common.MediaItem.Builder()
+            .setMediaId(mediaId)
+            .setUri(resolved.audioUrl)
+            .setMimeType(mime)
+            .setMediaMetadata(metadata)
+            .build()
+    }
+
+    /**
+     * Keep a small runway of resolved media items inside the service-owned
+     * ExoPlayer playlist. This work survives MainActivity/composition teardown.
+     */
+    private fun replenishQueue(player: ExoPlayer, current: androidx.media3.common.MediaItem?) {
+        current ?: return
+        if (player.mediaItemCount - player.currentMediaItemIndex > 2) return
+        val mediaId = current.mediaId
+        val pageUrl = when {
+            mediaId.startsWith("youtube:") -> mediaId.removePrefix("youtube:")
+            mediaId.startsWith("online:") -> {
+                val value = mediaId.removePrefix("online:")
+                val separator = value.indexOf(':')
+                if (separator < 1) return
+                value.substring(separator + 1)
+            }
+            else -> return
+        }
+        if (!pageUrl.startsWith("http") || !relatedLoads.add(pageUrl)) return
+        serviceScope.launch {
+            try {
+                val suggestions = MusicProviderManager.relatedYouTubeTracks(pageUrl, 20)
+                val existing = (0 until player.mediaItemCount)
+                    .map { player.getMediaItemAt(it).mediaId }.toMutableSet()
+                for (track in suggestions) {
+                    if (track.serviceId != 0) continue
+                    val id = "youtube:${track.pageUrl}"
+                    if (!existing.add(id)) continue
+                    val resolved = runCatching {
+                        MusicProviderManager.resolve(track.pageUrl, track.serviceId)
+                    }.getOrNull() ?: continue
+                    if (player.currentMediaItem == null) break
+                    player.addMediaItem(mediaItemFromResolved(track, resolved))
+                    if (player.mediaItemCount - player.currentMediaItemIndex >= 7) break
+                }
+            } catch (_: Exception) {
+                // A failed recommendation lookup must not interrupt the current playlist.
+                relatedLoads.remove(pageUrl)
+            }
+        }
+    }
+
+    private fun retryFailedStream(player: ExoPlayer, error: androidx.media3.common.PlaybackException) {
+        val failed = player.currentMediaItem ?: return
+        val mediaId = failed.mediaId
+        if (!streamRetries.add(mediaId)) {
+            if (player.hasNextMediaItem()) player.seekToNextMediaItem()
+            return
+        }
+        val pageUrl = when {
+            mediaId.startsWith("youtube:") -> mediaId.removePrefix("youtube:")
+            mediaId.startsWith("online:0:") -> mediaId.removePrefix("online:0:")
+            else -> return
+        }
+        if (!pageUrl.startsWith("http")) return
+        serviceScope.launch {
+            val replacement = runCatching {
+                val resolved = MusicProviderManager.resolveFallback(pageUrl, emptySet())
+                val track = OnlineTrack(
+                    title = failed.mediaMetadata.title?.toString().orEmpty(),
+                    artist = failed.mediaMetadata.artist?.toString().orEmpty(),
+                    pageUrl = pageUrl,
+                    thumbnailUrl = failed.mediaMetadata.artworkUri?.toString().orEmpty()
+                )
+                mediaItemFromResolved(track, resolved)
+            }.getOrNull()
+            if (replacement != null && player.currentMediaItem?.mediaId == mediaId) {
+                player.replaceMediaItem(player.currentMediaItemIndex, replacement)
+                player.prepare()
+                player.play()
+            } else if (player.currentMediaItem?.mediaId == mediaId && player.hasNextMediaItem()) {
+                player.seekToNextMediaItem()
+            }
+        }
     }
 
     private val sessionCallback = object : MediaSession.Callback {
@@ -270,6 +380,13 @@ class MusicService : MediaSessionService() {
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) = persistPlayerState()
             override fun onRepeatModeChanged(repeatMode: Int) = persistPlayerState()
             override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) = persistPlayerState()
+            override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) {
+                streamRetries.remove(mediaItem?.mediaId)
+                replenishQueue(player, mediaItem)
+            }
+            override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                retryFailedStream(player, error)
+            }
         })
         persistTask = object : Runnable {
             override fun run() {
@@ -350,6 +467,7 @@ class MusicService : MediaSessionService() {
 
     override fun onDestroy() {
         persistTask?.let { stateHandler.removeCallbacks(it) }
+        serviceScope.cancel()
         mediaSession?.run {
             val activePlayer = player
             val playlist = JSONArray()
