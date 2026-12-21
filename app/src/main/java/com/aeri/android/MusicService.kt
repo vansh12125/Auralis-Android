@@ -64,22 +64,27 @@ class MusicService : MediaSessionService() {
             CommandButton.Builder(CommandButton.ICON_PREVIOUS)
                 .setDisplayName("Previous")
                 .setSessionCommand(command(ACTION_PREVIOUS))
+                .setSlots(intArrayOf(CommandButton.SLOT_BACK))
                 .build(),
             CommandButton.Builder(if (player.isPlaying || player.playWhenReady) CommandButton.ICON_PAUSE else CommandButton.ICON_PLAY)
                 .setDisplayName(if (player.isPlaying || player.playWhenReady) "Pause" else "Play")
                 .setSessionCommand(command(ACTION_PLAY_PAUSE))
+                .setSlots(intArrayOf(CommandButton.SLOT_CENTRAL))
                 .build(),
             CommandButton.Builder(CommandButton.ICON_NEXT)
                 .setDisplayName("Next")
                 .setSessionCommand(command(ACTION_NEXT))
+                .setSlots(intArrayOf(CommandButton.SLOT_FORWARD))
                 .build(),
             CommandButton.Builder(if (favorite) CommandButton.ICON_HEART_FILLED else CommandButton.ICON_HEART_UNFILLED)
                 .setDisplayName(if (favorite) "Remove favourite" else "Add to favourites")
                 .setSessionCommand(command(ACTION_FAVORITE))
+                .setSlots(intArrayOf(CommandButton.SLOT_OVERFLOW))
                 .build(),
             CommandButton.Builder(repeatIcon)
                 .setDisplayName(repeatLabel)
                 .setSessionCommand(command(ACTION_REPEAT))
+                .setSlots(intArrayOf(CommandButton.SLOT_OVERFLOW))
                 .build()
         )
     }
@@ -95,7 +100,7 @@ class MusicService : MediaSessionService() {
     }
 
     private fun refreshNotificationLayout() {
-        mediaSession?.setCustomLayout(notificationButtons(mediaSession?.player ?: return))
+        mediaSession?.setMediaButtonPreferences(notificationButtons(mediaSession?.player ?: return))
     }
 
     private val sessionCallback = object : MediaSession.Callback {
@@ -326,7 +331,7 @@ class MusicService : MediaSessionService() {
         mediaSession = MediaSession.Builder(this, player)
             .setSessionActivity(sessionActivity)
             .setCallback(sessionCallback)
-            .setCustomLayout(notificationButtons(player))
+            .setMediaButtonPreferences(notificationButtons(player))
             .build()
 
         player.addListener(object : Player.Listener {
