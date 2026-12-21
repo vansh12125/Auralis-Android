@@ -116,7 +116,7 @@ private suspend fun fetchTrackLyrics(title: String, artist: String, durationSeco
             }.sortedBy { it.timeMs }
             if (parsed.isNotEmpty()) return@withContext parsed to "Synced lyrics · LRCLIB"
         }
-        if (plain != null) return@withContext plain.lines().filter { it.isNotBlank() }.mapIndexed { index, line -> TimedLyric(index * 4000L, line) } to "Lyrics available · not time-synced"
+        if (plain != null) return@withContext emptyList<TimedLyric>() to "PLAIN:$plain"
         emptyList<TimedLyric>() to "No lyrics found for this track."
     } finally { connection.disconnect() }
 }
@@ -912,7 +912,13 @@ fun AeriApp() {
         val result = runCatching { fetchTrackLyrics(track.title, track.artist, track.durationSeconds) }
         if (currentTrack?.uri == track.uri) {
             timedLyrics = result.getOrNull()?.first.orEmpty()
-            lyricsStatus = result.getOrNull()?.second ?: "Lyrics could not be loaded. Check your connection."
+            val fetchedStatus = result.getOrNull()?.second ?: "Lyrics could not be loaded. Check your connection."
+            if (fetchedStatus.startsWith("PLAIN:")) {
+                lyrics = fetchedStatus.removePrefix("PLAIN:")
+                lyricsStatus = "Lyrics available · not time-synced"
+            } else {
+                lyricsStatus = fetchedStatus
+            }
         }
     }
 
@@ -920,6 +926,8 @@ fun AeriApp() {
         while (true) {
             val mediaController = controller
             if (mediaController != null) {
+                val actualDeviceVolume = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / maxDeviceVolume
+                if (kotlin.math.abs(actualDeviceVolume - deviceVolume) > 0.01f) deviceVolume = actualDeviceVolume
                 if (!isScrubbing) {
                     val nextPosition = mediaController.currentPosition.coerceAtLeast(0L)
                     if (kotlin.math.abs(nextPosition - positionMsState.longValue) >= 450L) positionMsState.longValue = nextPosition
