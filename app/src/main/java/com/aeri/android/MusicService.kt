@@ -169,6 +169,10 @@ class MusicService : MediaSessionService() {
                         MusicProviderManager.resolve(track.pageUrl, track.serviceId)
                     }.getOrNull() ?: continue
                     if (player.currentMediaItem == null) break
+                    // MainActivity may still be connected and resolving the same recommendations.
+                    val alreadyInserted = (0 until player.mediaItemCount)
+                        .any { player.getMediaItemAt(it).mediaId == id }
+                    if (alreadyInserted) continue
                     player.addMediaItem(mediaItemFromResolved(track, resolved))
                     if (player.mediaItemCount - player.currentMediaItemIndex >= 7) break
                 }
