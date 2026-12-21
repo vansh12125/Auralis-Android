@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.3.0] - 2026-12-21
+
+### Added
+- Provider manager to decouple search and playback from a single source.
+- Unified search across YouTube, SoundCloud, and Bandcamp.
+- Piped public-instance fallback for YouTube search and stream resolution when NewPipe fails.
+- Source-aware track references so queue, favourites, sharing, and playback retain the originating service.
+- Original-audio track preference is preserved in the Piped fallback when track metadata is available.
+
+### Changed
+- Existing Media3 player, queue, downloads, and library continue to handle all normalized tracks.
+- README and third-party notices document the additional provider services.
+
+# Changelog
+
 Notable Auralis changes are recorded here.
 
 ## 0.2.0
