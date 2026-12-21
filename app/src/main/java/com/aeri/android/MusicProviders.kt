@@ -400,39 +400,34 @@ object MusicProviderManager {
             }
         }
 
-    suspend fun resolve(pageUrl: String, serviceId: Int = 0): ResolvedAudio {
-        if (serviceId == 0) {
-            var newPipeError: Exception? = null
+    suspend fun resolveFallback(pageUrl: String, excludedProviders: Set<String>): ResolvedAudio {
+        var lastError: Exception? = null
+        if ("newpipe-youtube" !in excludedProviders) {
             try {
                 val result = verifyYouTubeStream(NewPipeYouTubeProvider.resolve(pageUrl))
                 lastProviderId = NewPipeYouTubeProvider.id
                 return result
-            } catch (error: Exception) {
-                newPipeError = error
-            }
-
-            var innerTubeError: Exception? = null
+            } catch (error: Exception) { lastError = error }
+        }
+        if ("innertubex" !in excludedProviders) {
             try {
                 val result = verifyYouTubeStream(InnerTubePlaybackSource.resolve(pageUrl))
                 lastProviderId = "innertubex"
                 return result
-            } catch (error: Exception) {
-                innerTubeError = error
-            }
-
+            } catch (error: Exception) { lastError = error }
+        }
+        if ("piped" !in excludedProviders) {
             try {
                 val result = verifyYouTubeStream(PipedMusicProvider.resolve(pageUrl))
                 lastProviderId = PipedMusicProvider.id
                 return result
-            } catch (pipedError: Exception) {
-                throw IllegalStateException(
-                    "YouTube playback failed. NewPipe: ${newPipeError?.message ?: "unknown error"}. " +
-                        "InnerTubeX: ${innerTubeError?.message ?: "unknown error"}. " +
-                        "Piped: ${pipedError.message ?: "unknown error"}",
-                    pipedError
-                )
-            }
+            } catch (error: Exception) { lastError = error }
         }
+        throw IllegalStateException("No remaining YouTube playback source succeeded: " + (lastError?.message ?: "all sources exhausted"), lastError)
+    }
+
+    suspend fun resolve(pageUrl: String, serviceId: Int = 0): ResolvedAudio {
+        if (serviceId == 0) return resolveFallback(pageUrl, emptySet())
         val provider = when (serviceId) {
             soundCloud.serviceId -> soundCloud
             bandcamp.serviceId -> bandcamp
