@@ -987,6 +987,24 @@ fun AeriApp() {
         }
         queue = activeQueue
         notice = if (playNext) "Added to play next" else "Added to queue"
+        val activeController = controller
+        val expectedCurrentId = currentTrack?.uri
+        if (activeController != null && expectedCurrentId != null && activeController.currentMediaItem != null) {
+            scope.launch {
+                val resolved = runCatching { resolveForPlayback(safeTrack) }.getOrNull() ?: return@launch
+                if (resolved.streamUrl.isBlank() ||
+                    controller !== activeController ||
+                    activeController.currentMediaItem?.mediaId != expectedCurrentId
+                ) return@launch
+                val insertAt = if (playNext) {
+                    (activeController.currentMediaItemIndex + 1).coerceAtLeast(0)
+                } else {
+                    activeController.mediaItemCount
+                }
+                activeController.addMediaItem(insertAt.coerceAtMost(activeController.mediaItemCount), mediaItem(resolved))
+                queue = queue.map { if (it.uri == safeTrack.uri) resolved else it }
+            }
+        }
     }
 
     fun toggleVideoPlayback() {
@@ -1152,7 +1170,7 @@ fun AeriApp() {
                     notice = statusMessage
                     return
                 }
-                if (onlineReference.first == 1) {
+                if (onlineReference.first == 1 && failedTrack.streamProvider != "YouTube alternative") {
                     fallbackInProgress = true
                     statusMessage = "SoundCloud stream failed; finding a playable YouTube version…"
                     scope.launch {
