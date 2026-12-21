@@ -716,6 +716,21 @@ fun AeriApp() {
                         else -> 0
                     }
                     shuffleEnabled = mediaController.shuffleModeEnabled
+                    if (mediaController.mediaItemCount > 0) {
+                        queue = (0 until mediaController.mediaItemCount).map { index ->
+                            val queuedItem = mediaController.getMediaItemAt(index)
+                            val metadata = queuedItem.mediaMetadata
+                            AeriTrack(
+                                title = metadata.title?.toString().orEmpty().ifBlank { "Now playing" },
+                                artist = metadata.artist?.toString().orEmpty(),
+                                uri = queuedItem.mediaId,
+                                thumbnailUrl = metadata.artworkUri?.toString().orEmpty(),
+                                streamUrl = queuedItem.localConfiguration?.uri?.toString().orEmpty(),
+                                sourceLabel = metadata.albumTitle?.toString().orEmpty().ifBlank { "YouTube" }
+                            )
+                        }
+                        queueIndex = mediaController.currentMediaItemIndex
+                    }
                     val item = mediaController.currentMediaItem
                     if (item != null && currentTrack == null) {
                         val metadata = item.mediaMetadata
@@ -1106,12 +1121,19 @@ fun AeriApp() {
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 mediaItem ?: return
                 val index = queue.indexOfFirst { it.uri == mediaItem.mediaId }
-                if (index >= 0) {
-                    queueIndex = index
-                    currentTrack = queue[index]
-                    isVideoMode = false
-                    loadSimilarTracks(queue[index])
-                }
+                val metadata = mediaItem.mediaMetadata
+                val transitionedTrack = queue.getOrNull(index) ?: AeriTrack(
+                    title = metadata.title?.toString().orEmpty().ifBlank { "Now playing" },
+                    artist = metadata.artist?.toString().orEmpty(),
+                    uri = mediaItem.mediaId,
+                    thumbnailUrl = metadata.artworkUri?.toString().orEmpty(),
+                    streamUrl = mediaItem.localConfiguration?.uri?.toString().orEmpty(),
+                    sourceLabel = metadata.albumTitle?.toString().orEmpty().ifBlank { "YouTube" }
+                )
+                if (index >= 0) queueIndex = index
+                currentTrack = transitionedTrack
+                isVideoMode = false
+                loadSimilarTracks(transitionedTrack)
             }
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Player.STATE_ENDED && (controller?.mediaItemCount ?: 0) <= 1) handleEnded.value()
