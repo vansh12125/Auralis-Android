@@ -880,6 +880,32 @@ fun AeriApp() {
                     mediaController.prepare()
                     mediaController.play()
                     isPlaying = true
+                    val selectedQueueIndex = queueIndex
+                    val queueSnapshot = queue.toList()
+                    scope.launch {
+                        val upcoming = mutableListOf<MediaItem>()
+                        val resolvedUpcoming = mutableMapOf<Int, AeriTrack>()
+                        for (index in (selectedQueueIndex + 1) until queueSnapshot.size) {
+                            if (controller !== mediaController ||
+                                mediaController.currentMediaItem?.mediaId != activeTrack.uri
+                            ) break
+                            val candidate = queueSnapshot[index]
+                            if (candidate.uri == activeTrack.uri) continue
+                            val nextTrack = runCatching { resolveForPlayback(candidate) }.getOrNull() ?: continue
+                            if (nextTrack.streamUrl.isBlank()) continue
+                            upcoming += mediaItem(nextTrack)
+                            resolvedUpcoming[index] = nextTrack
+                        }
+                        if (upcoming.isNotEmpty() &&
+                            controller === mediaController &&
+                            mediaController.currentMediaItem?.mediaId == activeTrack.uri
+                        ) {
+                            mediaController.addMediaItems(upcoming)
+                            if (resolvedUpcoming.isNotEmpty()) {
+                                queue = queue.mapIndexed { index, item -> resolvedUpcoming[index] ?: item }
+                            }
+                        }
+                    }
                     positionMsState.longValue = 0L
                     durationMsState.longValue = resolved.durationSeconds * 1000L
                     statusMessage = "Playing from " + resolved.sourceLabel
@@ -934,6 +960,11 @@ fun AeriApp() {
     }
 
     fun skipNext() {
+        val activeController = controller
+        if (activeController != null && activeController.hasNextMediaItem()) {
+            activeController.seekToNextMediaItem()
+            return
+        }
         if (queue.isEmpty()) return
         val nextIndex = when {
             shuffleEnabled && queue.size > 1 -> {
@@ -1040,8 +1071,18 @@ fun AeriApp() {
             override fun onShuffleModeEnabledChanged(enabled: Boolean) {
                 shuffleEnabled = enabled
             }
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                mediaItem ?: return
+                val index = queue.indexOfFirst { it.uri == mediaItem.mediaId }
+                if (index >= 0) {
+                    queueIndex = index
+                    currentTrack = queue[index]
+                    isVideoMode = false
+                    loadSimilarTracks(queue[index])
+                }
+            }
             override fun onPlaybackStateChanged(playbackState: Int) {
-                if (playbackState == Player.STATE_ENDED) handleEnded.value()
+                if (playbackState == Player.STATE_ENDED && (controller?.mediaItemCount ?: 0) <= 1) handleEnded.value()
                 if (playbackState == Player.STATE_BUFFERING && !fallbackInProgress) statusMessage = "Buffering audio…"
             }
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
