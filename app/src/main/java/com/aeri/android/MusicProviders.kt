@@ -1,40 +1,120 @@
 package com.aeri.android
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import org.schabi.newpipe.extractor.ServiceList
+import org.schabi.newpipe.extractor.StreamingService
+import org.schabi.newpipe.extractor.stream.StreamInfo
+import org.schabi.newpipe.extractor.stream.StreamInfoItem
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 
 /**
- * Provider contract used by the app. UI and playback code depend on this contract,
- * not on a specific extractor implementation.
+ * Common contract for every online source. The UI and Media3 player do not know
+ * which service or extractor produced a result.
  */
 interface MusicProvider {
     val id: String
+    val serviceId: Int
     suspend fun search(query: String): List<OnlineTrack>
     suspend fun resolve(pageUrl: String): ResolvedAudio
 }
 
-private object NewPipeMusicProvider : MusicProvider {
-    override val id = "newpipe"
+private object NewPipeYouTubeProvider : MusicProvider {
+    override val id = "newpipe-youtube"
+    override val serviceId = 0
+
     override suspend fun search(query: String) = NewPipeSource.searchYouTubeMusic(query)
+
     override suspend fun resolve(pageUrl: String) = NewPipeSource.resolveTrack(pageUrl)
 }
 
 /**
- * Piped is an independent remote extraction backend. Multiple public instances are
- * tried in sequence so one unavailable host does not block fallback playback.
+ * Reuses NewPipe's generic service API for catalogues which are not YouTube.
+ * SoundCloud and Bandcamp therefore get their own service IDs and stream URLs,
+ * while sharing the same normalized track/player model.
+ */
+private class NewPipeCatalogProvider(
+    override val id: String,
+    override val serviceId: Int,
+    private val displayName: String,
+    private val service: StreamingService
+) : MusicProvider {
+    override suspend fun search(query: String): List<OnlineTrack> = withContext(Dispatchers.IO) {
+        NewPipeSource.ensureInitialized()
+        val extractor = service.getSearchExtractor(query)
+        extractor.fetchPage()
+        extractor.initialPage.items
+            .filterIsInstance<StreamInfoItem>()
+            .map { item ->
+                OnlineTrack(
+                    title = item.name,
+                    artist = item.uploaderName,
+                    pageUrl = item.url,
+                    thumbnailUrl = NewPipeSource.bestThumbnail(item.thumbnails),
+                    durationSeconds = item.duration,
+                    viewCount = item.viewCount,
+                    uploadDate = item.textualUploadDate.orEmpty(),
+                    shortDescription = item.shortDescription.orEmpty(),
+                    uploaderUrl = item.uploaderUrl,
+                    uploaderVerified = item.isUploaderVerified,
+                    serviceId = serviceId,
+                    sourceLabel = displayName
+                )
+            }
+            .distinctBy { it.pageUrl }
+            .take(25)
+    }
+
+    override suspend fun resolve(pageUrl: String): ResolvedAudio = withContext(Dispatchers.IO) {
+        NewPipeSource.ensureInitialized()
+        val extractor = service.getStreamExtractor(pageUrl)
+        extractor.fetchPage()
+        val info = StreamInfo.getInfo(extractor)
+        val audio = info.audioStreams
+            .filter { it.content.startsWith("https://") || it.content.startsWith("http://") }
+            .maxByOrNull { it.averageBitrate }
+            ?: throw IllegalStateException("$displayName does not provide a playable audio stream.")
+        val video = info.videoStreams
+            .filter { it.content.startsWith("https://") || it.content.startsWith("http://") }
+            .maxByOrNull { it.resolution.filter(Char::isDigit).toIntOrNull() ?: 0 }
+
+        ResolvedAudio(
+            audioUrl = audio.content,
+            videoUrl = video?.content.orEmpty(),
+            title = info.name,
+            artist = info.uploaderName,
+            thumbnailUrl = NewPipeSource.bestThumbnail(info.thumbnails),
+            durationSeconds = info.duration,
+            viewCount = info.viewCount,
+            likeCount = info.likeCount,
+            uploadDate = info.textualUploadDate.orEmpty(),
+            description = info.description.content,
+            uploaderUrl = info.uploaderUrl,
+            uploaderVerified = info.isUploaderVerified,
+            providerName = displayName
+        )
+    }
+}
+
+/**
+ * Piped is a remote YouTube extraction backend. A small set of currently listed
+ * public instances is tried in order, remembering the last successful instance.
  */
 private object PipedMusicProvider : MusicProvider {
     override val id = "piped"
+    override val serviceId = 0
 
     private val instances = listOf(
         "https://pipedapi.kavin.rocks",
         "https://pipedapi.adminforge.de",
-        "https://api.piped.yt",
+        "https://api.piped.yt"
     )
 
     @Volatile
@@ -72,10 +152,7 @@ private object PipedMusicProvider : MusicProvider {
                 lastError = error
             }
         }
-        throw IllegalStateException(
-            "All Piped fallback instances are unavailable.",
-            lastError
-        )
+        throw IllegalStateException("All Piped fallback instances are unavailable.", lastError)
     }
 
     override suspend fun search(query: String): List<OnlineTrack> = withInstance { base ->
@@ -86,13 +163,13 @@ private object PipedMusicProvider : MusicProvider {
             for (index in 0 until items.length()) {
                 val item = items.optJSONObject(index) ?: continue
                 if (item.optString("type") != "stream") continue
-                val id = extractVideoId(item.optString("url"))
-                if (id.isBlank()) continue
+                val videoId = extractVideoId(item.optString("url"))
+                if (videoId.isBlank()) continue
                 add(
                     OnlineTrack(
                         title = item.optString("title"),
                         artist = item.optString("uploaderName"),
-                        pageUrl = "https://www.youtube.com/watch?v=$id",
+                        pageUrl = "https://www.youtube.com/watch?v=$videoId",
                         thumbnailUrl = item.optString("thumbnail"),
                         durationSeconds = item.optLong("duration"),
                         viewCount = item.optLong("views", -1L),
@@ -101,44 +178,49 @@ private object PipedMusicProvider : MusicProvider {
                         uploaderUrl = item.optString("uploaderUrl").let {
                             if (it.startsWith("http")) it else "https://www.youtube.com$it"
                         },
-                        uploaderVerified = item.optBoolean("uploaderVerified")
+                        uploaderVerified = item.optBoolean("uploaderVerified"),
+                        serviceId = 0,
+                        sourceLabel = "YouTube"
                     )
                 )
             }
-        }.distinctBy { it.pageUrl }.take(30)
+        }.distinctBy { it.pageUrl }.take(25)
     }
 
     override suspend fun resolve(pageUrl: String): ResolvedAudio = withInstance { base ->
         val videoId = extractVideoId(pageUrl)
         require(videoId.isNotBlank()) { "This is not a supported YouTube video URL." }
         val info = requestJson(base, "/streams/$videoId")
-        val audioStreams = info.optJSONArray("audioStreams") ?: JSONArray()
-        val availableAudio = buildList {
-            for (index in 0 until audioStreams.length()) {
-                val stream = audioStreams.optJSONObject(index) ?: continue
+        val streams = info.optJSONArray("audioStreams") ?: JSONArray()
+        val available = buildList {
+            for (index in 0 until streams.length()) {
+                val stream = streams.optJSONObject(index) ?: continue
                 val url = stream.optString("url")
                 if (url.startsWith("https://") || url.startsWith("http://")) add(stream)
             }
         }
-        val original = availableAudio.filter {
+        val original = available.filter {
             it.optString("audioTrackType").equals("ORIGINAL", ignoreCase = true)
         }
-        val hasTrackMetadata = availableAudio.any {
+        val hasTrackMetadata = available.any {
             it.has("audioTrackType") && !it.isNull("audioTrackType") &&
                 it.optString("audioTrackType").isNotBlank()
         }
         val selectedAudio = (original.ifEmpty {
-            if (hasTrackMetadata) availableAudio.filter {
+            if (hasTrackMetadata) available.filter {
                 !it.has("audioTrackType") || it.isNull("audioTrackType") ||
                     it.optString("audioTrackType").isBlank()
-            } else availableAudio
+            } else available
         }).maxByOrNull { it.optLong("bitrate") }
             ?: throw IllegalStateException("Piped could not find the original audio track.")
 
         val videoStreams = info.optJSONArray("videoStreams") ?: JSONArray()
         val selectedVideo = (0 until videoStreams.length())
             .mapNotNull { videoStreams.optJSONObject(it) }
-            .filter { it.optString("url").startsWith("https://") || it.optString("url").startsWith("http://") }
+            .filter {
+                it.optString("url").startsWith("https://") ||
+                    it.optString("url").startsWith("http://")
+            }
             .maxByOrNull { it.optInt("height") }
 
         ResolvedAudio(
@@ -168,53 +250,74 @@ private object PipedMusicProvider : MusicProvider {
 }
 
 /**
- * Central provider coordinator. NewPipe stays primary; Piped is used only when
- * NewPipe errors or returns no usable search results / stream.
+ * Search spans YouTube, SoundCloud and Bandcamp. If YouTube's local extractor
+ * fails, Piped is tried automatically. Playback routes to the provider that
+ * owns the selected result; YouTube alone gets the Piped stream fallback.
  */
 object MusicProviderManager {
-    private val providers: List<MusicProvider> by lazy {
-        listOf(NewPipeMusicProvider, PipedMusicProvider)
-    }
+    private val soundCloud = NewPipeCatalogProvider(
+        id = "soundcloud",
+        serviceId = 1,
+        displayName = "SoundCloud",
+        service = ServiceList.SoundCloud
+    )
+    private val bandcamp = NewPipeCatalogProvider(
+        id = "bandcamp",
+        serviceId = 4,
+        displayName = "Bandcamp",
+        service = ServiceList.Bandcamp
+    )
 
     @Volatile
-    var lastProviderId: String = "newpipe"
+    var lastProviderId: String = "newpipe-youtube"
         private set
 
-    suspend fun search(query: String): List<OnlineTrack> {
-        var lastError: Exception? = null
-        for (provider in providers) {
-            try {
-                val results = provider.search(query)
-                if (results.isNotEmpty()) {
-                    lastProviderId = provider.id
-                    return results
-                }
-            } catch (error: Exception) {
-                lastError = error
-            }
+    suspend fun search(query: String): List<OnlineTrack> = coroutineScope {
+        val youtube = async { searchYouTubeWithFallback(query) }
+        val soundCloudResults = async {
+            runCatching { soundCloud.search(query) }.getOrDefault(emptyList())
         }
-        throw IllegalStateException(
-            "Music search is temporarily unavailable from all providers.",
-            lastError
-        )
+        val bandcampResults = async {
+            runCatching { bandcamp.search(query) }.getOrDefault(emptyList())
+        }
+        val all = listOf(youtube, soundCloudResults, bandcampResults).awaitAll().flatten()
+        if (all.isEmpty()) throw IllegalStateException("No music providers returned results.")
+        all.distinctBy { "${it.serviceId}:${it.pageUrl}" }.take(60)
     }
 
-    suspend fun resolve(pageUrl: String): ResolvedAudio {
-        var lastError: Exception? = null
-        for (provider in providers) {
+    private suspend fun searchYouTubeWithFallback(query: String): List<OnlineTrack> {
+        try {
+            val results = NewPipeYouTubeProvider.search(query)
+            if (results.isNotEmpty()) {
+                lastProviderId = NewPipeYouTubeProvider.id
+                return results
+            }
+        } catch (_: Exception) {
+        }
+        val fallback = PipedMusicProvider.search(query)
+        lastProviderId = PipedMusicProvider.id
+        return fallback
+    }
+
+    suspend fun resolve(pageUrl: String, serviceId: Int = 0): ResolvedAudio {
+        if (serviceId == 0) {
             try {
-                val result = provider.resolve(pageUrl)
-                if (result.audioUrl.isNotBlank()) {
-                    lastProviderId = provider.id
-                    return result
-                }
-            } catch (error: Exception) {
-                lastError = error
+                val result = NewPipeYouTubeProvider.resolve(pageUrl)
+                lastProviderId = NewPipeYouTubeProvider.id
+                return result
+            } catch (_: Exception) {
+                val result = PipedMusicProvider.resolve(pageUrl)
+                lastProviderId = PipedMusicProvider.id
+                return result
             }
         }
-        throw IllegalStateException(
-            "This track could not be resolved by any available music provider.",
-            lastError
-        )
+        val provider = when (serviceId) {
+            soundCloud.serviceId -> soundCloud
+            bandcamp.serviceId -> bandcamp
+            else -> throw IllegalArgumentException("This music source is not supported.")
+        }
+        val result = provider.resolve(pageUrl)
+        lastProviderId = provider.id
+        return result
     }
 }
