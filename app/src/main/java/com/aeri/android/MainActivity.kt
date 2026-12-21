@@ -638,9 +638,13 @@ fun AeriApp() {
                 if (mediaController == null) {
                     statusMessage = "The player is still connecting. Tap play again."
                 } else {
-                    currentTrack = resolved
+                    val activeTrack = resolved.copy(isSuggested = false)
+                    currentTrack = activeTrack
+                    if (queueIndex in queue.indices) {
+                        queue = queue.toMutableList().apply { this[queueIndex] = activeTrack }
+                    }
                     isVideoMode = false
-                    mediaController.setMediaItem(mediaItem(resolved))
+                    mediaController.setMediaItem(mediaItem(activeTrack))
                     mediaController.prepare()
                     mediaController.play()
                     isPlaying = true
@@ -648,7 +652,7 @@ fun AeriApp() {
                     durationMsState.longValue = resolved.durationSeconds * 1000L
                     statusMessage = "Playing from " + resolved.sourceLabel
                     showFullPlayer = true
-                    if (autoplaySimilar) loadSimilarTracks(resolved)
+                    if (autoplaySimilar) loadSimilarTracks(activeTrack)
                 }
             } catch (error: Exception) {
                 statusMessage = error.message?.take(140) ?: "Could not load this track. Try again."
@@ -1340,6 +1344,11 @@ fun AeriApp() {
                                             color = if (index == queueIndex) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
+                                    Text(
+                                        formatDuration(item.durationSeconds),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
                                     if (index == queueIndex) {
                                         Icon(Icons.Default.Equalizer, null, tint = MaterialTheme.colorScheme.primary)
                                     } else {
