@@ -144,6 +144,12 @@ class MusicService : MediaSessionService() {
 
         val dataSourceFactory = DefaultHttpDataSource.Factory()
             .setUserAgent(NewPipeSource.USER_AGENT)
+            .setDefaultRequestProperties(
+                mapOf(
+                    "Referer" to "https://www.youtube.com/",
+                    "Origin" to "https://www.youtube.com"
+                )
+            )
             .setAllowCrossProtocolRedirects(true)
         val mediaSourceFactory = DefaultMediaSourceFactory(this)
             .setDataSourceFactory(dataSourceFactory)
