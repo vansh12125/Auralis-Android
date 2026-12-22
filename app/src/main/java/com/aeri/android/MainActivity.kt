@@ -1798,7 +1798,7 @@ fun AeriApp() {
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                 Text("Your queue", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                                 Text(
-                                    "${(queue.size - queueIndex - 1).coerceAtLeast(0)} songs up next",
+                                    "${queue.size} songs in queue · ${(queue.size - queueIndex - 1).coerceAtLeast(0)} up next",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -2973,7 +2973,7 @@ private fun FullPlayerScreen(
         }
         Spacer(Modifier.height(10.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            PlayerActionButton(Icons.Default.QueueMusic, "Queue", onQueue, Modifier.weight(1f), queue.size)
+            PlayerActionButton(Icons.Default.QueueMusic, "Queue", onQueue, Modifier.weight(1f), (queue.size - queueIndex - 1).coerceAtLeast(0))
             PlayerActionButton(Icons.Default.Download, "Download", onDownload, Modifier.weight(1f))
             PlayerActionButton(Icons.Default.MusicNote, "Lyrics", onLyrics, Modifier.weight(1f))
             if (track.videoUrl.isNotBlank()) {
