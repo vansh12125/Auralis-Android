@@ -862,58 +862,58 @@ fun AeriApp() {
 
     fun playCurrentQueueItem() {
         val selected = queue.getOrNull(queueIndex) ?: return
+        val selectedQueueIndex = queueIndex
+        val queueSnapshot = queue.toList()
         scope.launch {
             isLoading = true
             statusMessage = "Preparing " + selected.title
             try {
-                val resolved = resolveForPlayback(selected)
                 val mediaController = controller
                 if (mediaController == null) {
                     statusMessage = "The player is still connecting. Tap play again."
-                } else {
-                    val activeTrack = resolved
-                    currentTrack = activeTrack
-                    failedProvidersByTrack.remove(activeTrack.uri)
-                    if (queueIndex in queue.indices) {
-                        queue = queue.toMutableList().apply { this[queueIndex] = activeTrack }
+                    return@launch
+                }
+
+                val playlistAlreadyLoaded = mediaController.mediaItemCount == queueSnapshot.size &&
+                    queueSnapshot.indices.all { index ->
+                        mediaController.getMediaItemAt(index).mediaId == queueSnapshot[index].uri
                     }
-                    isVideoMode = false
-                    mediaController.setMediaItem(mediaItem(activeTrack))
+
+                if (playlistAlreadyLoaded) {
+                    mediaController.seekToMediaItem(selectedQueueIndex)
                     mediaController.prepare()
                     mediaController.play()
-                    isPlaying = true
-                    val selectedQueueIndex = queueIndex
-                    val queueSnapshot = queue.toList()
-                    scope.launch {
-                        val upcoming = mutableListOf<MediaItem>()
-                        val resolvedUpcoming = mutableMapOf<Int, AeriTrack>()
-                        for (index in (selectedQueueIndex + 1) until queueSnapshot.size) {
-                            if (controller !== mediaController ||
-                                mediaController.currentMediaItem?.mediaId != activeTrack.uri
-                            ) break
-                            val candidate = queueSnapshot[index]
-                            if (candidate.uri == activeTrack.uri) continue
-                            val nextTrack = runCatching { resolveForPlayback(candidate) }.getOrNull() ?: continue
-                            if (nextTrack.streamUrl.isBlank()) continue
-                            upcoming += mediaItem(nextTrack)
-                            resolvedUpcoming[index] = nextTrack
-                        }
-                        if (upcoming.isNotEmpty() &&
-                            controller === mediaController &&
-                            mediaController.currentMediaItem?.mediaId == activeTrack.uri
-                        ) {
-                            mediaController.addMediaItems(upcoming)
-                            if (resolvedUpcoming.isNotEmpty()) {
-                                queue = queue.mapIndexed { index, item -> resolvedUpcoming[index] ?: item }
-                            }
-                        }
-                    }
+                    val activeTrack = queueSnapshot[selectedQueueIndex]
+                    currentTrack = activeTrack
+                    failedProvidersByTrack.remove(activeTrack.uri)
+                    isVideoMode = false
                     positionMsState.longValue = 0L
-                    durationMsState.longValue = resolved.durationSeconds * 1000L
-                    statusMessage = "Playing from " + resolved.sourceLabel
+                    durationMsState.longValue = activeTrack.durationSeconds * 1000L
+                    statusMessage = "Playing from " + activeTrack.sourceLabel
                     showFullPlayer = true
-                    loadSimilarTracks(activeTrack)
+                    return@launch
                 }
+
+                // Resolve the complete user queue before starting playback. The player
+                // receives one stable playlist instead of a stream of later additions.
+                val resolvedQueue = queueSnapshot.map { resolveForPlayback(it) }
+                if (controller !== mediaController) return@launch
+                val items = resolvedQueue.map(::mediaItem)
+                mediaController.setMediaItems(items, selectedQueueIndex, 0L)
+                mediaController.prepare()
+                mediaController.play()
+
+                queue = resolvedQueue
+                val activeTrack = resolvedQueue[selectedQueueIndex]
+                currentTrack = activeTrack
+                failedProvidersByTrack.remove(activeTrack.uri)
+                isVideoMode = false
+                isPlaying = true
+                positionMsState.longValue = 0L
+                durationMsState.longValue = activeTrack.durationSeconds * 1000L
+                statusMessage = "Playing from " + activeTrack.sourceLabel
+                showFullPlayer = true
+                loadSimilarTracks(activeTrack)
             } catch (error: Exception) {
                 statusMessage = error.message?.take(140) ?: "Could not load this track. Try again."
                 notice = statusMessage
@@ -925,8 +925,24 @@ fun AeriApp() {
 
     fun playFromList(tracks: List<AeriTrack>, index: Int) {
         if (tracks.isEmpty() || index !in tracks.indices) return
-        queue = tracks
-        queueIndex = index
+        val selectedTrack = tracks[index].copy(streamUrl = "")
+        val activeController = controller
+        val hasActiveQueue = currentTrack != null && activeController != null &&
+            activeController.mediaItemCount > 0 && queue.isNotEmpty()
+
+        if (!hasActiveQueue) {
+            queue = tracks.map { it.copy(streamUrl = "") }
+            queueIndex = index
+        } else {
+            val existingIndex = queue.indexOfFirst { it.uri == selectedTrack.uri }
+            if (existingIndex >= 0) {
+                queueIndex = existingIndex
+            } else {
+                val insertAt = (queueIndex + 1).coerceIn(0, queue.size)
+                queue = queue.toMutableList().apply { add(insertAt, selectedTrack) }
+                queueIndex = insertAt
+            }
+        }
         similarSeedUri = ""
         playCurrentQueueItem()
     }
@@ -1851,11 +1867,13 @@ fun AeriApp() {
                                     var dragOffsetY by remember(item.uri) { mutableFloatStateOf(0f) }
                                     var isDragging by remember(item.uri) { mutableStateOf(false) }
                                     Box(Modifier.fillMaxWidth()) {
-                                        Row(
-                                            Modifier.align(Alignment.CenterEnd).padding(end = 18.dp),
-                                            verticalAlignment = Alignment.CenterVertically
+                                        AnimatedVisibility(
+                                            visible = swipeOffsetX < -18f,
+                                            modifier = Modifier.align(Alignment.CenterEnd).padding(end = 18.dp),
+                                            enter = fadeIn(),
+                                            exit = fadeOut()
                                         ) {
-                                            Icon(Icons.Default.Delete, contentDescription = null,
+                                            Icon(Icons.Default.Delete, contentDescription = "Remove from queue",
                                                 tint = MaterialTheme.colorScheme.error)
                                         }
                                         Row(
