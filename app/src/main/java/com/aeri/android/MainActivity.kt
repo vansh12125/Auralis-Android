@@ -34,6 +34,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.zIndex.zIndex
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.horizontalScroll
@@ -1845,9 +1846,10 @@ fun AeriApp() {
                                 contentPadding = PaddingValues(vertical = 4.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                itemsIndexed(upcoming, key = { relativeIndex, item -> item.uri + relativeIndex }) { relativeIndex, item ->
+                                itemsIndexed(upcoming, key = { _, item -> item.uri }) { _, item ->
                                     var swipeOffsetX by remember(item.uri) { mutableFloatStateOf(0f) }
                                     var dragOffsetY by remember(item.uri) { mutableFloatStateOf(0f) }
+                                    var isDragging by remember(item.uri) { mutableStateOf(false) }
                                     Box(Modifier.fillMaxWidth()) {
                                         Row(
                                             Modifier.align(Alignment.CenterEnd).padding(end = 18.dp),
@@ -1859,9 +1861,13 @@ fun AeriApp() {
                                         Row(
                                             Modifier.fillMaxWidth()
                                                 .animateItem()
+                                                .zIndex(if (isDragging) 1f else 0f)
                                                 .graphicsLayer {
                                                     translationX = swipeOffsetX
                                                     translationY = dragOffsetY
+                                                    val scale = if (isDragging) 1.025f else 1f
+                                                    scaleX = scale
+                                                    scaleY = scale
                                                 }
                                                 .pointerInput(item.uri) {
                                                     detectHorizontalDragGestures(
@@ -1882,7 +1888,10 @@ fun AeriApp() {
                                                     )
                                                 }
                                                 .clip(RoundedCornerShape(18.dp))
-                                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f))
+                                                .background(
+                                                    if (isDragging) MaterialTheme.colorScheme.secondaryContainer
+                                                    else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f)
+                                                )
                                                 .clickable {
                                                     val selectedIndex = queue.indexOfFirst { it.uri == item.uri }
                                                     if (selectedIndex >= 0) {
@@ -1906,36 +1915,61 @@ fun AeriApp() {
                                                     style = MaterialTheme.typography.labelSmall,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                                             }
-                                            Icon(
-                                                Icons.Default.DragHandle,
-                                                contentDescription = "Drag to reorder",
-                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                modifier = Modifier.padding(horizontal = 5.dp)
+                                            Box(
+                                                modifier = Modifier
+                                                    .padding(start = 4.dp)
+                                                    .size(width = 40.dp, height = 48.dp)
+                                                    .clip(RoundedCornerShape(12.dp))
+                                                    .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.55f))
                                                     .pointerInput(item.uri) {
                                                         detectDragGesturesAfterLongPress(
+                                                            onDragStart = { isDragging = true },
                                                             onDrag = { change, amount ->
                                                                 change.consume()
                                                                 dragOffsetY += amount.y
+                                                                var from = queue.indexOfFirst { it.uri == item.uri }
+                                                                while (from > queueIndex + 1 && dragOffsetY < -rowHeightPx * 0.52f) {
+                                                                    val to = from - 1
+                                                                    controller?.moveMediaItem(from, to)
+                                                                    queue = queue.toMutableList().apply {
+                                                                        val moved = removeAt(from)
+                                                                        add(to, moved)
+                                                                    }
+                                                                    dragOffsetY += rowHeightPx
+                                                                    from = to
+                                                                }
+                                                                while (from >= queueIndex + 1 && from < queue.lastIndex &&
+                                                                    dragOffsetY > rowHeightPx * 0.52f
+                                                                ) {
+                                                                    val to = from + 1
+                                                                    controller?.moveMediaItem(from, to)
+                                                                    queue = queue.toMutableList().apply {
+                                                                        val moved = removeAt(from)
+                                                                        add(to, moved)
+                                                                    }
+                                                                    dragOffsetY -= rowHeightPx
+                                                                    from = to
+                                                                }
                                                             },
                                                             onDragEnd = {
-                                                                val from = queue.indexOfFirst { it.uri == item.uri }
-                                                                if (from > queueIndex) {
-                                                                    val steps = (dragOffsetY / rowHeightPx).toInt()
-                                                                    val to = (from + steps).coerceIn(queueIndex + 1, queue.lastIndex)
-                                                                    if (to != from) {
-                                                                        controller?.moveMediaItem(from, to)
-                                                                        queue = queue.toMutableList().apply {
-                                                                            val moved = removeAt(from)
-                                                                            add(to, moved)
-                                                                        }
-                                                                    }
-                                                                }
+                                                                isDragging = false
                                                                 dragOffsetY = 0f
                                                             },
-                                                            onDragCancel = { dragOffsetY = 0f }
+                                                            onDragCancel = {
+                                                                isDragging = false
+                                                                dragOffsetY = 0f
+                                                            }
                                                         )
-                                                    }
-                                            )
+                                                    },
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(
+                                                    Icons.Default.DragHandle,
+                                                    contentDescription = "Hold and drag to reorder",
+                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier.size(23.dp)
+                                                )
+                                            }
                                         }
                                     }
                                 }
