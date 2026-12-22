@@ -98,6 +98,12 @@ object NewPipeSource {
             extractor.fetchPage()
             val tracks = extractor.initialPage.items
                 .filterIsInstance<StreamInfoItem>()
+                // Auralis is an audio player: skip live streams without a track length,
+                // shorts, trailers, episodes and other non-song video results.
+                .filter { item ->
+                    item.duration > 0L &&
+                        !item.name.contains(Regex("(?i)\\b(full movie|trailer|teaser|episode|shorts?|gameplay|podcast|interview|news report|reaction|tutorial)\\b"))
+                }
                 .map { item ->
                     OnlineTrack(
                         title = item.name,
