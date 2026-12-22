@@ -143,7 +143,7 @@ object NewPipeSource {
             info.relatedItems
                 .filterIsInstance<StreamInfoItem>()
                 .asSequence()
-                .filter { it.duration > 0L && it.url.startsWith("http") }
+                .filter { isMusicTrackResult(it.name, it.duration) && it.url.startsWith("http") }
                 .map { item ->
                     OnlineTrack(
                         title = item.name,
