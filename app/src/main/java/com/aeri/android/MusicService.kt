@@ -17,6 +17,7 @@ import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.database.StandaloneDatabaseProvider
 import java.io.File
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.CommandButton
 import androidx.media3.session.MediaSession
@@ -44,7 +45,6 @@ class MusicService : MediaSessionService() {
     private val stateHandler = Handler(Looper.getMainLooper())
     private var persistTask: Runnable? = null
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val relatedLoads = mutableSetOf<String>()
     private val streamRetries = mutableSetOf<String>()
 
     private val customActions = listOf(ACTION_FAVORITE, ACTION_REPEAT)
@@ -134,49 +134,6 @@ class MusicService : MediaSessionService() {
             .setMimeType(mime)
             .setMediaMetadata(metadata)
             .build()
-    }
-
-    /**
-     * Keep a small runway of resolved media items inside the service-owned
-     * ExoPlayer playlist. This work survives MainActivity/composition teardown.
-     */
-    private fun replenishQueue(player: ExoPlayer, current: androidx.media3.common.MediaItem?) {
-        current ?: return
-        if (player.mediaItemCount - player.currentMediaItemIndex > 2) return
-        val mediaId = current.mediaId
-        // Related-track lookup is YouTube-specific. Do not pass SoundCloud,
-        // Bandcamp, or other provider URLs into the YouTube related endpoint.
-        val pageUrl = when {
-            mediaId.startsWith("youtube:") -> mediaId.removePrefix("youtube:")
-            mediaId.startsWith("online:0:") -> mediaId.removePrefix("online:0:")
-            else -> return
-        }
-        if (!pageUrl.startsWith("http") || !relatedLoads.add(pageUrl)) return
-        serviceScope.launch {
-            try {
-                val suggestions = MusicProviderManager.relatedYouTubeTracks(pageUrl, 20)
-                val existing = (0 until player.mediaItemCount)
-                    .map { player.getMediaItemAt(it).mediaId }.toMutableSet()
-                for (track in suggestions) {
-                    if (track.serviceId != 0) continue
-                    val id = "youtube:${track.pageUrl}"
-                    if (!existing.add(id)) continue
-                    val resolved = runCatching {
-                        MusicProviderManager.resolve(track.pageUrl, track.serviceId)
-                    }.getOrNull() ?: continue
-                    if (player.currentMediaItem == null) break
-                    // MainActivity may still be connected and resolving the same recommendations.
-                    val alreadyInserted = (0 until player.mediaItemCount)
-                        .any { player.getMediaItemAt(it).mediaId == id }
-                    if (alreadyInserted) continue
-                    player.addMediaItem(mediaItemFromResolved(track, resolved))
-                    if (player.mediaItemCount - player.currentMediaItemIndex >= 7) break
-                }
-            } catch (_: Exception) {
-                // A failed recommendation lookup must not interrupt the current playlist.
-                relatedLoads.remove(pageUrl)
-            }
-        }
     }
 
     private fun retryFailedStream(player: ExoPlayer, error: androidx.media3.common.PlaybackException) {
@@ -329,7 +286,19 @@ class MusicService : MediaSessionService() {
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
             .build()
 
+        // Larger forward buffer helps audio survive brief throughput drops on
+        // congested mobile networks without making the first play feel sluggish.
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                30_000,
+                90_000,
+                2_500,
+                5_000
+            )
+            .build()
+
         val player = ExoPlayer.Builder(this)
+            .setLoadControl(loadControl)
             .setMediaSourceFactory(mediaSourceFactory)
             .setAudioAttributes(audioAttributes, true)
             .setHandleAudioBecomingNoisy(true)
@@ -369,9 +338,8 @@ class MusicService : MediaSessionService() {
         player.addListener(object : Player.Listener {
             override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) = persistPlayerState()
             override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) {
-                persistPlayerState()
                 streamRetries.remove(mediaItem?.mediaId)
-                replenishQueue(player, mediaItem)
+                persistPlayerState()
             }
             override fun onIsPlayingChanged(isPlaying: Boolean) = persistPlayerState()
             override fun onPlaybackStateChanged(playbackState: Int) = persistPlayerState()

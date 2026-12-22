@@ -9,6 +9,14 @@ import org.schabi.newpipe.extractor.stream.StreamInfoItem
 import org.schabi.newpipe.extractor.stream.AudioTrackType
 import java.util.concurrent.ConcurrentHashMap
 
+internal fun isMusicTrackResult(title: String, durationSeconds: Long): Boolean {
+    if (durationSeconds <= 0L) return false
+    val nonMusicContent = Regex(
+        "(?i)\\b(full movie|movie trailer|official trailer|teaser|episode \\d+|web series|shorts?|gameplay|podcast|interview|news report|reaction video|tutorial|review)\\b"
+    )
+    return !nonMusicContent.containsMatchIn(title)
+}
+
 data class OnlineTrack(
     val title: String,
     val artist: String,
@@ -98,6 +106,9 @@ object NewPipeSource {
             extractor.fetchPage()
             val tracks = extractor.initialPage.items
                 .filterIsInstance<StreamInfoItem>()
+                // Auralis is an audio player: skip live streams without a track length,
+                // shorts, trailers, episodes and other non-song video results.
+                .filter { item -> isMusicTrackResult(item.name, item.duration) }
                 .map { item ->
                     OnlineTrack(
                         title = item.name,
@@ -132,7 +143,7 @@ object NewPipeSource {
             info.relatedItems
                 .filterIsInstance<StreamInfoItem>()
                 .asSequence()
-                .filter { it.duration > 0L && it.url.startsWith("http") }
+                .filter { isMusicTrackResult(it.name, it.duration) && it.url.startsWith("http") }
                 .map { item ->
                     OnlineTrack(
                         title = item.name,
