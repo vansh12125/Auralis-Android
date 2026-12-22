@@ -44,7 +44,7 @@ class MusicService : MediaSessionService() {
     private val stateHandler = Handler(Looper.getMainLooper())
     private var persistTask: Runnable? = null
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val relatedLoads = mutableSetOf<String>()
+    private val relatedLoads = linkedSetOf<String>()
     private val streamRetries = mutableSetOf<String>()
 
     private val customActions = listOf(ACTION_FAVORITE, ACTION_REPEAT)
@@ -152,6 +152,9 @@ class MusicService : MediaSessionService() {
     private fun replenishQueue(player: ExoPlayer, current: androidx.media3.common.MediaItem?) {
         current ?: return
         if (player.currentMediaItemIndex < 0) return
+        // Repeat-all and shuffle already have a finite user playlist; don't
+        // extend it with an endless recommendation stream.
+        if (player.repeatMode == Player.REPEAT_MODE_ALL || player.shuffleModeEnabled) return
         // The automatic queue is a short runway, not an ever-growing radio history.
         // Manual items already in the playlist count toward this limit.
         val upcomingCount = player.mediaItemCount - player.currentMediaItemIndex - 1
@@ -165,12 +168,14 @@ class MusicService : MediaSessionService() {
             else -> return
         }
         if (!pageUrl.startsWith("http") || !relatedLoads.add(pageUrl)) return
+        while (relatedLoads.size > 50) relatedLoads.remove(relatedLoads.first())
         serviceScope.launch {
             try {
                 val suggestions = MusicProviderManager.relatedYouTubeTracks(pageUrl, 20)
                 val existing = (0 until player.mediaItemCount)
                     .map { player.getMediaItemAt(it).mediaId }.toMutableSet()
                 for (track in suggestions) {
+                    if (player.currentMediaItem?.mediaId != mediaId) break
                     if (player.mediaItemCount - player.currentMediaItemIndex - 1 >= 7) break
                     if (track.serviceId != 0) continue
                     val id = "youtube:${track.pageUrl}"
@@ -178,8 +183,8 @@ class MusicService : MediaSessionService() {
                     val resolved = runCatching {
                         MusicProviderManager.resolve(track.pageUrl, track.serviceId)
                     }.getOrNull() ?: continue
-                    if (player.currentMediaItem == null) break
-                    // MainActivity may still be connected and resolving the same recommendations.
+                    if (player.currentMediaItem?.mediaId != mediaId) break
+                    // The service is the sole recommendation producer; the UI mirrors this playlist.
                     val alreadyInserted = (0 until player.mediaItemCount)
                         .any { player.getMediaItemAt(it).mediaId == id }
                     if (alreadyInserted) continue
