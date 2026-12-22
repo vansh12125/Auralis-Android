@@ -652,6 +652,7 @@ fun AeriApp() {
     var queue by remember { mutableStateOf(emptyList<AeriTrack>()) }
     var queueIndex by remember { mutableIntStateOf(-1) }
     var similarSeedUri by remember { mutableStateOf("") }
+    var similarTracks by remember { mutableStateOf(emptyList<AeriTrack>()) }
     var loadingSimilar by remember { mutableStateOf(false) }
     val positionMsState = remember { mutableLongStateOf(0L) }
     val durationMsState = remember { mutableLongStateOf(0L) }
@@ -854,10 +855,32 @@ fun AeriApp() {
     }
 
     fun loadSimilarTracks(seed: AeriTrack) {
-        // Automatic recommendations are owned by MusicService so there is only
-        // one producer and one bounded runway for the active playback session.
+        // Recommendations are suggestions only. They never mutate the playback
+        // queue unless the listener explicitly taps Add or Play next.
+        if (similarSeedUri == seed.uri && (loadingSimilar || similarTracks.isNotEmpty())) return
         similarSeedUri = seed.uri
-        loadingSimilar = false
+        similarTracks = emptyList()
+        loadingSimilar = true
+        scope.launch {
+            val found = runCatching {
+                val reference = onlineTrackReference(seed.uri)
+                val related = if (reference?.first == 0) {
+                    MusicProviderManager.relatedYouTubeTracks(reference.second, 18).map(::toAeriTrack)
+                } else emptyList()
+                val candidates = if (related.isNotEmpty()) related else {
+                    MusicProviderManager.search(
+                        listOf(seed.title, seed.artist, "similar songs").filter { it.isNotBlank() }.joinToString(" ")
+                    ).map(::toAeriTrack)
+                }
+                candidates.distinctBy { it.uri }
+                    .filter { it.uri != seed.uri && queue.none { queued -> queued.uri == it.uri } }
+                    .take(8)
+            }.getOrDefault(emptyList())
+            if (similarSeedUri == seed.uri) {
+                similarTracks = found
+                loadingSimilar = false
+            }
+        }
     }
 
     fun playCurrentQueueItem() {
@@ -1995,6 +2018,39 @@ fun AeriApp() {
                                 Modifier.fillMaxWidth().padding(top = 8.dp),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        if (similarTracks.isNotEmpty() || loadingSimilar) {
+                            Spacer(Modifier.height(10.dp))
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Text("RECOMMENDED SONGS", style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Spacer(Modifier.weight(1f))
+                                if (loadingSimilar) CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 2.dp)
+                            }
+                            similarTracks.forEach { recommendation ->
+                                Row(
+                                    Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+                                        .padding(start = 9.dp, end = 5.dp, top = 7.dp, bottom = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    ArtworkView(recommendation.thumbnailUrl, Modifier.size(42.dp), 10.dp)
+                                    Spacer(Modifier.width(10.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(recommendation.title, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                            fontWeight = FontWeight.SemiBold)
+                                        Text(recommendation.artist, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    IconButton(onClick = { addToQueue(recommendation) }) {
+                                        Icon(Icons.Default.PlaylistAdd, contentDescription = "Add recommendation to queue")
+                                    }
+                                    IconButton(onClick = { addToQueue(recommendation, playNext = true) }) {
+                                        Icon(Icons.Default.SkipNext, contentDescription = "Play recommendation next")
+                                    }
+                                }
+                            }
                         }
                         Spacer(Modifier.height(12.dp))
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
