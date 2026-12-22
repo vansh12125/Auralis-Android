@@ -1663,7 +1663,7 @@ fun AeriApp() {
                                     searchResults = emptyList()
                                     scope.launch {
                                         isSearching = true
-                                        statusMessage = "Searching YouTube…"
+                                        statusMessage = "Searching songs…"
                                         try {
                                             searchResults = if (
                                                 suggestionQuery.equals(normalized, ignoreCase = true) &&
