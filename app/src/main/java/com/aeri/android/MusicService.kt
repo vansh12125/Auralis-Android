@@ -44,7 +44,6 @@ class MusicService : MediaSessionService() {
     private val stateHandler = Handler(Looper.getMainLooper())
     private var persistTask: Runnable? = null
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val relatedLoads = linkedSetOf<String>()
     private val streamRetries = mutableSetOf<String>()
 
     private val customActions = listOf(ACTION_FAVORITE, ACTION_REPEAT)
