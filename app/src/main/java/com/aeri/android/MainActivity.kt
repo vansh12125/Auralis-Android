@@ -297,7 +297,8 @@ private val aeriThemes = listOf(
 
 private val accentPalette = listOf(
     0xFFB8A5FF, 0xFF72E6C2, 0xFF7DCBFF, 0xFFFFA6C2, 0xFFFFB36B,
-    0xFF9BDFAC, 0xFFFFD166, 0xFFFF8F80, 0xFFB4C7FF, 0xFFE3A6FF)
+    0xFF9BDFAC, 0xFFFFD166, 0xFFFF8F80, 0xFFB4C7FF, 0xFFE3A6FF
+)
 
 class MainActivity : ComponentActivity() {
     companion object {
@@ -595,7 +596,8 @@ fun AeriApp() {
     var controller by remember { mutableStateOf<MediaController?>(null) }
     var fallbackInProgress by remember { mutableStateOf(false) }
     val failedProvidersByTrack = remember { mutableStateMapOf<String, Set<String>>() }
-    var currentTrack by remember { mutableStateOf<AeriTrack?>(null) }    var searchResults by remember { mutableStateOf(emptyList<AeriTrack>()) }
+    var currentTrack by remember { mutableStateOf<AeriTrack?>(null) }
+    var searchResults by remember { mutableStateOf(emptyList<AeriTrack>()) }
     var homeSections by remember { mutableStateOf(emptyList<Pair<String, List<AeriTrack>>>()) }
     var homeLoaded by remember { mutableStateOf(false) }
     var localTracks by remember { mutableStateOf(readLocalTracks(context)) }
@@ -894,7 +896,8 @@ fun AeriApp() {
                             if (nextTrack.streamUrl.isBlank()) continue
                             upcoming += mediaItem(nextTrack)
                             resolvedUpcoming[index] = nextTrack
-                        }                        if (upcoming.isNotEmpty() &&
+                        }
+                        if (upcoming.isNotEmpty() &&
                             controller === mediaController &&
                             mediaController.currentMediaItem?.mediaId == activeTrack.uri
                         ) {
@@ -1193,7 +1196,8 @@ fun AeriApp() {
                 failedProvidersByTrack[failedTrack.uri] = excluded
                 fallbackInProgress = true
                 statusMessage = "Stream failed; trying another YouTube source…"
-                scope.launch {                    try {
+                scope.launch {
+                    try {
                         val next = MusicProviderManager.resolveFallback(onlineReference.second, excluded)
                         val replacement = mergeResolved(failedTrack, next)
                         currentTrack = replacement
@@ -1492,7 +1496,8 @@ fun AeriApp() {
                                 val release = runCatching { checkLatestAuralisRelease(context) }.getOrNull()
                                 isCheckingUpdate = false
                                 availableUpdate = release?.takeIf { it.isNewerThanInstalled }
-                                updateStatus = when {                                    release == null -> "Could not check for updates. Check your connection."
+                                updateStatus = when {
+                                    release == null -> "Could not check for updates. Check your connection."
                                     release.isNewerThanInstalled -> "Auralis ${release.versionName} is available."
                                     else -> "You're using the latest version."
                                 }
@@ -1791,7 +1796,8 @@ fun AeriApp() {
                             Row(
                                 Modifier.fillMaxWidth()
                                     .clip(RoundedCornerShape(20.dp))
-                                    .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f))                                    .padding(12.dp),
+                                    .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f))
+                                    .padding(12.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 ArtworkView(nowPlaying.thumbnailUrl, Modifier.size(54.dp), 14.dp)
@@ -2090,7 +2096,8 @@ private fun MiniPlayerAction(
     tint: Color = MaterialTheme.colorScheme.onSurface
 ) {
     Box(
-        Modifier.size(34.dp).clip(CircleShape).clickable(onClick = onClick),        contentAlignment = Alignment.Center
+        Modifier.size(34.dp).clip(CircleShape).clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
     ) {
         Icon(icon, contentDescription = description, tint = tint, modifier = Modifier.size(20.dp))
     }
@@ -2390,3 +2397,732 @@ private fun HomeDiscovery(
                                 IconButton(onClick = { menuExpanded = true }) { Icon(Icons.Default.MoreVert, "More options") }
                                 DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
                                     DropdownMenuItem(text = { Text("Play next") }, leadingIcon = { Icon(Icons.Default.SkipNext, null) }, onClick = { menuExpanded = false; onPlayNext(track) })
+                                    DropdownMenuItem(text = { Text("Add to queue") }, leadingIcon = { Icon(Icons.Default.PlaylistAdd, null) }, onClick = { menuExpanded = false; onAddQueue(track) })
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TrackCard(
+    track: AeriTrack,
+    compact: Boolean,
+    showStats: Boolean,
+    favorite: Boolean,
+    lowMemory: Boolean = false,
+    onClick: () -> Unit,
+    onPlay: () -> Unit,
+    onDownload: () -> Unit,
+    onFavorite: () -> Unit,
+    onAddQueue: () -> Unit,
+    onPlayNext: () -> Unit
+) {
+    var menuExpanded by remember(track.uri) { mutableStateOf(false) }
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(if (compact) 16.dp else 22.dp),
+        modifier = Modifier.fillMaxWidth()
+            .animateContentSize(animationSpec = tween(if (lowMemory) 100 else 170))
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            Modifier.padding(if (compact) 9.dp else 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            ArtworkView(track.thumbnailUrl, Modifier.size(if (compact) 56.dp else 70.dp), if (compact) 13.dp else 17.dp, lowMemory)
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(track.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(track.artist, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                    if (track.uploaderVerified) {
+                        Spacer(Modifier.width(3.dp))
+                        Icon(Icons.Default.Verified, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(13.dp))
+                    }
+                }
+                if (showStats) {
+                    Text(
+                        listOfNotNull(
+                            if (track.viewCount >= 0L) formatCount(track.viewCount) + " views" else null,
+                            track.uploadDate.takeIf { it.isNotBlank() },
+                            formatDuration(track.durationSeconds).takeIf { it != "—" }
+                        ).joinToString("  ·  "),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                }
+            }
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                IconButton(onClick = onPlay) {
+                    Icon(Icons.Default.PlayCircle, contentDescription = "Play", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(29.dp))
+                }
+                Row {
+                    IconButton(onClick = onFavorite, modifier = Modifier.size(34.dp)) {
+                        Icon(
+                            if (favorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                            contentDescription = "Favourite",
+                            tint = if (favorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    IconButton(onClick = onDownload, modifier = Modifier.size(34.dp)) {
+                        Icon(Icons.Default.Download, contentDescription = "Download", modifier = Modifier.size(18.dp))
+                    }
+                    Box {
+                        IconButton(onClick = { menuExpanded = true }, modifier = Modifier.size(34.dp)) {
+                            Icon(Icons.Default.MoreVert, contentDescription = "More track actions", modifier = Modifier.size(18.dp))
+                        }
+                        DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
+                            DropdownMenuItem(
+                                text = { Text("Play next") },
+                                leadingIcon = { Icon(Icons.Default.SkipNext, null) },
+                                onClick = { menuExpanded = false; onPlayNext() }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Add to queue") },
+                                leadingIcon = { Icon(Icons.Default.PlaylistAdd, null) },
+                                onClick = { menuExpanded = false; onAddQueue() }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LibraryScreen(
+    localTracks: List<AeriTrack>,
+    favorites: Set<String>,
+    favoriteTracks: List<AeriTrack>,
+    filter: Int,
+    onFilterChange: (Int) -> Unit,
+    onImport: () -> Unit,
+    onPlayLocal: (Int) -> Unit,
+    onPlayFavorite: (AeriTrack) -> Unit,
+    onRemoveLocal: (AeriTrack) -> Unit
+) {
+    val tracks = if (filter == 0) localTracks else favoriteTracks
+    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+        Spacer(Modifier.height(8.dp))
+        Text("YOUR COLLECTION", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, letterSpacing = 1.6.sp)
+        Text("Your library", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(12.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(selected = filter == 0, onClick = { onFilterChange(0) }, label = { Text("On device") }, leadingIcon = { Icon(Icons.Default.FolderOpen, null) })
+            FilterChip(selected = filter == 1, onClick = { onFilterChange(1) }, label = { Text("Favourites (" + favorites.size + ")") }, leadingIcon = { Icon(Icons.Default.Favorite, null) })
+        }
+        if (filter == 0) {
+            Button(onClick = onImport, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(17.dp)) {
+                Icon(Icons.Default.Add, null)
+                Spacer(Modifier.width(8.dp))
+                Text("Import audio from this device")
+            }
+        }
+        if (tracks.isEmpty()) {
+            Spacer(Modifier.height(18.dp))
+            EmptyStateCard(
+                icon = if (filter == 0) Icons.Default.LibraryMusic else Icons.Default.FavoriteBorder,
+                title = if (filter == 0) "Your library is waiting" else "No favourites yet",
+                subtitle = if (filter == 0) "Import music files from your phone. They stay available in Auralis." else "Tap the heart on a track to keep it here."
+            )
+        } else {
+            LazyColumn(
+                Modifier.weight(1f),
+                contentPadding = PaddingValues(vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(9.dp)
+            ) {
+                items(tracks, key = { it.uri }) { track ->
+                    Surface(color = MaterialTheme.colorScheme.surface, shape = RoundedCornerShape(20.dp)) {
+                        Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                            ArtworkView(track.thumbnailUrl, Modifier.size(58.dp), 14.dp)
+                            Spacer(Modifier.width(11.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(track.title, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(track.artist, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                            }
+                            IconButton(onClick = {
+                                if (filter == 0) onPlayLocal(localTracks.indexOf(track)) else onPlayFavorite(track)
+                            }) { Icon(Icons.Default.PlayArrow, "Play", tint = MaterialTheme.colorScheme.primary) }
+                            if (filter == 0) {
+                                IconButton(onClick = { onRemoveLocal(track) }) {
+                                    Icon(Icons.Default.Close, "Remove from library")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DownloadsScreen(
+    downloads: List<DownloadRecord>,
+    onPlay: (DownloadRecord) -> Unit,
+    onDelete: (DownloadRecord) -> Unit,
+    onRefresh: () -> Unit
+) {
+    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+        Spacer(Modifier.height(8.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("OFFLINE LISTENING", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, letterSpacing = 1.5.sp)
+                Text("Your downloads", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+            }
+            IconButton(onClick = onRefresh) { Icon(Icons.Default.Refresh, "Refresh downloads") }
+        }
+        Text("Saved in Auralis's app-specific Music folder.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        Spacer(Modifier.height(12.dp))
+        if (downloads.isEmpty()) {
+            EmptyStateCard(
+                icon = Icons.Default.Download,
+                title = "Take your music offline",
+                subtitle = "Use the download icon on a YouTube search result or on the player. Downloads continue through Android's download service."
+            )
+        } else {
+            LazyColumn(
+                Modifier.weight(1f),
+                contentPadding = PaddingValues(bottom = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(9.dp)
+            ) {
+                items(downloads, key = { it.id }) { item ->
+                    val success = item.status == DownloadManager.STATUS_SUCCESSFUL
+                    val progress = if (item.totalBytes > 0L) {
+                        (item.downloadedBytes.toFloat() / item.totalBytes).coerceIn(0f, 1f)
+                    } else 0f
+                    Surface(color = MaterialTheme.colorScheme.surface, shape = RoundedCornerShape(20.dp)) {
+                        Row(Modifier.padding(11.dp), verticalAlignment = Alignment.CenterVertically) {
+                            ArtworkView(item.thumbnailUrl, Modifier.size(58.dp), 14.dp)
+                            Spacer(Modifier.width(11.dp))
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text(item.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
+                                Text(item.artist, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(downloadStatusLabel(item.status), style = MaterialTheme.typography.labelSmall, color = if (success) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                                if (item.status == DownloadManager.STATUS_RUNNING || item.status == DownloadManager.STATUS_PENDING) {
+                                    LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
+                                }
+                            }
+                            IconButton(onClick = { if (success) onPlay(item) }) {
+                                Icon(
+                                    if (success) Icons.Default.PlayArrow else Icons.Default.Downloading,
+                                    contentDescription = "Play downloaded track",
+                                    tint = if (success) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            IconButton(onClick = { onDelete(item) }) {
+                                Icon(Icons.Default.DeleteOutline, contentDescription = "Delete download")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ThemesScreen(
+    themeIndex: Int,
+    accentIndex: Int,
+    themes: List<AeriTheme>,
+    accents: List<Long>,
+    compactRows: Boolean,
+    showStats: Boolean,
+    largeArtwork: Boolean,
+    liteMode: Boolean,
+    onLiteMode: (Boolean) -> Unit,
+    onTheme: (Int) -> Unit,
+    onAccent: (Int) -> Unit,
+    onCompactRows: (Boolean) -> Unit,
+    onShowStats: (Boolean) -> Unit,
+    onLargeArtwork: (Boolean) -> Unit
+) {
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)
+    ) {
+        Spacer(Modifier.height(8.dp))
+        Text("MAKE IT YOURS", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, letterSpacing = 1.5.sp)
+        Text("Tune your Auralis", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+        Text("Pick a canvas, choose an accent and set up your listening layout.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        Spacer(Modifier.height(18.dp))
+        Text("COLOR THEMES", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(9.dp))
+        themes.forEachIndexed { index, theme ->
+            Row(
+                Modifier.fillMaxWidth()
+                    .padding(bottom = 8.dp)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(Color(theme.background))
+                    .clickable { onTheme(index) }
+                    .padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(Modifier.size(34.dp).clip(CircleShape).background(Color(theme.accent)))
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(theme.name, color = if (theme.light) Color(0xFF211D29) else Color.White, fontWeight = FontWeight.SemiBold)
+                    Text(if (theme.light) "Bright and clean" else "Deep and immersive", color = if (theme.light) Color(0xFF625B6C) else Color(0xFFB8B3C2), style = MaterialTheme.typography.labelSmall)
+                }
+                if (themeIndex == index) Icon(Icons.Default.CheckCircle, null, tint = Color(theme.accent))
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        Text("ACCENT COLOR", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+        Text("Controls buttons, highlights and progress.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            accents.forEachIndexed { index, color ->
+                Box(
+                    Modifier.size(38.dp).clip(CircleShape).background(Color(color))
+                        .clickable { onAccent(index) },
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (accentIndex == index) Icon(Icons.Default.Check, null, tint = Color(0xFF17151C))
+                }
+            }
+        }
+        HorizontalDivider()
+        Spacer(Modifier.height(8.dp))
+        PreferenceSwitch("Lite mode", "Lower image memory use, fewer background updates and gentler animations.", liteMode, onLiteMode)
+        PreferenceSwitch("Compact search rows", "Fit more tracks on screen.", compactRows, onCompactRows)
+        PreferenceSwitch("Show track statistics", "Views, upload date and duration.", showStats, onShowStats)
+        PreferenceSwitch("Large player artwork", "Use a full-size cover on the now-playing screen.", largeArtwork, onLargeArtwork)
+        Spacer(Modifier.height(24.dp))
+    }
+}
+
+@Composable
+private fun PreferenceSwitch(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, fontWeight = FontWeight.Medium)
+            Text(subtitle, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        }
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+@Composable
+private fun EmptyStateCard(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    subtitle: String
+) {
+    Surface(color = MaterialTheme.colorScheme.surface, shape = RoundedCornerShape(25.dp), modifier = Modifier.fillMaxWidth()) {
+        Column(
+            Modifier.padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Box(
+                Modifier.size(76.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(icon, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(34.dp))
+            }
+            Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            Text(subtitle, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+        }
+    }
+}
+
+@Composable
+private fun FullPlayerScreen(
+    track: AeriTrack,
+    playing: Boolean,
+    loading: Boolean,
+    positionState: androidx.compose.runtime.LongState,
+    durationState: androidx.compose.runtime.LongState,
+    scrubbing: Boolean,
+    scrubPositionState: androidx.compose.runtime.FloatState,
+    shuffleEnabled: Boolean,
+    repeatMode: Int,
+    playbackSpeed: Float,
+    isFavorite: Boolean,
+    showStats: Boolean,
+    largeArtwork: Boolean,
+    expandedDescription: Boolean,
+    videoMode: Boolean,
+    player: Player?,
+    deviceVolume: Float,
+    songVolume: Float,
+    onDeviceVolume: (Float) -> Unit,
+    onSongVolume: (Float) -> Unit,
+    queue: List<AeriTrack>,
+    queueIndex: Int,
+    onBack: () -> Unit,
+    onPlayPause: () -> Unit,
+    onNext: () -> Unit,
+    onPrevious: () -> Unit,
+    onSeekBack: () -> Unit,
+    onSeekForward: () -> Unit,
+    onLyrics: () -> Unit,
+    onSeekStart: () -> Unit,
+    onSeekChange: (Float) -> Unit,
+    onSeekFinish: (Float) -> Unit,
+    onShuffle: () -> Unit,
+    onRepeat: () -> Unit,
+    onSpeed: () -> Unit,
+    onFavorite: () -> Unit,
+    onDownload: () -> Unit,
+    onQueue: () -> Unit,
+    onVideo: () -> Unit,
+    onDescription: () -> Unit,
+    onPlayQueueItem: (Int) -> Unit,
+    onShare: () -> Unit
+ ) {
+    Box(Modifier.fillMaxSize()) {
+        if (track.thumbnailUrl.isNotBlank() && !videoMode) {
+            AsyncImage(
+                model = track.thumbnailUrl,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize().blur(54.dp).alpha(0.24f)
+            )
+        }
+        Box(
+            Modifier.fillMaxSize().background(
+                Brush.verticalGradient(
+                    listOf(
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.20f),
+                        MaterialTheme.colorScheme.background.copy(alpha = 0.94f),
+                        MaterialTheme.colorScheme.background
+                    )
+                )
+            )
+        )
+        Column(
+            Modifier.fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 22.dp, vertical = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onBack) { Icon(Icons.Default.KeyboardArrowDown, "Close player") }
+            Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("NOW PLAYING", style = MaterialTheme.typography.labelMedium, letterSpacing = 1.7.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                Text(track.sourceLabel.uppercase(Locale.ROOT), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            IconButton(onClick = onShare) { Icon(Icons.Default.Share, "Share track") }
+        }
+        Spacer(Modifier.height(14.dp))
+        if (videoMode && track.videoUrl.isNotBlank()) {
+            AndroidView(
+                factory = { viewContext ->
+                    PlayerView(viewContext).apply {
+                        useController = false
+                        this.player = player
+                    }
+                },
+                update = { it.player = player },
+                modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(22.dp))
+            )
+        } else {
+            ArtworkView(
+                track.thumbnailUrl,
+                Modifier.fillMaxWidth()
+                    .then(if (largeArtwork) Modifier.aspectRatio(1f) else Modifier.height(210.dp)),
+                28.dp
+            )
+        }
+        Spacer(Modifier.height(22.dp))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Text(track.title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(track.artist, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (track.uploaderVerified) {
+                        Spacer(Modifier.width(5.dp))
+                        Icon(Icons.Default.Verified, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
+                    }
+                }
+            }
+            IconButton(onClick = onFavorite) {
+                Icon(
+                    if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                    contentDescription = "Add to favourites",
+                    tint = if (isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(27.dp)
+                )
+            }
+        }
+        Spacer(Modifier.height(15.dp))
+        PlayerTimeline(
+            positionState = positionState,
+            durationState = durationState,
+            scrubbing = scrubbing,
+            scrubPositionState = scrubPositionState,
+            onSeekStart = onSeekStart,
+            onSeekChange = onSeekChange,
+            onSeekFinish = onSeekFinish
+        )
+        Spacer(Modifier.height(10.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+            TextButton(onClick = onSeekBack) {
+                Icon(Icons.Default.Replay10, null)
+                Spacer(Modifier.width(4.dp))
+                Text("10s")
+            }
+            Spacer(Modifier.width(30.dp))
+            TextButton(onClick = onSeekForward) {
+                Text("10s")
+                Spacer(Modifier.width(4.dp))
+                Icon(Icons.Default.Forward10, null)
+            }
+        }
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = onShuffle) {
+                Icon(Icons.Default.Shuffle, "Shuffle", tint = if (shuffleEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            IconButton(onClick = onPrevious) { Icon(Icons.Default.SkipPrevious, "Previous", modifier = Modifier.size(34.dp)) }
+            FilledIconButton(
+                onClick = onPlayPause,
+                enabled = !loading,
+                modifier = Modifier.size(72.dp),
+                shape = CircleShape
+            ) {
+                if (loading) {
+                    CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 2.dp)
+                } else {
+                    Icon(if (playing) Icons.Default.Pause else Icons.Default.PlayArrow, "Play or pause", modifier = Modifier.size(38.dp))
+                }
+            }
+            IconButton(onClick = onNext) { Icon(Icons.Default.SkipNext, "Next", modifier = Modifier.size(34.dp)) }
+            IconButton(onClick = onRepeat) {
+                Icon(
+                    if (repeatMode == 2) Icons.Default.RepeatOne else Icons.Default.Repeat,
+                    "Repeat",
+                    tint = if (repeatMode > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            PlayerActionButton(Icons.Default.QueueMusic, "Queue", onQueue, Modifier.weight(1f), queue.size)
+            PlayerActionButton(Icons.Default.Download, "Download", onDownload, Modifier.weight(1f))
+            PlayerActionButton(Icons.Default.MusicNote, "Lyrics", onLyrics, Modifier.weight(1f))
+            if (track.videoUrl.isNotBlank()) {
+                PlayerActionButton(Icons.Default.OndemandVideo, if (videoMode) "Audio" else "Video", onVideo, Modifier.weight(1f))
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        Surface(color = MaterialTheme.colorScheme.surface, shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.VolumeUp, null, tint = MaterialTheme.colorScheme.primary)
+                    Text("Device volume", modifier = Modifier.weight(1f), fontWeight = FontWeight.Medium)
+                    Text("${(deviceVolume * 100).toInt()}%", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Slider(value = deviceVolume, onValueChange = onDeviceVolume, modifier = Modifier.fillMaxWidth())
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.GraphicEq, null, tint = MaterialTheme.colorScheme.primary)
+                    Text("Song volume", modifier = Modifier.weight(1f), fontWeight = FontWeight.Medium)
+                    Text("${(songVolume * 100).toInt()}%", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Slider(value = songVolume, onValueChange = onSongVolume, modifier = Modifier.fillMaxWidth())
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+            TextButton(onClick = onSpeed) {
+                Icon(Icons.Default.Speed, null)
+                Spacer(Modifier.width(5.dp))
+                Text(playbackSpeed.toString() + "× speed")
+            }
+        }
+        if (showStats) {
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                shape = RoundedCornerShape(20.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                    Text("TRACK DETAILS", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold, letterSpacing = 1.1.sp)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        DetailMetric("Views", formatCount(track.viewCount))
+                        DetailMetric("Likes", formatCount(track.likeCount))
+                        DetailMetric("Length", formatDuration(track.durationSeconds))
+                    }
+                    if (track.uploadDate.isNotBlank()) {
+                        Text("Uploaded  " + track.uploadDate, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+        }
+        if (track.description.isNotBlank()) {
+            Spacer(Modifier.height(10.dp))
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                shape = RoundedCornerShape(20.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(Modifier.padding(16.dp)) {
+                    Row(Modifier.fillMaxWidth().clickable(onClick = onDescription), verticalAlignment = Alignment.CenterVertically) {
+                        Text("About this track", modifier = Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
+                        Icon(if (expandedDescription) Icons.Default.ExpandLess else Icons.Default.ExpandMore, null)
+                    }
+                    if (expandedDescription) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            Html.fromHtml(track.description, Html.FROM_HTML_MODE_COMPACT).toString().trim(),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(24.dp))
+        }
+    }
+}
+
+@Composable
+private fun PlayerActionButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    count: Int? = null
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 9.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Icon(icon, contentDescription = label, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(22.dp))
+        Text(
+            if (count != null && count > 0) "$label ($count)" else label,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.labelMedium
+        )
+    }
+}
+
+@Composable
+private fun PlayerTimeline(
+    positionState: androidx.compose.runtime.LongState,
+    durationState: androidx.compose.runtime.LongState,
+    scrubbing: Boolean,
+    scrubPositionState: androidx.compose.runtime.FloatState,
+    onSeekStart: () -> Unit,
+    onSeekChange: (Float) -> Unit,
+    onSeekFinish: (Float) -> Unit
+) {
+    val positionMs = positionState.longValue
+    val durationMs = durationState.longValue
+    val scrubPosition = scrubPositionState.floatValue
+    val progress = if (durationMs > 0L) {
+        (positionMs.toFloat() / durationMs).coerceIn(0f, 1f)
+    } else 0f
+    var latestSeekProgress by remember { mutableFloatStateOf(progress) }
+    LaunchedEffect(progress, scrubbing) {
+        if (!scrubbing) latestSeekProgress = progress
+    }
+
+    Column {
+        Slider(
+            value = if (scrubbing) scrubPosition else progress,
+            onValueChange = {
+                latestSeekProgress = it
+                if (!scrubbing) onSeekStart()
+                onSeekChange(it)
+            },
+            onValueChangeFinished = { onSeekFinish(latestSeekProgress) },
+            enabled = durationMs > 0L,
+            modifier = Modifier.fillMaxWidth()
+        )
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(
+                formatTime(if (scrubbing) (scrubPosition * durationMs).toLong() else positionMs),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                formatTime(durationMs),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+private fun DetailMetric(label: String, value: String) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(value, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+        Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
+    }
+}
+
+
+@Composable
+private fun LyricsScreen(
+    lyrics: String,
+    timedLyrics: List<TimedLyric>,
+    lyricsStatus: String,
+    positionMs: Long,
+    onLyricsChange: (String) -> Unit
+) {
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+    val activeIndex = timedLyrics.indexOfLast { it.timeMs <= positionMs }.coerceAtLeast(0)
+    LaunchedEffect(activeIndex, timedLyrics.size) {
+        if (timedLyrics.isNotEmpty()) listState.animateScrollToItem(activeIndex.coerceAtMost(timedLyrics.lastIndex))
+    }
+    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+        Spacer(Modifier.height(8.dp))
+        Text("SING ALONG", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, letterSpacing = 1.5.sp)
+        Text("Live lyrics", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+        Text(lyricsStatus, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        Spacer(Modifier.height(12.dp))
+        if (timedLyrics.isNotEmpty()) {
+            LazyColumn(state = listState, modifier = Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(vertical = 32.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
+                itemsIndexed(timedLyrics) { index, line ->
+                    Text(line.text, modifier = Modifier.fillMaxWidth().clickable { }.padding(vertical = 4.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        style = if (index == activeIndex) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleMedium,
+                        fontWeight = if (index == activeIndex) FontWeight.Bold else FontWeight.Medium,
+                        color = if (index == activeIndex) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f))
+                }
+            }
+        } else if (lyrics.isNotBlank()) {
+            Text(lyrics, modifier = Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(12.dp), style = MaterialTheme.typography.bodyLarge)
+        } else {
+            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Text("Lyrics aren't available for this track yet.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        OutlinedTextField(value = lyrics, onValueChange = onLyricsChange, modifier = Modifier.fillMaxWidth(), minLines = 2, maxLines = 4,
+            placeholder = { Text("Paste lyrics or LRC timestamps as a fallback…") }, shape = RoundedCornerShape(18.dp))
+        Spacer(Modifier.height(10.dp))
+    }
+}
