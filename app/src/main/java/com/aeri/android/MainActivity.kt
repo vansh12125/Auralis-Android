@@ -28,12 +28,12 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.foundation.lazy.animateItemPlacement
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.horizontalScroll
@@ -579,6 +579,7 @@ private fun downloadStatusLabel(status: Int): String = when (status) {
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun AeriApp() {
     val context = LocalContext.current
@@ -1858,7 +1859,7 @@ fun AeriApp() {
                                         }
                                         Row(
                                             Modifier.fillMaxWidth()
-                                                .animateItemPlacement()
+                                                .animateItem()
                                                 .graphicsLayer {
                                                     translationX = swipeOffsetX
                                                     translationY = dragOffsetY
