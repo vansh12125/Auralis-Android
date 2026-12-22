@@ -880,7 +880,7 @@ fun AeriApp() {
                     }
 
                 if (playlistAlreadyLoaded) {
-                    mediaController.seekToMediaItem(selectedQueueIndex)
+                    mediaController.seekTo(selectedQueueIndex, 0L)
                     mediaController.prepare()
                     mediaController.play()
                     val activeTrack = queueSnapshot[selectedQueueIndex]
@@ -1867,14 +1867,13 @@ fun AeriApp() {
                                     var dragOffsetY by remember(item.uri) { mutableFloatStateOf(0f) }
                                     var isDragging by remember(item.uri) { mutableStateOf(false) }
                                     Box(Modifier.fillMaxWidth()) {
-                                        AnimatedVisibility(
-                                            visible = swipeOffsetX < -18f,
-                                            modifier = Modifier.align(Alignment.CenterEnd).padding(end = 18.dp),
-                                            enter = fadeIn(),
-                                            exit = fadeOut()
-                                        ) {
-                                            Icon(Icons.Default.Delete, contentDescription = "Remove from queue",
-                                                tint = MaterialTheme.colorScheme.error)
+                                        if (swipeOffsetX < -18f) {
+                                            Icon(
+                                                Icons.Default.Delete,
+                                                contentDescription = "Remove from queue",
+                                                tint = MaterialTheme.colorScheme.error,
+                                                modifier = Modifier.align(Alignment.CenterEnd).padding(end = 18.dp)
+                                            )
                                         }
                                         Row(
                                             Modifier.fillMaxWidth()
