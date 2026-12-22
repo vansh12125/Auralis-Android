@@ -29,6 +29,14 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.consume
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.foundation.lazy.animateItemPlacement
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -846,61 +854,10 @@ fun AeriApp() {
     }
 
     fun loadSimilarTracks(seed: AeriTrack) {
-        if (!seed.uri.startsWith("youtube:")) return
-        if (similarSeedUri == seed.uri) return
+        // Automatic recommendations are owned by MusicService so there is only
+        // one producer and one bounded runway for the active playback session.
         similarSeedUri = seed.uri
-        loadingSimilar = true
-        // Preserve the active playlist/queue. Related tracks are appended after
-        // existing items instead of replacing the user's current Up Next list.
-        loadingSimilar = true
-        scope.launch {
-            try {
-                val pageUrl = seed.uri.removePrefix("youtube:")
-                val related = MusicProviderManager.relatedYouTubeTracks(pageUrl, 30)
-                val knownUris = queue.map { it.uri }.toMutableSet()
-                knownUris.add(seed.uri)
-                val suggestions = related
-                    .map(::toAeriTrack)
-                    .filter { it.uri.startsWith("youtube:") && knownUris.add(it.uri) }
-                if (similarSeedUri == seed.uri && suggestions.isNotEmpty()) {
-                    val alreadyQueued = queue.map { it.uri }.toSet()
-                    val newSuggestions = suggestions.filterNot { it.uri in alreadyQueued }
-                    queue = queue + newSuggestions
-                    val activeController = controller
-                    if (newSuggestions.isNotEmpty() && activeController != null) {
-                        scope.launch {
-                            val resolvedItems = mutableListOf<MediaItem>()
-                            val resolvedTracks = mutableMapOf<String, AeriTrack>()
-                            for (candidate in newSuggestions) {
-                                if (controller !== activeController ||
-                                    activeController.currentMediaItem?.mediaId != seed.uri
-                                ) break
-                                val resolved = runCatching { resolveForPlayback(candidate) }.getOrNull() ?: continue
-                                if (resolved.streamUrl.isBlank()) continue
-                                resolvedItems += mediaItem(resolved)
-                                resolvedTracks[resolved.uri] = resolved
-                            }
-                            if (resolvedItems.isNotEmpty() &&
-                                controller === activeController &&
-                                activeController.currentMediaItem?.mediaId == seed.uri
-                            ) {
-                                val existingIds = (0 until activeController.mediaItemCount)
-                                    .map { activeController.getMediaItemAt(it).mediaId }.toSet()
-                                val toAppend = resolvedItems.filterNot { it.mediaId in existingIds }
-                                if (toAppend.isNotEmpty()) activeController.addMediaItems(toAppend)
-                                if (resolvedTracks.isNotEmpty()) {
-                                    queue = queue.map { resolvedTracks[it.uri] ?: it }
-                                }
-                            }
-                        }
-                    }
-                }
-            } catch (_: Exception) {
-                // Keep the existing queue intact if YouTube has no related results.
-            } finally {
-                if (similarSeedUri == seed.uri) loadingSimilar = false
-            }
-        }
+        loadingSimilar = false
     }
 
     fun playCurrentQueueItem() {
@@ -1788,78 +1745,194 @@ fun AeriApp() {
         }
 
         if (showQueue) {
-            AlertDialog(
+            val rowHeightPx = with(androidx.compose.ui.platform.LocalDensity.current) { 76.dp.toPx() }
+            Dialog(
                 onDismissRequest = { showQueue = false },
-                title = {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("Up next", fontWeight = FontWeight.Bold)
-                        Text(
-                            when {
-                                loadingSimilar -> "Finding songs similar to what's playing…"
-                                queue.size > 1 -> "${queue.size - 1} recommendations"
-                                else -> "YouTube recommendations"
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                },
-                text = {
-                    if (queue.isEmpty()) {
-                        Text(if (loadingSimilar) "Finding similar songs…" else "No YouTube recommendations available for this track.")
-                    } else {
-                        LazyColumn(
-                            modifier = Modifier.heightIn(max = 440.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            itemsIndexed(queue, key = { index, item -> item.uri + index }) { index, item ->
-                                Row(
-                                    Modifier.fillMaxWidth()
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .background(
-                                            if (index == queueIndex) MaterialTheme.colorScheme.primary.copy(alpha = 0.13f)
-                                            else MaterialTheme.colorScheme.surfaceVariant
-                                        )
-                                        .clickable {
-                                            queueIndex = index
-                                            playCurrentQueueItem()
-                                            showQueue = false
+                properties = DialogProperties(usePlatformDefaultWidth = false)
+            ) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(0.94f).widthIn(max = 520.dp).heightIn(max = 720.dp),
+                    shape = RoundedCornerShape(30.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    tonalElevation = 8.dp
+                ) {
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 18.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text("Your queue", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                                Text(
+                                    "${(queue.size - queueIndex - 1).coerceAtLeast(0)} songs up next",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            IconButton(onClick = { showQueue = false }) {
+                                Icon(Icons.Default.Close, contentDescription = "Close queue")
+                            }
+                        }
+                        Spacer(Modifier.height(14.dp))
+                        val nowPlaying = queue.getOrNull(queueIndex) ?: currentTrack
+                        if (nowPlaying != null) {
+                            Row(
+                                Modifier.fillMaxWidth()
+                                    .clip(RoundedCornerShape(20.dp))
+                                    .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f))
+                                    .padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                ArtworkView(nowPlaying.thumbnailUrl, Modifier.size(54.dp), 14.dp)
+                                Spacer(Modifier.width(12.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text("NOW PLAYING", style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                                    Text(nowPlaying.title, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                        fontWeight = FontWeight.SemiBold)
+                                    Text(nowPlaying.artist, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                Icon(Icons.Default.Equalizer, contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary)
+                            }
+                        }
+                        Spacer(Modifier.height(18.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("UP NEXT", style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Spacer(Modifier.weight(1f))
+                            if (loadingSimilar) {
+                                CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 2.dp)
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        val upcoming = queue.drop((queueIndex + 1).coerceIn(0, queue.size))
+                        if (upcoming.isEmpty()) {
+                            Box(Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(min = 150.dp),
+                                contentAlignment = Alignment.Center) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Icon(Icons.Default.QueueMusic, null, modifier = Modifier.size(34.dp),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text("Nothing queued yet", fontWeight = FontWeight.SemiBold)
+                                    Text("Add songs from your library or recommendations.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                        } else {
+                            LazyColumn(
+                                modifier = Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 470.dp),
+                                contentPadding = PaddingValues(vertical = 4.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                itemsIndexed(upcoming, key = { _, item -> item.uri }) { relativeIndex, item ->
+                                    val index = queueIndex + 1 + relativeIndex
+                                    var swipeOffsetX by remember(item.uri) { mutableFloatStateOf(0f) }
+                                    var dragOffsetY by remember(item.uri) { mutableFloatStateOf(0f) }
+                                    Box(Modifier.fillMaxWidth()) {
+                                        Row(
+                                            Modifier.align(Alignment.CenterEnd).padding(end = 18.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Icon(Icons.Default.Delete, contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.error)
                                         }
-                                        .padding(start = 8.dp, top = 7.dp, bottom = 7.dp, end = 3.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    ArtworkView(item.thumbnailUrl, Modifier.size(44.dp), 12.dp)
-                                    Spacer(Modifier.width(10.dp))
-                                    Column(Modifier.weight(1f)) {
-                                        Text(item.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
-                                        Text(
-                                            when {
-                                                index == queueIndex -> "Now playing"
-                                                else -> item.artist
-                                            },
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = if (index == queueIndex) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                    Text(
-                                        formatDuration(item.durationSeconds),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    if (index == queueIndex) {
-                                        Icon(Icons.Default.Equalizer, null, tint = MaterialTheme.colorScheme.primary)
+                                        Row(
+                                            Modifier.fillMaxWidth()
+                                                .animateItemPlacement()
+                                                .graphicsLayer {
+                                                    translationX = swipeOffsetX
+                                                    translationY = dragOffsetY
+                                                }
+                                                .pointerInput(item.uri) {
+                                                    detectHorizontalDragGestures(
+                                                        onHorizontalDrag = { change, amount ->
+                                                            change.consume()
+                                                            swipeOffsetX = (swipeOffsetX + amount).coerceIn(-190f, 0f)
+                                                        },
+                                                        onDragEnd = {
+                                                            val from = queue.indexOfFirst { it.uri == item.uri }
+                                                            if (swipeOffsetX < -105f && from > queueIndex) {
+                                                                controller?.removeMediaItem(from)
+                                                                queue = queue.filterIndexed { i, _ -> i != from }
+                                                                notice = "Removed from queue"
+                                                            }
+                                                            swipeOffsetX = 0f
+                                                        },
+                                                        onDragCancel = { swipeOffsetX = 0f }
+                                                    )
+                                                }
+                                                .clip(RoundedCornerShape(18.dp))
+                                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f))
+                                                .clickable {
+                                                    val selectedIndex = queue.indexOfFirst { it.uri == item.uri }
+                                                    if (selectedIndex >= 0) {
+                                                        queueIndex = selectedIndex
+                                                        playCurrentQueueItem()
+                                                        showQueue = false
+                                                    }
+                                                }
+                                                .padding(start = 10.dp, end = 8.dp, top = 9.dp, bottom = 9.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            ArtworkView(item.thumbnailUrl, Modifier.size(48.dp), 13.dp)
+                                            Spacer(Modifier.width(11.dp))
+                                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                Text(item.title, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                                    fontWeight = FontWeight.SemiBold)
+                                                Text(item.artist, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                Text(formatDuration(item.durationSeconds),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            }
+                                            Icon(
+                                                Icons.Default.DragHandle,
+                                                contentDescription = "Drag to reorder",
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.padding(horizontal = 5.dp)
+                                                    .pointerInput(item.uri) {
+                                                        detectDragGesturesAfterLongPress(
+                                                            onDrag = { change, amount ->
+                                                                change.consume()
+                                                                dragOffsetY += amount.y
+                                                            },
+                                                            onDragEnd = {
+                                                                val from = queue.indexOfFirst { it.uri == item.uri }
+                                                                if (from > queueIndex) {
+                                                                    val steps = (dragOffsetY / rowHeightPx).toInt()
+                                                                    val to = (from + steps).coerceIn(queueIndex + 1, queue.lastIndex)
+                                                                    if (to != from) {
+                                                                        controller?.moveMediaItem(from, to)
+                                                                        queue = queue.toMutableList().apply {
+                                                                            val moved = removeAt(from)
+                                                                            add(to, moved)
+                                                                        }
+                                                                    }
+                                                                }
+                                                                dragOffsetY = 0f
+                                                            },
+                                                            onDragCancel = { dragOffsetY = 0f }
+                                                        )
+                                                    }
+                                            )
+                                        }
                                     }
                                 }
                             }
+                            Text("Hold the handle to reorder · Swipe left to remove",
+                                Modifier.fillMaxWidth().padding(top = 8.dp),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                            TextButton(onClick = { showQueue = false }) { Text("Done") }
                         }
                     }
-                },
-                confirmButton = {
-                    TextButton(onClick = { showQueue = false }) { Text("Done") }
                 }
-            )
+            }
         }
 
         if (showSpeedDialog) {
