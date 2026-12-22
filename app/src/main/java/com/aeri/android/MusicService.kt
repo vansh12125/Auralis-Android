@@ -140,9 +140,22 @@ class MusicService : MediaSessionService() {
      * Keep a small runway of resolved media items inside the service-owned
      * ExoPlayer playlist. This work survives MainActivity/composition teardown.
      */
+    private fun prunePlayedHistory(player: ExoPlayer) {
+        // Keep a small history window for Previous, but don't let an endless
+        // listening session retain every recommendation ever played.
+        if (player.repeatMode != Player.REPEAT_MODE_OFF || player.shuffleModeEnabled) return
+        val currentIndex = player.currentMediaItemIndex
+        val historyToRemove = (currentIndex - 10).coerceAtLeast(0)
+        if (historyToRemove > 0) player.removeMediaItems(0, historyToRemove)
+    }
+
     private fun replenishQueue(player: ExoPlayer, current: androidx.media3.common.MediaItem?) {
         current ?: return
-        if (player.mediaItemCount - player.currentMediaItemIndex > 2) return
+        if (player.currentMediaItemIndex < 0) return
+        // The automatic queue is a short runway, not an ever-growing radio history.
+        // Manual items already in the playlist count toward this limit.
+        val upcomingCount = player.mediaItemCount - player.currentMediaItemIndex - 1
+        if (upcomingCount > 2) return
         val mediaId = current.mediaId
         // Related-track lookup is YouTube-specific. Do not pass SoundCloud,
         // Bandcamp, or other provider URLs into the YouTube related endpoint.
@@ -158,6 +171,7 @@ class MusicService : MediaSessionService() {
                 val existing = (0 until player.mediaItemCount)
                     .map { player.getMediaItemAt(it).mediaId }.toMutableSet()
                 for (track in suggestions) {
+                    if (player.mediaItemCount - player.currentMediaItemIndex - 1 >= 7) break
                     if (track.serviceId != 0) continue
                     val id = "youtube:${track.pageUrl}"
                     if (!existing.add(id)) continue
@@ -369,8 +383,9 @@ class MusicService : MediaSessionService() {
         player.addListener(object : Player.Listener {
             override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) = persistPlayerState()
             override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) {
-                persistPlayerState()
                 streamRetries.remove(mediaItem?.mediaId)
+                prunePlayedHistory(player)
+                persistPlayerState()
                 replenishQueue(player, mediaItem)
             }
             override fun onIsPlayingChanged(isPlaying: Boolean) = persistPlayerState()
