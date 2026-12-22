@@ -1845,8 +1845,7 @@ fun AeriApp() {
                                 contentPadding = PaddingValues(vertical = 4.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                itemsIndexed(upcoming, key = { _, item -> item.uri }) { relativeIndex, item ->
-                                    val index = queueIndex + 1 + relativeIndex
+                                itemsIndexed(upcoming, key = { relativeIndex, item -> item.uri + relativeIndex }) { relativeIndex, item ->
                                     var swipeOffsetX by remember(item.uri) { mutableFloatStateOf(0f) }
                                     var dragOffsetY by remember(item.uri) { mutableFloatStateOf(0f) }
                                     Box(Modifier.fillMaxWidth()) {
