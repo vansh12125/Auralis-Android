@@ -32,7 +32,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.consume
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.lazy.animateItemPlacement
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -1092,6 +1091,27 @@ fun AeriApp() {
             }
             override fun onShuffleModeEnabledChanged(enabled: Boolean) {
                 shuffleEnabled = enabled
+            }
+            override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) {
+                val active = controller ?: return
+                if (active.mediaItemCount == 0) {
+                    queue = emptyList()
+                    queueIndex = -1
+                    return
+                }
+                queue = (0 until active.mediaItemCount).map { itemIndex ->
+                    val queuedItem = active.getMediaItemAt(itemIndex)
+                    val metadata = queuedItem.mediaMetadata
+                    AeriTrack(
+                        title = metadata.title?.toString().orEmpty().ifBlank { "Unknown track" },
+                        artist = metadata.artist?.toString().orEmpty(),
+                        uri = queuedItem.mediaId,
+                        thumbnailUrl = metadata.artworkUri?.toString().orEmpty(),
+                        streamUrl = queuedItem.localConfiguration?.uri?.toString().orEmpty(),
+                        sourceLabel = metadata.albumTitle?.toString().orEmpty().ifBlank { "YouTube" }
+                    )
+                }
+                queueIndex = active.currentMediaItemIndex
             }
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 mediaItem ?: return
