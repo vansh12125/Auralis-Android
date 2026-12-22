@@ -54,6 +54,7 @@ private class NewPipeCatalogProvider(
         extractor.fetchPage()
         extractor.initialPage.items
             .filterIsInstance<StreamInfoItem>()
+            .filter { item -> isMusicTrackResult(item.name, item.duration) }
             .map { item ->
                 OnlineTrack(
                     title = item.name,
@@ -232,6 +233,7 @@ private object PipedMusicProvider : MusicProvider {
             for (index in 0 until items.length()) {
                 val item = items.optJSONObject(index) ?: continue
                 if (item.optString("type") != "stream") continue
+                if (!isMusicTrackResult(item.optString("title"), item.optLong("duration"))) continue
                 val videoId = extractVideoId(item.optString("url"))
                 if (videoId.isBlank()) continue
                 add(
