@@ -5,6 +5,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import org.schabi.newpipe.extractor.ServiceList
@@ -205,7 +206,8 @@ private object PipedMusicProvider : MusicProvider {
         }
         var lastError: Exception? = null
         val failures = mutableListOf<String>()
-        for (base in ordered) {
+        // Avoid waiting on a long tail of dead public instances on weak networks.
+        for (base in ordered.take(3)) {
             try {
                 val result = block(base)
                 preferredInstance = base
@@ -340,16 +342,26 @@ object MusicProviderManager {
         private set
 
     suspend fun search(query: String): List<OnlineTrack> = coroutineScope {
-        val youtube = async { runCatching { searchYouTubeWithFallback(query) }.getOrDefault(emptyList()) }
+        // Each catalogue gets a bounded budget. One stalled provider must not
+        // hold the entire search screen hostage on a weak mobile connection.
+        val youtube = async {
+            withTimeoutOrNull(9_000L) {
+                runCatching { searchYouTubeWithFallback(query) }.getOrDefault(emptyList())
+            }.orEmpty()
+        }
         val soundCloudResults = async {
-            runCatching { soundCloud.search(query) }.getOrDefault(emptyList())
+            withTimeoutOrNull(6_000L) {
+                runCatching { soundCloud.search(query) }.getOrDefault(emptyList())
+            }.orEmpty()
         }
         val bandcampResults = async {
-            runCatching { bandcamp.search(query) }.getOrDefault(emptyList())
+            withTimeoutOrNull(6_000L) {
+                runCatching { bandcamp.search(query) }.getOrDefault(emptyList())
+            }.orEmpty()
         }
         val all = listOf(youtube, soundCloudResults, bandcampResults).awaitAll().flatten()
-        if (all.isEmpty()) throw IllegalStateException("No music providers returned results.")
-        all.distinctBy { "${it.serviceId}:${it.pageUrl}" }.take(60)
+        if (all.isEmpty()) throw IllegalStateException("No songs found yet. Check your connection and try again.")
+        all.distinctBy { "${it.serviceId}:${it.pageUrl}" }.take(40)
     }
 
     suspend fun relatedYouTubeTracks(pageUrl: String, limit: Int = 18): List<OnlineTrack> =
