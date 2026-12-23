@@ -24,6 +24,10 @@ import androidx.annotation.OptIn as AndroidxOptIn
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -34,6 +38,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -55,14 +60,20 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
-import androidx.core.view.WindowCompat
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -71,6 +82,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowCompat
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
@@ -139,7 +151,119 @@ private fun cleanLyricsArtist(raw: String): String = raw
     .replace(Regex("(?i)\\s+(?:feat\\.?|ft\\.?|featuring|with)\\s+.*$"), "")
     .trim()
 
-private suspend fun fetchTrackLyrics(title: String, artist: String, durationSeconds: Long): Pair<List<TimedLyric>, String> = withContext(Dispatchers.IO) {
+private val lyricsCache = LruTtlCache<String, Pair<List<TimedLyric>, String>>(
+    maxEntries = 48,
+    ttlMs = 6 * 60 * 60 * 1000L
+)
+
+private fun extractYouTubeVideoId(trackUri: String): String? {
+    val raw = when {
+        trackUri.startsWith("youtube:") -> trackUri.removePrefix("youtube:")
+        trackUri.startsWith("online:0:") -> trackUri.removePrefix("online:0:")
+        else -> trackUri
+    }
+    val patterns = listOf(
+        Regex("[?&]v=([A-Za-z0-9_-]{11})"),
+        Regex("youtu\\.be/([A-Za-z0-9_-]{11})"),
+        Regex("/embed/([A-Za-z0-9_-]{11})")
+    )
+    for (pattern in patterns) {
+        pattern.find(raw)?.groupValues?.getOrNull(1)?.let { return it }
+    }
+    return null
+}
+
+private suspend fun fetchYouTubeSubtitleLyrics(
+    trackUri: String,
+    requestText: suspend (String) -> String?
+): Pair<List<TimedLyric>, String>? = withContext(Dispatchers.IO) {
+    val videoId = extractYouTubeVideoId(trackUri) ?: return@withContext null
+    val watchHtml = requestText("https://www.youtube.com/watch?v=$videoId") ?: return@withContext null
+
+    // Extract captionTracks JSON array from ytInitialPlayerResponse embedded in the watch page.
+    val match = Regex("\"captionTracks\":(\\[.*?\\])(?:,\"audioTracks\"|,\"translationLanguages\"|})", RegexOption.DOT_MATCHES_ALL)
+        .find(watchHtml) ?: return@withContext null
+    val tracks = runCatching { JSONArray(match.groupValues[1]) }.getOrNull() ?: return@withContext null
+    if (tracks.length() == 0) return@withContext null
+
+    val candidates = (0 until tracks.length()).mapNotNull { tracks.optJSONObject(it) }
+    val preferred = candidates.sortedByDescending { obj ->
+        val lang = obj.optString("languageCode").lowercase(Locale.ROOT)
+        val kind = obj.optString("kind").lowercase(Locale.ROOT)
+        var score = 0
+        if (lang.startsWith("en")) score += 4
+        if (lang.startsWith("hi")) score += 3
+        if (kind != "asr") score += 2 // prefer human-written captions over auto-generated
+        score
+    }.firstOrNull() ?: return@withContext null
+
+    val baseUrl = preferred.optString("baseUrl").replace("\\u0026", "&").replace("&amp;", "&")
+    if (!baseUrl.startsWith("https://")) return@withContext null
+
+    val jsonUrl = if (baseUrl.contains("fmt=")) {
+        baseUrl.replace(Regex("fmt=[^&]+"), "fmt=json3")
+    } else {
+        "$baseUrl&fmt=json3"
+    }
+    val jsonBody = requestText(jsonUrl) ?: return@withContext null
+    val root = runCatching { JSONObject(jsonBody) }.getOrNull() ?: return@withContext null
+    val events = root.optJSONArray("events") ?: return@withContext null
+
+    val noiseRegex = Regex("(?i)^[\\[(](?:music|applause|laughter|cheering|singing|instrumental|silence|intro|outro|beats?)[\\])]$")
+    val parsed = buildList {
+        for (i in 0 until events.length()) {
+            val ev = events.optJSONObject(i) ?: continue
+            val startMs = ev.optLong("tStartMs", -1L)
+            if (startMs < 0L) continue
+            val segs = ev.optJSONArray("segs") ?: continue
+            val line = buildString {
+                for (j in 0 until segs.length()) {
+                    append(segs.optJSONObject(j)?.optString("utf8").orEmpty())
+                }
+            }
+                .replace('\n', ' ')
+                .replace(Regex("\\s+"), " ")
+                .replace("♪", "")
+                .trim()
+            if (line.isBlank() || noiseRegex.matches(line)) continue
+            if (lastOrNull()?.text == line) continue
+            add(TimedLyric(startMs, line))
+        }
+    }
+    if (parsed.size < 3) return@withContext null
+    parsed to "Synced subtitles · YouTube"
+}
+
+private suspend fun fetchLyricsOvh(
+    artistCandidates: List<String>,
+    titleCandidates: List<String>,
+    requestJson: suspend (String) -> String?
+): Pair<List<TimedLyric>, String>? = withContext(Dispatchers.IO) {
+    fun encPath(value: String): String = URLEncoder.encode(value, "UTF-8").replace("+", "%20")
+    for (artist in artistCandidates.take(2)) {
+        for (title in titleCandidates.take(2)) {
+            if (artist.isBlank() || title.isBlank()) continue
+            val body = requestJson("https://api.lyrics.ovh/v1/${encPath(artist)}/${encPath(title)}") ?: continue
+            val text = runCatching { JSONObject(body).optString("lyrics") }.getOrNull()
+                ?.replace("\r\n", "\n")
+                ?.trim()
+            if (!text.isNullOrBlank()) {
+                return@withContext emptyList<TimedLyric>() to "PLAIN:SOURCE=lyrics.ovh\n$text"
+            }
+        }
+    }
+    null
+}
+
+private suspend fun fetchTrackLyrics(
+    title: String,
+    artist: String,
+    durationSeconds: Long,
+    trackUri: String = ""
+): Pair<List<TimedLyric>, String> = withContext(Dispatchers.IO) {
+    val cacheKey = "${canonicalTrackKey(trackUri)}|${title.lowercase(Locale.ROOT)}|${artist.lowercase(Locale.ROOT)}"
+    lyricsCache.get(cacheKey)?.let { return@withContext it }
+
     val cleanTitle = cleanLyricsTitle(title)
     val cleanArtist = cleanLyricsArtist(artist)
     val primaryArtist = cleanArtist
@@ -157,17 +281,19 @@ private suspend fun fetchTrackLyrics(title: String, artist: String, durationSeco
     val base = "https://lrclib.net/api"
     val clientAgent = "Auralis/0.3.3 (https://github.com/vansh12125/Auralis-Android)"
 
-    suspend fun requestJson(url: String): String? = withContext(Dispatchers.IO) {
+    suspend fun requestText(url: String): String? = withContext(Dispatchers.IO) {
         val connection = (URL(url).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 6_000
-            readTimeout = 8_000
+            connectTimeout = 5_000
+            readTimeout = 7_000
             instanceFollowRedirects = true
             setRequestProperty("User-Agent", clientAgent)
-            setRequestProperty("Accept", "application/json")
+            setRequestProperty("Accept", "*/*")
         }
         try {
             if (connection.responseCode !in 200..299) return@withContext null
             connection.inputStream.bufferedReader().use { it.readText() }
+        } catch (_: Exception) {
+            null
         } finally {
             connection.disconnect()
         }
@@ -177,17 +303,25 @@ private suspend fun fetchTrackLyrics(title: String, artist: String, durationSeco
     val titleCandidates = linkedSetOf(cleanTitle, altTitleFromTitle, title.trim()).filter { it.isNotBlank() }
     val artistCandidates = linkedSetOf(cleanArtist, primaryArtist, altArtistFromTitle, artist.trim()).filter { it.isNotBlank() }
 
+    // 1) Primary source: LRCLIB exact match
     for (candidateTitle in titleCandidates.take(3)) {
         for (candidateArtist in artistCandidates.take(3)) {
             if (durationSeconds > 0L) {
-                val exact = requestJson("$base/get?track_name=${enc(candidateTitle)}&artist_name=${enc(candidateArtist)}&duration=$durationSeconds")
-                if (exact != null) runCatching { lyricsFromRecord(JSONObject(exact)) }.getOrNull()?.let { return@withContext it }
+                val exact = requestText("$base/get?track_name=${enc(candidateTitle)}&artist_name=${enc(candidateArtist)}&duration=$durationSeconds")
+                if (exact != null) runCatching { lyricsFromRecord(JSONObject(exact)) }.getOrNull()?.let {
+                    lyricsCache.put(cacheKey, it)
+                    return@withContext it
+                }
             }
-            val withoutDuration = requestJson("$base/get?track_name=${enc(candidateTitle)}&artist_name=${enc(candidateArtist)}")
-            if (withoutDuration != null) runCatching { lyricsFromRecord(JSONObject(withoutDuration)) }.getOrNull()?.let { return@withContext it }
+            val withoutDuration = requestText("$base/get?track_name=${enc(candidateTitle)}&artist_name=${enc(candidateArtist)}")
+            if (withoutDuration != null) runCatching { lyricsFromRecord(JSONObject(withoutDuration)) }.getOrNull()?.let {
+                lyricsCache.put(cacheKey, it)
+                return@withContext it
+            }
         }
     }
 
+    // 2) Secondary source: LRCLIB fuzzy search (prefers synced lyrics)
     val queries = linkedSetOf(
         listOf(cleanTitle, primaryArtist).filter { it.isNotBlank() }.joinToString(" "),
         listOf(altTitleFromTitle, altArtistFromTitle).filter { it.isNotBlank() }.joinToString(" "),
@@ -204,7 +338,7 @@ private suspend fun fetchTrackLyrics(title: String, artist: String, durationSeco
     val wantedTitles = titleCandidates.map(::normalize).filter { it.isNotBlank() }
     val wantedArtists = artistCandidates.map(::normalize).filter { it.isNotBlank() }
     for (query in queries) {
-        val body = requestJson("$base/search?q=${enc(query)}") ?: continue
+        val body = requestText("$base/search?q=${enc(query)}") ?: continue
         val records = runCatching { JSONArray(body) }.getOrNull() ?: continue
         val candidates = (0 until records.length()).mapNotNull { records.optJSONObject(it) }
             .mapNotNull { record ->
@@ -233,10 +367,30 @@ private suspend fun fetchTrackLyrics(title: String, artist: String, durationSeco
             }.sortedByDescending { it.second }
         for (entry in candidates.take(3)) {
             val result = lyricsFromRecord(entry.first)
-            if (result != null) return@withContext result
+            if (result != null) {
+                lyricsCache.put(cacheKey, result)
+                return@withContext result
+            }
         }
     }
-    emptyList<TimedLyric>() to "No lyrics found yet. Tap below to paste or edit lyrics."
+
+    // 3) Third source: YouTube timed subtitles / captions (great for remixes, live, indie tracks)
+    if (trackUri.isNotBlank()) {
+        fetchYouTubeSubtitleLyrics(trackUri, ::requestText)?.let {
+            lyricsCache.put(cacheKey, it)
+            return@withContext it
+        }
+    }
+
+    // 4) Fourth source: lyrics.ovh public plain-lyrics API
+    fetchLyricsOvh(artistCandidates, titleCandidates, ::requestText)?.let {
+        lyricsCache.put(cacheKey, it)
+        return@withContext it
+    }
+
+    val fallback = emptyList<TimedLyric>() to "No lyrics or subtitles found yet. Tap Edit to paste LRC or plain lyrics."
+    lyricsCache.put(cacheKey, fallback, customTtlMs = 5 * 60 * 1000L)
+    fallback
 }
 
 private suspend fun extractArtworkAccent(imageUrl: String): Color? = withContext(Dispatchers.IO) {
@@ -842,13 +996,22 @@ fun AeriApp() {
         timedLyrics = emptyList()
         lyrics = ""
         lyricsStatus = "Finding lyrics…"
-        val result = runCatching { fetchTrackLyrics(activeTrackTitle, activeTrackArtist, activeTrackDuration) }
+        val result = runCatching {
+            fetchTrackLyrics(activeTrackTitle, activeTrackArtist, activeTrackDuration, activeTrackUri)
+        }
         if (QueueCoordinator.queueState.value.currentTrack?.uri == activeTrackUri) {
             timedLyrics = result.getOrNull()?.first.orEmpty()
             val fetchedStatus = result.getOrNull()?.second ?: "Lyrics could not be loaded. Check your connection."
             if (fetchedStatus.startsWith("PLAIN:")) {
-                lyrics = fetchedStatus.removePrefix("PLAIN:")
-                lyricsStatus = "Lyrics available · not time-synced"
+                val payload = fetchedStatus.removePrefix("PLAIN:")
+                if (payload.startsWith("SOURCE=")) {
+                    val sourceName = payload.substringBefore('\n').removePrefix("SOURCE=")
+                    lyrics = payload.substringAfter('\n', "")
+                    lyricsStatus = "Lyrics · $sourceName"
+                } else {
+                    lyrics = payload
+                    lyricsStatus = "Lyrics available · not time-synced"
+                }
             } else {
                 lyrics = ""
                 lyricsStatus = fetchedStatus
@@ -1152,7 +1315,13 @@ fun AeriApp() {
                                 lowMemory = liteMode,
                                 onOpen = { showFullPlayer = true },
                                 onNext = { QueueCoordinator.skipNext() },
-                                onPlayPause = { QueueCoordinator.togglePlayPause() }
+                                onPlayPause = { QueueCoordinator.togglePlayPause() },
+                                onDismissAndClear = {
+                                    showFullPlayer = false
+                                    showLyricsOverlay = false
+                                    showEqualizerOverlay = false
+                                    QueueCoordinator.stopAndClearQueue()
+                                }
                             )
                         }
                         Spacer(Modifier.height(6.dp))
@@ -1208,49 +1377,25 @@ fun AeriApp() {
                         )
                     }
 
-                    showLyricsOverlay -> Column(Modifier.fillMaxSize()) {
-                        Row(
-                            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            IconButton(onClick = { showLyricsOverlay = false }) {
-                                Icon(Icons.Default.ArrowBack, "Back to player", tint = AuralisTextPrimary)
-                            }
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    currentTrack?.title ?: "Lyrics",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = AuralisTextPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                if (!currentTrack?.artist.isNullOrBlank()) {
-                                    Text(
-                                        currentTrack?.artist.orEmpty(),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = AuralisTextSecondary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
+                    showLyricsOverlay -> LyricsScreen(
+                        trackTitle = currentTrack?.title ?: "Lyrics",
+                        trackArtist = currentTrack?.artist.orEmpty(),
+                        artworkUrl = currentTrack?.thumbnailUrl.orEmpty(),
+                        lowMemory = liteMode,
+                        lyrics = lyrics,
+                        timedLyrics = timedLyrics,
+                        lyricsStatus = lyricsStatus,
+                        positionState = positionMsState,
+                        onBack = { showLyricsOverlay = false },
+                        onSeekTo = { targetMs ->
+                            controller?.seekTo(targetMs)
+                            positionMsState.longValue = targetMs
+                        },
+                        onLyricsChange = {
+                            lyrics = it
+                            prefs(context).edit().putString("lyrics", it).apply()
                         }
-                        LyricsScreen(
-                            lyrics = lyrics,
-                            timedLyrics = timedLyrics,
-                            lyricsStatus = lyricsStatus,
-                            positionState = positionMsState,
-                            onSeekTo = { targetMs ->
-                                controller?.seekTo(targetMs)
-                                positionMsState.longValue = targetMs
-                            },
-                            onLyricsChange = {
-                                lyrics = it
-                                prefs(context).edit().putString("lyrics", it).apply()
-                            }
-                        )
-                    }
+                    )
 
                     showAbout -> AboutScreen(
                         autoUpdate = autoUpdate,
@@ -1347,10 +1492,15 @@ fun AeriApp() {
                             onRefresh = { refreshDownloads() }
                         )
                         else -> LyricsScreen(
+                            trackTitle = currentTrack?.title ?: "Lyrics",
+                            trackArtist = currentTrack?.artist.orEmpty(),
+                            artworkUrl = currentTrack?.thumbnailUrl.orEmpty(),
+                            lowMemory = liteMode,
                             lyrics = lyrics,
                             timedLyrics = timedLyrics,
                             lyricsStatus = lyricsStatus,
                             positionState = positionMsState,
+                            onBack = null,
                             onSeekTo = { targetMs ->
                                 controller?.seekTo(targetMs)
                                 positionMsState.longValue = targetMs
@@ -1377,13 +1527,12 @@ fun AeriApp() {
                         isFavorite = favoriteKeys.contains(canonicalTrackKey(currentTrack.uri)),
                         showStats = showStats,
                         largeArtwork = useLargeArtwork,
+                        lowMemory = liteMode,
                         expandedDescription = showDescription,
                         videoMode = isVideoMode,
                         player = controller,
                         eqActive = eqState.enabled && eqState.available,
-                        lyrics = lyrics,
-                        timedLyrics = timedLyrics,
-                        lyricsStatus = lyricsStatus,
+                        hasLyrics = timedLyrics.isNotEmpty() || lyrics.isNotBlank(),
                         deviceVolume = deviceVolume,
                         songVolume = songVolume,
                         onDeviceVolume = { value ->
@@ -1652,14 +1801,23 @@ private fun MiniPlayerBar(
     lowMemory: Boolean = false,
     onOpen: () -> Unit,
     onNext: () -> Unit,
-    onPlayPause: () -> Unit
+    onPlayPause: () -> Unit,
+    onDismissAndClear: () -> Unit
 ) {
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
+    val dismissThresholdPx = with(density) { 46.dp.toPx() }
+    val offsetY = remember { Animatable(0f) }
+    val latestOnDismiss = rememberUpdatedState(onDismissAndClear)
+
     val progress by remember {
         derivedStateOf {
             val dur = durationState.longValue
             if (dur > 0L) (positionState.longValue.toFloat() / dur).coerceIn(0f, 1f) else 0f
         }
     }
+
     Surface(
         color = AuralisSurfaceElevated,
         shape = RoundedCornerShape(14.dp),
@@ -1667,13 +1825,59 @@ private fun MiniPlayerBar(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 10.dp)
+            .graphicsLayer {
+                translationY = offsetY.value
+                alpha = (1f - (offsetY.value / (dismissThresholdPx * 2.2f))).coerceIn(0.25f, 1f)
+            }
             .clip(RoundedCornerShape(14.dp))
+            .pointerInput(track.uri) {
+                detectVerticalDragGestures(
+                    onVerticalDrag = { change, dragAmount ->
+                        val next = (offsetY.value + dragAmount).coerceAtLeast(0f)
+                        if (next > 0f || offsetY.value > 0f) {
+                            change.consume()
+                            scope.launch { offsetY.snapTo(next) }
+                        }
+                    },
+                    onDragEnd = {
+                        if (offsetY.value >= dismissThresholdPx) {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            scope.launch {
+                                offsetY.animateTo(dismissThresholdPx * 2.6f, tween(if (lowMemory) 90 else 150))
+                                latestOnDismiss.value()
+                                offsetY.snapTo(0f)
+                            }
+                        } else {
+                            scope.launch {
+                                offsetY.animateTo(0f, spring(stiffness = Spring.StiffnessMedium))
+                            }
+                        }
+                    },
+                    onDragCancel = {
+                        scope.launch {
+                            offsetY.animateTo(0f, spring(stiffness = Spring.StiffnessMedium))
+                        }
+                    }
+                )
+            }
             .clickable(onClick = onOpen)
-            .animateContentSize(animationSpec = tween(if (lowMemory) 100 else 180))
     ) {
         Column {
+            // Subtle swipe-down handle hint
+            Box(
+                modifier = Modifier.fillMaxWidth().padding(top = 5.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(28.dp)
+                        .height(3.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(Color.White.copy(alpha = 0.22f))
+                )
+            }
             Row(
-                Modifier.fillMaxWidth().padding(start = 10.dp, end = 6.dp, top = 8.dp, bottom = 7.dp),
+                Modifier.fillMaxWidth().padding(start = 10.dp, end = 6.dp, top = 5.dp, bottom = 7.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 ArtworkView(track.thumbnailUrl, Modifier.size(44.dp), 9.dp, lowMemory)
@@ -1706,7 +1910,7 @@ private fun MiniPlayerBar(
                 )
                 MiniPlayerAction(Icons.Default.SkipNext, "Next track", onNext, AuralisTextPrimary)
             }
-            // Minimal Spotify-style hairline linear progress bar along the bottom edge
+            // Minimal Spotify-style hairline linear progress bar scaled on GPU (zero layout re-measure)
             Box(
                 Modifier
                     .fillMaxWidth()
@@ -1717,8 +1921,11 @@ private fun MiniPlayerBar(
             ) {
                 Box(
                     Modifier
-                        .fillMaxHeight()
-                        .fillMaxWidth(progress)
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            transformOrigin = TransformOrigin(0f, 0.5f)
+                            scaleX = progress
+                        }
                         .clip(RoundedCornerShape(2.dp))
                         .background(Color.White)
                 )
@@ -2444,13 +2651,12 @@ private fun FullPlayerScreen(
     isFavorite: Boolean,
     showStats: Boolean,
     largeArtwork: Boolean,
+    lowMemory: Boolean,
     expandedDescription: Boolean,
     videoMode: Boolean,
     player: Player?,
     eqActive: Boolean,
-    lyrics: String,
-    timedLyrics: List<TimedLyric>,
-    lyricsStatus: String,
+    hasLyrics: Boolean,
     deviceVolume: Float,
     songVolume: Float,
     onDeviceVolume: (Float) -> Unit,
@@ -2477,13 +2683,27 @@ private fun FullPlayerScreen(
     onDescription: () -> Unit,
     onShare: () -> Unit
 ) {
+    val context = LocalContext.current
     Box(Modifier.fillMaxSize().background(AuralisBg)) {
+        // Heavily downsampled background artwork isolated in its own GPU layer so scrolling & ticks stay smooth on low-end phones.
         if (track.thumbnailUrl.isNotBlank() && !videoMode) {
+            val bgRequest = remember(track.thumbnailUrl, lowMemory) {
+                ImageRequest.Builder(context)
+                    .data(track.thumbnailUrl)
+                    .size(if (lowMemory) 96 else 144, if (lowMemory) 96 else 144)
+                    .crossfade(false)
+                    .memoryCachePolicy(CachePolicy.ENABLED)
+                    .diskCachePolicy(CachePolicy.ENABLED)
+                    .build()
+            }
             AsyncImage(
-                model = track.thumbnailUrl,
+                model = bgRequest,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize().blur(64.dp).alpha(0.28f)
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { alpha = if (lowMemory) 0.24f else 0.30f }
+                    .then(if (lowMemory) Modifier else Modifier.blur(22.dp))
             )
         }
         Box(
@@ -2664,22 +2884,19 @@ private fun FullPlayerScreen(
                     Modifier.weight(1f),
                     highlighted = eqActive
                 )
-                PlayerActionButton(Icons.Default.Lyrics, "Lyrics", onLyrics, Modifier.weight(1f))
+                PlayerActionButton(
+                    Icons.Default.Lyrics,
+                    "Lyrics",
+                    onLyrics,
+                    Modifier.weight(1f),
+                    highlighted = hasLyrics
+                )
                 PlayerActionButton(Icons.Default.Download, "Save", onDownload, Modifier.weight(1f))
                 if (track.videoUrl.isNotBlank()) {
                     PlayerActionButton(Icons.Default.OndemandVideo, if (videoMode) "Audio" else "Video", onVideo, Modifier.weight(1f))
                 }
             }
             Spacer(Modifier.height(14.dp))
-            // Live inline synced lyrics preview card — tap to open full-screen LyricsScreen
-            InlineLyricsPreviewCard(
-                lyrics = lyrics,
-                timedLyrics = timedLyrics,
-                lyricsStatus = lyricsStatus,
-                positionState = positionState,
-                onClick = onLyrics
-            )
-            Spacer(Modifier.height(12.dp))
             Surface(color = AuralisSurface, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -2752,118 +2969,6 @@ private fun FullPlayerScreen(
                 }
             }
             Spacer(Modifier.height(26.dp))
-        }
-    }
-}
-
-@Composable
-private fun InlineLyricsPreviewCard(
-    lyrics: String,
-    timedLyrics: List<TimedLyric>,
-    lyricsStatus: String,
-    positionState: LongState,
-    onClick: () -> Unit
-) {
-    val parsedFallback = remember(lyrics, timedLyrics.isEmpty()) {
-        if (timedLyrics.isEmpty() && lyrics.contains('[')) LyricParser.parseSyncedLyrics(lyrics) else emptyList()
-    }
-    val displayTimed = if (timedLyrics.isNotEmpty()) timedLyrics else parsedFallback
-    val activeIdx by remember(displayTimed) {
-        derivedStateOf {
-            if (displayTimed.isEmpty()) -1
-            else LyricParser.activeIndex(displayTimed, positionState.longValue).coerceAtLeast(0)
-        }
-    }
-    val plainLines = remember(lyrics) {
-        lyrics.lines().map { it.trim() }.filter { it.isNotBlank() }.take(3)
-    }
-
-    Surface(
-        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
-        shape = RoundedCornerShape(20.dp),
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.07f)),
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
-            .clickable(onClick = onClick)
-    ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 18.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                Icon(Icons.Default.Lyrics, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(7.dp))
-                Text(
-                    "Lyrics",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Bold,
-                    color = Color.White,
-                    modifier = Modifier.weight(1f)
-                )
-                Text(
-                    if (displayTimed.isNotEmpty() || plainLines.isNotEmpty()) "Expand" else "Add",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = Color.White.copy(alpha = 0.72f)
-                )
-                Spacer(Modifier.width(2.dp))
-                Icon(Icons.Default.OpenInFull, contentDescription = null, tint = Color.White.copy(alpha = 0.72f), modifier = Modifier.size(14.dp))
-            }
-
-            when {
-                displayTimed.isNotEmpty() && activeIdx >= 0 -> {
-                    val prevLine = displayTimed.getOrNull(activeIdx - 1)?.text
-                    val currLine = displayTimed.getOrNull(activeIdx)?.text.orEmpty()
-                    val nextLine = displayTimed.getOrNull(activeIdx + 1)?.text
-                    if (!prevLine.isNullOrBlank()) {
-                        Text(
-                            prevLine,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = Color.White.copy(alpha = 0.45f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    Text(
-                        currLine,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    if (!nextLine.isNullOrBlank()) {
-                        Text(
-                            nextLine,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = Color.White.copy(alpha = 0.55f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-                plainLines.isNotEmpty() -> {
-                    plainLines.forEachIndexed { idx, line ->
-                        Text(
-                            line,
-                            style = if (idx == 0) MaterialTheme.typography.titleSmall else MaterialTheme.typography.bodyMedium,
-                            fontWeight = if (idx == 0) FontWeight.SemiBold else FontWeight.Normal,
-                            color = Color.White.copy(alpha = if (idx == 0) 0.95f else 0.62f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-                else -> {
-                    Text(
-                        lyricsStatus,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = Color.White.copy(alpha = 0.7f),
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
         }
     }
 }
@@ -2979,23 +3084,27 @@ private fun PlayerTimeline(
                     .clip(RoundedCornerShape(2.dp))
                     .background(Color.White.copy(alpha = 0.18f))
             )
-            // Active fill
+            // Active fill updated strictly on the GPU via scaleX (zero layout re-measure jitter)
             Box(
                 modifier = Modifier
-                    .fillMaxWidth(displayProgress)
+                    .fillMaxWidth()
                     .height(4.dp)
+                    .graphicsLayer {
+                        transformOrigin = TransformOrigin(0f, 0.5f)
+                        scaleX = displayProgress
+                    }
                     .clip(RoundedCornerShape(2.dp))
                     .background(if (scrubbing) MaterialTheme.colorScheme.primary else Color.White)
             )
-            // Minimal circular thumb clamped strictly inside the track bounds
-            val density = androidx.compose.ui.platform.LocalDensity.current
+            // Minimal circular thumb positioned strictly via GPU translationX
+            val density = LocalDensity.current
             val thumbSizeDp = if (scrubbing) 14.dp else 11.dp
             val thumbSizePx = with(density) { thumbSizeDp.toPx() }
             val thumbCenterPx = (barWidthPx * displayProgress)
                 .coerceIn(thumbSizePx / 2f, (barWidthPx - thumbSizePx / 2f).coerceAtLeast(thumbSizePx / 2f))
             Box(
                 modifier = Modifier
-                    .offset(x = with(density) { (thumbCenterPx - thumbSizePx / 2f).toDp() })
+                    .graphicsLayer { translationX = thumbCenterPx - thumbSizePx / 2f }
                     .size(thumbSizeDp)
                     .clip(CircleShape)
                     .background(Color.White)
@@ -3027,14 +3136,23 @@ private fun DetailMetric(label: String, value: String) {
 
 @Composable
 private fun LyricsScreen(
+    trackTitle: String,
+    trackArtist: String,
+    artworkUrl: String,
+    lowMemory: Boolean,
     lyrics: String,
     timedLyrics: List<TimedLyric>,
     lyricsStatus: String,
     positionState: LongState,
+    onBack: (() -> Unit)?,
     onSeekTo: (Long) -> Unit,
     onLyricsChange: (String) -> Unit
 ) {
+    val context = LocalContext.current
     val listState = rememberLazyListState()
+    var showEditor by remember { mutableStateOf(false) }
+    val glowColor = MaterialTheme.colorScheme.primary
+
     val parsedFallback = remember(lyrics) {
         if (timedLyrics.isEmpty() && lyrics.contains('[')) LyricParser.parseSyncedLyrics(lyrics) else emptyList()
     }
@@ -3044,58 +3162,233 @@ private fun LyricsScreen(
             LyricParser.activeIndex(displayTimed, positionState.longValue).coerceAtLeast(0)
         }
     }
+
+    // Center the active line smoothly inside the viewport as lyrics progress.
     LaunchedEffect(activeIndex, displayTimed.size) {
         if (displayTimed.isNotEmpty()) {
-            listState.animateScrollToItem(activeIndex.coerceAtMost(displayTimed.lastIndex))
+            val target = activeIndex.coerceIn(0, displayTimed.lastIndex)
+            val viewportHeight = listState.layoutInfo.viewportSize.height
+            val centerOffset = if (viewportHeight > 0) -(viewportHeight / 3) else 0
+            listState.animateScrollToItem(index = target, scrollOffset = centerOffset)
         }
     }
-    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-        Spacer(Modifier.height(8.dp))
-        Text("SING ALONG", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, letterSpacing = 1.5.sp)
-        Text("Live lyrics", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-        Text(lyricsStatus, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-        Spacer(Modifier.height(12.dp))
-        if (displayTimed.isNotEmpty()) {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.weight(1f).fillMaxWidth(),
-                contentPadding = PaddingValues(vertical = 32.dp),
-                verticalArrangement = Arrangement.spacedBy(18.dp)
+
+    Box(modifier = Modifier.fillMaxSize().background(AuralisBg)) {
+        // Full-bleed blurred album artwork background (downsampled for silky low-end smoothness)
+        if (artworkUrl.isNotBlank()) {
+            val bgRequest = remember(artworkUrl, lowMemory) {
+                ImageRequest.Builder(context)
+                    .data(artworkUrl)
+                    .size(if (lowMemory) 110 else 180, if (lowMemory) 110 else 180)
+                    .crossfade(false)
+                    .memoryCachePolicy(CachePolicy.ENABLED)
+                    .diskCachePolicy(CachePolicy.ENABLED)
+                    .build()
+            }
+            AsyncImage(
+                model = bgRequest,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        scaleX = 1.12f
+                        scaleY = 1.12f
+                        alpha = if (lowMemory) 0.42f else 0.56f
+                    }
+                    .then(if (lowMemory) Modifier else Modifier.blur(28.dp))
+            )
+        }
+
+        // Subtle dark atmospheric gradient scrim so glowing white text is always effortless to read
+        Box(
+            modifier = Modifier.fillMaxSize().background(
+                Brush.verticalGradient(
+                    colors = listOf(
+                        Color(0xB8090A0F),
+                        Color(0x88090A0F),
+                        Color(0xCC090A0F),
+                        Color(0xF0090A0F)
+                    )
+                )
+            )
+        )
+
+        Column(modifier = Modifier.fillMaxSize()) {
+            // Minimal header floating over blurred album art
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                itemsIndexed(displayTimed, key = { index, line -> "${line.timeMs}_$index" }) { index, line ->
+                if (onBack != null) {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Close lyrics", tint = Color.White, modifier = Modifier.size(30.dp))
+                    }
+                } else {
+                    Spacer(Modifier.width(10.dp))
+                }
+                Column(modifier = Modifier.weight(1f), horizontalAlignment = if (onBack != null) Alignment.CenterHorizontally else Alignment.Start) {
                     Text(
-                        line.text,
-                        modifier = Modifier.fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable { onSeekTo(line.timeMs) }
-                            .padding(vertical = 4.dp, horizontal = 6.dp),
-                        textAlign = TextAlign.Center,
-                        style = if (index == activeIndex) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleMedium,
-                        fontWeight = if (index == activeIndex) FontWeight.Bold else FontWeight.Medium,
-                        color = if (index == activeIndex) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
+                        text = trackTitle,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = listOfNotNull(trackArtist.takeIf { it.isNotBlank() }, lyricsStatus).joinToString(" · "),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White.copy(alpha = 0.72f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                IconButton(onClick = { showEditor = !showEditor }) {
+                    Icon(
+                        if (showEditor) Icons.Default.Check else Icons.Default.EditNote,
+                        contentDescription = if (showEditor) "Done editing" else "Paste or edit lyrics",
+                        tint = Color.White
                     )
                 }
             }
-        } else if (lyrics.isNotBlank()) {
-            Text(
-                lyrics,
-                modifier = Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(12.dp),
-                style = MaterialTheme.typography.bodyLarge
-            )
-        } else {
-            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                Text("Lyrics aren't available for this track yet.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+
+            if (displayTimed.isNotEmpty()) {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 24.dp),
+                    contentPadding = PaddingValues(top = 120.dp, bottom = 180.dp),
+                    verticalArrangement = Arrangement.spacedBy(22.dp)
+                ) {
+                    itemsIndexed(displayTimed, key = { index, line -> "${line.timeMs}_$index" }) { index, line ->
+                        val isActive = index == activeIndex
+                        val distance = kotlin.math.abs(index - activeIndex)
+                        val targetScale = if (isActive) 1.05f else if (distance == 1) 0.96f else 0.92f
+                        val targetAlpha = when {
+                            isActive -> 1f
+                            distance == 1 -> 0.56f
+                            distance == 2 -> 0.36f
+                            else -> 0.22f
+                        }
+                        val animDuration = if (lowMemory) 140 else 280
+                        val scale by animateFloatAsState(
+                            targetValue = targetScale,
+                            animationSpec = tween(durationMillis = animDuration),
+                            label = "lyricScale"
+                        )
+                        val alpha by animateFloatAsState(
+                            targetValue = targetAlpha,
+                            animationSpec = tween(durationMillis = animDuration),
+                            label = "lyricAlpha"
+                        )
+                        val textColor by animateColorAsState(
+                            targetValue = if (isActive) Color.White else Color.White.copy(alpha = 0.92f),
+                            animationSpec = tween(durationMillis = animDuration),
+                            label = "lyricColor"
+                        )
+
+                        Text(
+                            text = line.text,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .graphicsLayer {
+                                    scaleX = scale
+                                    scaleY = scale
+                                    this.alpha = alpha
+                                    transformOrigin = TransformOrigin(0.5f, 0.5f)
+                                }
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { onSeekTo(line.timeMs) }
+                                .padding(vertical = 4.dp, horizontal = 8.dp),
+                            textAlign = TextAlign.Center,
+                            style = (if (isActive) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleLarge).copy(
+                                shadow = if (isActive) Shadow(
+                                    color = glowColor.copy(alpha = 0.9f),
+                                    offset = Offset.Zero,
+                                    blurRadius = if (lowMemory) 12f else 28f
+                                ) else null
+                            ),
+                            fontWeight = if (isActive) FontWeight.ExtraBold else FontWeight.SemiBold,
+                            color = textColor,
+                            lineHeight = if (isActive) 32.sp else 28.sp
+                        )
+                    }
+                }
+            } else if (lyrics.isNotBlank()) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 26.dp, vertical = 20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        text = lyrics,
+                        style = MaterialTheme.typography.titleLarge.copy(
+                            shadow = Shadow(
+                                color = glowColor.copy(alpha = 0.45f),
+                                offset = Offset.Zero,
+                                blurRadius = if (lowMemory) 8f else 18f
+                            )
+                        ),
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White.copy(alpha = 0.94f),
+                        textAlign = TextAlign.Center,
+                        lineHeight = 32.sp
+                    )
+                }
+            } else {
+                Box(
+                    modifier = Modifier.weight(1f).fillMaxWidth().padding(32.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.Lyrics,
+                            contentDescription = null,
+                            tint = Color.White.copy(alpha = 0.65f),
+                            modifier = Modifier.size(44.dp)
+                        )
+                        Text(
+                            text = lyricsStatus,
+                            color = Color.White.copy(alpha = 0.85f),
+                            style = MaterialTheme.typography.titleMedium,
+                            textAlign = TextAlign.Center
+                        )
+                        TextButton(onClick = { showEditor = true }) {
+                            Text("Paste lyrics or LRC", color = glowColor, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
+
+            AnimatedVisibility(
+                visible = showEditor,
+                enter = fadeIn(tween(150)) + expandVertically(tween(180)),
+                exit = fadeOut(tween(120)) + shrinkVertically(tween(150))
+            ) {
+                OutlinedTextField(
+                    value = lyrics,
+                    onValueChange = onLyricsChange,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                    minLines = 3,
+                    maxLines = 5,
+                    placeholder = { Text("Paste plain lyrics or [mm:ss.xx] LRC timestamps…", color = Color.White.copy(alpha = 0.55f)) },
+                    shape = RoundedCornerShape(18.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = Color.White,
+                        unfocusedTextColor = Color.White,
+                        focusedContainerColor = Color(0xBB101218),
+                        unfocusedContainerColor = Color(0x99101218),
+                        focusedBorderColor = glowColor,
+                        unfocusedBorderColor = Color.White.copy(alpha = 0.25f)
+                    )
+                )
             }
         }
-        OutlinedTextField(
-            value = lyrics,
-            onValueChange = onLyricsChange,
-            modifier = Modifier.fillMaxWidth(),
-            minLines = 2,
-            maxLines = 4,
-            placeholder = { Text("Paste lyrics or LRC timestamps as a fallback…") },
-            shape = RoundedCornerShape(18.dp)
-        )
-        Spacer(Modifier.height(10.dp))
     }
 }

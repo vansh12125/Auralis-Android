@@ -3,36 +3,23 @@ package com.aeri.android
 import java.util.Locale
 
 /**
- * Pure-Kotlin balanced music-only filter for YouTube search and recommendations.
- * Excludes Shorts, livestreams, podcasts, interviews, tutorials, reactions, gaming,
- * and overly long mixes/compilations while preserving normal songs, official audio,
- * acoustic/live music performances, and music videos of reasonable length.
+ * Pure-Kotlin Shorts-only filter for search and recommendations.
+ * Excludes YouTube Shorts while allowing all other results (songs, long mixes,
+ * full albums, live performances, podcasts, videos, etc.).
  */
 object MusicOnlyFilter {
-    const val MIN_DURATION_SECONDS = 45L
-    const val MAX_DURATION_SECONDS = 15L * 60L // 15 minutes
+    const val MIN_SHORT_DURATION_THRESHOLD_SECONDS = 60L
 
-    private val excludedUrlPatterns = listOf(
-        "/shorts/",
-        "/live/"
+    private val shortsUrlPatterns = listOf(
+        "/shorts/"
     )
 
-    private val excludedTitleRegex = Regex(
-        pattern = "(?i)(?:\\b#?shorts\\b|\\bpodcast\\b|\\binterview\\b|\\bepisode\\s*#?\\d+\\b|\\bep\\.?\\s*\\d+\\b|\\bfull\\s+album\\b|\\bjukebox\\b|\\bnon[-\\s]?stop\\b|\\bmegamix\\b|\\bmashup\\s+mix\\b|\\bcompilation\\b|\\b1\\s*hour\\b|\\b2\\s*hours?\\b|\\b3\\s*hours?\\b|\\blive\\s+stream\\b|\\blivestream\\b|\\breaction\\b|\\breacts?\\s+to\\b|\\breview\\b|\\bunboxing\\b|\\btutorial\\b|\\bhow\\s+to\\b|\\bgameplay\\b|\\bwalkthrough\\b|\\btrailer\\b|\\bteaser\\b|\\bmovie\\s+scene\\b|\\bcomedy\\b|\\bstand[-\\s]?up\\b|\\bvlog\\b|\\bnews\\b|\\bdocumentary\\b|\\bbehind\\s+the\\s+scenes\\b|\\bmaking\\s+of\\b|\\baudiobook\\b|\\bspeech\\b|\\blecture\\b|\\bsermon\\b|\\bq\\s*&\\s*a\\b|\\bexplained\\b|\\bbreakdown\\b)"
-    )
-
-    private val excludedChannelRegex = Regex(
-        pattern = "(?i)(?:\\bpodcast\\b|\\bnews\\b|\\btv\\s*news\\b|\\bgaming\\b|\\bvlogs?\\b|\\bcomedy\\b|\\bclips\\b|\\binterviews?\\b)"
-    )
-
-    private val strongMusicSignalRegex = Regex(
-        pattern = "(?i)(?:\\bofficial\\s+(?:audio|music\\s+video|video|lyric(?:s)?\\s+video|visualizer)\\b|\\blyrics?\\b|\\btopic\\b|\\bvevo\\b|\\bft\\.?\\b|\\bfeat\\.?\\b|\\bremix\\b|\\bacoustic\\b|\\bunplugged\\b|\\blive\\s+at\\b|\\blive\\s+session\\b|\\bcover\\b|\\binstrumental\\b|\\bost\\b|\\bsoundtrack\\b|\\bfrom\\s+[\"“']|\\bsingle\\b|\\baudio\\b)"
+    private val shortsTitleRegex = Regex(
+        pattern = "(?i)(?:#shorts\\b|\\byoutube\\s+shorts\\b|\\bshort\\s+video\\b)"
     )
 
     /**
-     * Returns true when a track passes balanced music-only checks.
-     * [strict] can be enabled for recommendations where stray non-music videos
-     * are especially disruptive.
+     * Returns true for every non-empty candidate except Shorts.
      */
     fun isMusicCandidate(
         title: String,
@@ -45,32 +32,11 @@ object MusicOnlyFilter {
         if (cleanTitle.isBlank()) return false
 
         val lowerUrl = pageUrl.lowercase(Locale.ROOT)
-        if (excludedUrlPatterns.any { lowerUrl.contains(it) }) return false
+        if (shortsUrlPatterns.any { lowerUrl.contains(it) }) return false
+        if (shortsTitleRegex.containsMatchIn(cleanTitle)) return false
 
-        // Reject live streams (duration <= 0) and very short clips/Shorts or long mixes.
-        if (durationSeconds <= 0L) return false
-        if (durationSeconds < MIN_DURATION_SECONDS) return false
-        if (durationSeconds > MAX_DURATION_SECONDS) return false
-
-        val hasStrongMusicSignal =
-            strongMusicSignalRegex.containsMatchIn(cleanTitle) ||
-                artist.contains("- Topic", ignoreCase = true) ||
-                artist.contains("VEVO", ignoreCase = true) ||
-                artist.contains("Records", ignoreCase = true) ||
-                artist.contains("Music", ignoreCase = true)
-
-        if (excludedTitleRegex.containsMatchIn(cleanTitle)) {
-            return false
-        }
-
-        if (strict && excludedChannelRegex.containsMatchIn(artist) && !hasStrongMusicSignal) {
-            return false
-        }
-
-        // For 10–15 minute tracks, allow only when there is a music signal (e.g. extended track / live song).
-        if (durationSeconds > 10L * 60L && !hasStrongMusicSignal) {
-            return false
-        }
+        // Drop ultra-short vertical clips when duration is explicitly reported under 60 seconds.
+        if (durationSeconds in 1L until MIN_SHORT_DURATION_THRESHOLD_SECONDS) return false
 
         return true
     }
@@ -78,11 +44,9 @@ object MusicOnlyFilter {
     fun filterTracks(tracks: List<OnlineTrack>, strict: Boolean = false): List<OnlineTrack> {
         if (tracks.isEmpty()) return emptyList()
         return tracks.filter { track ->
-            // Non-YouTube providers (SoundCloud, Bandcamp) are dedicated music catalogues;
-            // still guard against empty titles, Shorts, and extreme durations.
             if (track.serviceId != 0) {
                 track.title.isNotBlank() &&
-                    (track.durationSeconds <= 0L || track.durationSeconds in MIN_DURATION_SECONDS..MAX_DURATION_SECONDS)
+                    !(track.durationSeconds in 1L until MIN_SHORT_DURATION_THRESHOLD_SECONDS)
             } else {
                 isMusicCandidate(
                     title = track.title,

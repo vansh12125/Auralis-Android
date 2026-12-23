@@ -36,7 +36,7 @@ class MusicFilterTest {
     }
 
     @Test
-    fun rejectsShortsPodcastsLivestreamsAndLongMixes() {
+    fun rejectsShortsOnlyAndAllowsAllOtherResults() {
         assertFalse(
             MusicOnlyFilter.isMusicCandidate(
                 title = "Funny singing clip #shorts",
@@ -47,13 +47,29 @@ class MusicFilterTest {
         )
         assertFalse(
             MusicOnlyFilter.isMusicCandidate(
+                title = "Quick clip #Shorts",
+                artist = "Creator",
+                pageUrl = "https://www.youtube.com/watch?v=abcdefghijk",
+                durationSeconds = 90L
+            )
+        )
+        assertFalse(
+            MusicOnlyFilter.isMusicCandidate(
+                title = "Mini clip",
+                artist = "Creator",
+                pageUrl = "https://www.youtube.com/watch?v=abcdefghijk",
+                durationSeconds = 42L
+            )
+        )
+        assertTrue(
+            MusicOnlyFilter.isMusicCandidate(
                 title = "Joe Rogan Podcast Episode 2100",
                 artist = "Podcast Clips",
                 pageUrl = "https://www.youtube.com/watch?v=abcdefghijk",
                 durationSeconds = 400L
             )
         )
-        assertFalse(
+        assertTrue(
             MusicOnlyFilter.isMusicCandidate(
                 title = "24/7 Lofi Girl Live Stream",
                 artist = "Lofi Girl",
@@ -61,7 +77,7 @@ class MusicFilterTest {
                 durationSeconds = 0L
             )
         )
-        assertFalse(
+        assertTrue(
             MusicOnlyFilter.isMusicCandidate(
                 title = "Non-Stop Bollywood Party Jukebox 1 Hour Mix",
                 artist = "DJ Mix",
@@ -69,7 +85,7 @@ class MusicFilterTest {
                 durationSeconds = 3600L
             )
         )
-        assertFalse(
+        assertTrue(
             MusicOnlyFilter.isMusicCandidate(
                 title = "Music Video Reaction",
                 artist = "React Channel",

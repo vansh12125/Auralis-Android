@@ -178,6 +178,18 @@ object QueueCoordinator {
         }
     }
 
+    fun stopAndClearQueue() {
+        val service = serviceRef?.get()
+        if (service != null) {
+            service.stopAndClearQueue()
+        } else {
+            _queueState.value = QueueState()
+            _restoredPositionMs.value = 0L
+            _isResolving.value = false
+            _statusMessage.value = "Discover something worth replaying."
+        }
+    }
+
     fun skipNext() {
         serviceRef?.get()?.skipNext()
     }
@@ -491,6 +503,29 @@ class MusicService : MediaSessionService() {
             reconcilePreloadedNext(forceRefresh = true)
             QueueCoordinator.emitNotice("Recommendations cleared.")
         }
+    }
+
+    internal fun stopAndClearQueue() {
+        stopPeriodicSaveLoop()
+        persistDebounceJob?.cancel()
+        cancelBackgroundJobs()
+        currentVideoMode = false
+        failedProvidersByItemId.clear()
+        exoPlayer?.let { player ->
+            player.playWhenReady = false
+            player.stop()
+            player.clearMediaItems()
+        }
+        QueueCoordinator.publishResolving(false)
+        QueueCoordinator.publishRestoredPosition(0L)
+        QueueCoordinator.publishStatus("Discover something worth replaying.")
+        QueueCoordinator.publishState(QueueState())
+        lastPersistedSignature = ""
+        getSharedPreferences(PREFS_NAME_SERVICE, MODE_PRIVATE)
+            .edit()
+            .remove(PLAYER_STATE_KEY)
+            .apply()
+        refreshNotificationLayout()
     }
 
     internal fun togglePlayPause() {
