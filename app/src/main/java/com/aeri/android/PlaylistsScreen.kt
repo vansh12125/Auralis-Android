@@ -1071,6 +1071,7 @@ fun ImportSpotifyPlaylistDialog(
     errorMessage: String,
     onDismiss: () -> Unit,
     onCancelImport: () -> Unit,
+    onPickCsvFile: () -> Unit,
     onImportUrl: (String) -> Unit,
     onImportCsv: (name: String, csv: String) -> Unit
 ) {
@@ -1111,7 +1112,7 @@ fun ImportSpotifyPlaylistDialog(
                         contentColor = MaterialTheme.colorScheme.primary
                     ) {
                         Tab(selected = mode == 0, onClick = { mode = 0 }, text = { Text("Spotify Link") })
-                        Tab(selected = mode == 1, onClick = { mode = 1 }, text = { Text("CSV Paste") })
+                        Tab(selected = mode == 1, onClick = { mode = 1 }, text = { Text("CSV File / Paste") })
                     }
                     if (mode == 0) {
                         Text(
@@ -1129,10 +1130,18 @@ fun ImportSpotifyPlaylistDialog(
                         )
                     } else {
                         Text(
-                            "For large playlists (100+ tracks), paste Exportify CSV text containing Track Name & Artist Name(s).",
+                            "Pick an Exportify .csv file or paste CSV text containing Track Name & Artist Name(s). Ideal for large playlists (100+ tracks).",
                             style = MaterialTheme.typography.bodySmall,
                             color = PlTextSecondary
                         )
+                        FilledTonalButton(
+                            onClick = onPickCsvFile,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Default.FileUpload, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Choose .csv file")
+                        }
                         OutlinedTextField(
                             value = csvName,
                             onValueChange = { csvName = it },
@@ -1143,7 +1152,7 @@ fun ImportSpotifyPlaylistDialog(
                         OutlinedTextField(
                             value = csvBody,
                             onValueChange = { csvBody = it },
-                            label = { Text("CSV contents") },
+                            label = { Text("Or paste CSV contents") },
                             minLines = 3,
                             maxLines = 5,
                             modifier = Modifier.fillMaxWidth()

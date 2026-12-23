@@ -280,7 +280,7 @@ private suspend fun fetchTrackLyrics(
     val altTitleFromTitle = if (dashParts.size == 2) cleanLyricsTitle(dashParts[1]) else ""
 
     val base = "https://lrclib.net/api"
-    val clientAgent = "Auralis/0.3.3 (https://github.com/vansh12125/Auralis-Android)"
+    val clientAgent = "Auralis/0.3.4 (https://github.com/vansh12125/Auralis-Android)"
 
     suspend fun requestText(url: String): String? = withContext(Dispatchers.IO) {
         val connection = (URL(url).openConnection() as HttpURLConnection).apply {
@@ -402,7 +402,7 @@ private suspend fun extractArtworkAccent(imageUrl: String): Color? = withContext
             connectTimeout = 5_000
             readTimeout = 7_000
             instanceFollowRedirects = true
-            setRequestProperty("User-Agent", "Auralis/0.3.3")
+            setRequestProperty("User-Agent", "Auralis/0.3.4")
         }
         try {
             if (connection.responseCode !in 200..299) return@withContext null
@@ -1309,6 +1309,45 @@ fun AeriApp() {
         }
     }
 
+    val importCsvLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch(Dispatchers.IO) {
+            val fileName = runCatching {
+                context.contentResolver.query(
+                    uri,
+                    arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+                    null,
+                    null,
+                    null
+                )?.use { cursor ->
+                    if (cursor.moveToFirst()) cursor.getString(0) else null
+                }
+            }.getOrNull()
+            val derivedName = fileName
+                ?.substringBeforeLast('.')
+                ?.replace('_', ' ')
+                ?.replace('-', ' ')
+                ?.trim()
+                ?.takeIf { it.isNotBlank() }
+                ?: "Spotify Import"
+            val raw = runCatching {
+                context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+            }.getOrNull()
+            withContext(Dispatchers.Main) {
+                if (raw.isNullOrBlank()) {
+                    spotifyError = "Selected CSV file was empty or unreadable."
+                } else {
+                    runSpotifyImport {
+                        SpotifyPlaylistImporter.parseCsv(raw, derivedName)
+                            ?: throw IllegalArgumentException("Could not parse CSV. Include a 'Track Name' header column.")
+                    }
+                }
+            }
+        }
+    }
+
     fun exportPlaylistJson(playlist: UserPlaylist) {
         pendingExportJson = PlaylistJsonCodec.exportSingle(playlist)
         exportJsonLauncher.launch(PlaylistJsonCodec.safeExportFileName(playlist.name))
@@ -2046,6 +2085,9 @@ fun AeriApp() {
                 errorMessage = spotifyError,
                 onDismiss = { showImportSpotifyDialog = false },
                 onCancelImport = { spotifyImportJob?.cancel() },
+                onPickCsvFile = {
+                    importCsvLauncher.launch(arrayOf("text/csv", "text/comma-separated-values", "application/csv", "text/*"))
+                },
                 onImportUrl = { url -> runSpotifyImport { SpotifyPlaylistImporter.fetchMetadata(url) } },
                 onImportCsv = { name, csv ->
                     runSpotifyImport {
