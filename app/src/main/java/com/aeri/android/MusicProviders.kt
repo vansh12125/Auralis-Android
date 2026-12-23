@@ -367,6 +367,10 @@ object MusicProviderManager {
         resolvedCache.remove(pageUrl)
     }
 
+    fun clearResolvedCache() {
+        resolvedCache.clear()
+    }
+
     suspend fun search(query: String): List<OnlineTrack> = coroutineScope {
         val youtube = async { runCatching { searchYouTubeWithFallback(query) }.getOrDefault(emptyList()) }
         val soundCloudResults = async {

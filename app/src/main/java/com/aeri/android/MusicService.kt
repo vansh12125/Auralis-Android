@@ -1,7 +1,10 @@
 package com.aeri.android
 
+import android.app.ActivityManager
 import android.app.PendingIntent
+import android.content.ComponentCallbacks2
 import android.content.Intent
+import android.net.ConnectivityManager
 import android.net.Uri
 import android.os.Bundle
 import androidx.media3.common.AudioAttributes
@@ -231,6 +234,27 @@ class MusicService : MediaSessionService() {
     private val recommendedSeedCooldown = LruTtlCache<String, Boolean>(24, 20 * 60 * 1000L)
     private var preloadedNextItemId: String? = null
     private var lastPersistedSignature: String = ""
+    private var isLowEndDevice: Boolean = false
+
+    private fun isConstrainedNetwork(): Boolean {
+        val cm = getSystemService(CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+        return runCatching {
+            cm.isActiveNetworkMetered ||
+                cm.restrictBackgroundStatus == ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED
+        }.getOrDefault(false)
+    }
+
+    private fun shouldDeferPreload(player: ExoPlayer): Boolean {
+        if (!player.isPlaying || player.playbackState != Player.STATE_READY) return true
+        if (!isLowEndDevice && !isConstrainedNetwork()) return false
+        val durationMs = player.duration
+        if (durationMs <= 0L) return true
+        val remainingMs = (durationMs - player.currentPosition).coerceAtLeast(0L)
+        val fraction = player.currentPosition.toFloat() / durationMs.toFloat()
+        // On low-RAM or metered/data-saver connections, wait until the last 45s or >70% played
+        // so the next track never steals bandwidth or heap during the current track.
+        return remainingMs > 45_000L && fraction < 0.70f
+    }
 
     private val customActions = listOf(ACTION_FAVORITE, ACTION_REPEAT)
 
@@ -649,7 +673,8 @@ class MusicService : MediaSessionService() {
 
     /**
      * Resolves AT MOST ONE upcoming track (the immediate next track in the queue)
-     * so transitions are smooth without hammering providers or draining mobile data.
+     * strictly when the active track is smoothly playing. On low-RAM or metered/data-saver
+     * networks, defers resolution & buffering until the final 45s (or 70% progress).
      */
     private fun reconcilePreloadedNext(forceRefresh: Boolean) {
         val player = exoPlayer ?: return
@@ -667,16 +692,24 @@ class MusicService : MediaSessionService() {
         if (!forceRefresh && preloadedNextItemId == nextItem.queueItemId && player.mediaItemCount > 1) {
             return
         }
+        if (forceRefresh) {
+            preloadNextJob?.cancel()
+            removePreloadedNextFromPlayer()
+        }
+        if (shouldDeferPreload(player)) {
+            return
+        }
+        if (preloadNextJob?.isActive == true && !forceRefresh) return
 
         preloadNextJob?.cancel()
-        removePreloadedNextFromPlayer()
         val expectedActiveId = currentState.activeItemId
         val targetItemId = nextItem.queueItemId
 
         preloadNextJob = serviceScope.launch {
-            // Brief settle delay avoids wasting requests when users skip rapidly.
-            delay(800L)
+            // Settle delay prevents wasted extractions when users skip rapidly or right after start.
+            delay(if (isLowEndDevice) 1_800L else 1_200L)
             if (state.activeItemId != expectedActiveId) return@launch
+            if (shouldDeferPreload(player)) return@launch
             val currentNext = state.items.getOrNull(state.activeIndex + 1) ?: return@launch
             if (currentNext.queueItemId != targetItemId) return@launch
 
@@ -688,7 +721,7 @@ class MusicService : MediaSessionService() {
 
             val updatedNext = verifyNext.copy(track = resolved)
             updateQueue(QueueReducer.updateTrack(state, targetItemId, resolved))
-            if (player.currentMediaItem?.mediaId == expectedActiveId) {
+            if (player.currentMediaItem?.mediaId == expectedActiveId && player.isPlaying) {
                 removePreloadedNextFromPlayer()
                 player.addMediaItem(1.coerceAtMost(player.mediaItemCount), buildMediaItem(updatedNext))
                 preloadedNextItemId = targetItemId
@@ -1000,10 +1033,12 @@ class MusicService : MediaSessionService() {
         periodicSaveJob?.cancel()
         periodicSaveJob = serviceScope.launch {
             while (isActive) {
-                delay(15_000L)
+                delay(if (isLowEndDevice) 10_000L else 12_000L)
                 val player = exoPlayer ?: break
                 if (player.isPlaying) {
                     schedulePersistState(immediate = true)
+                    // Re-check deferred lazy preload as the track nears completion.
+                    reconcilePreloadedNext(forceRefresh = false)
                 }
             }
         }
@@ -1072,6 +1107,7 @@ class MusicService : MediaSessionService() {
             if (isPlaying) {
                 QueueCoordinator.publishStatus("Playing")
                 startPeriodicSaveLoop()
+                reconcilePreloadedNext(forceRefresh = false)
             } else {
                 stopPeriodicSaveLoop()
             }
@@ -1162,18 +1198,37 @@ class MusicService : MediaSessionService() {
         val mediaSourceFactory = DefaultMediaSourceFactory(this)
             .setDataSourceFactory(cachedDataSourceFactory)
 
-        // Tuned for fast progressive audio startup and low-RAM stability on slow networks.
-        val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(
-                /* minBufferMs = */ 15_000,
-                /* maxBufferMs = */ 45_000,
-                /* bufferForPlaybackMs = */ 1_500,
-                /* bufferForPlaybackAfterRebufferMs = */ 3_000
-            )
-            .setBackBuffer(/* backBufferDurationMs = */ 10_000, /* retainBackBufferFromKeyframe = */ false)
-            .setTargetBufferBytes(12 * 1024 * 1024)
-            .setPrioritizeTimeOverSizeThresholds(true)
-            .build()
+        val am = getSystemService(ACTIVITY_SERVICE) as? ActivityManager
+        val heapMb = Runtime.getRuntime().maxMemory() / (1024L * 1024L)
+        isLowEndDevice = am?.isLowRamDevice == true || heapMb <= 192L
+
+        // Adaptive LoadControl: tighter heap & back-buffer caps on low-RAM Android devices
+        // while keeping fast 1.5s startup and safe 3s rebuffer recovery.
+        val loadControl = if (isLowEndDevice) {
+            DefaultLoadControl.Builder()
+                .setBufferDurationsMs(
+                    /* minBufferMs = */ 12_000,
+                    /* maxBufferMs = */ 30_000,
+                    /* bufferForPlaybackMs = */ 1_500,
+                    /* bufferForPlaybackAfterRebufferMs = */ 3_000
+                )
+                .setBackBuffer(/* backBufferDurationMs = */ 5_000, /* retainBackBufferFromKeyframe = */ false)
+                .setTargetBufferBytes(8 * 1024 * 1024)
+                .setPrioritizeTimeOverSizeThresholds(false)
+                .build()
+        } else {
+            DefaultLoadControl.Builder()
+                .setBufferDurationsMs(
+                    /* minBufferMs = */ 15_000,
+                    /* maxBufferMs = */ 45_000,
+                    /* bufferForPlaybackMs = */ 1_500,
+                    /* bufferForPlaybackAfterRebufferMs = */ 3_000
+                )
+                .setBackBuffer(/* backBufferDurationMs = */ 10_000, /* retainBackBufferFromKeyframe = */ false)
+                .setTargetBufferBytes(12 * 1024 * 1024)
+                .setPrioritizeTimeOverSizeThresholds(true)
+                .build()
+        }
 
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
@@ -1260,6 +1315,17 @@ class MusicService : MediaSessionService() {
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? =
         mediaSession
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+            level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND
+        ) {
+            preloadNextJob?.cancel()
+            removePreloadedNextFromPlayer()
+            MusicProviderManager.clearResolvedCache()
+        }
+    }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         val player = exoPlayer

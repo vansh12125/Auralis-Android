@@ -20,17 +20,27 @@ private const val FAVORITES_KEY_SHARED = "favorites"
  */
 @UnstableApi
 object AudioCacheProvider {
-    private const val MAX_CACHE_BYTES = 128L * 1024L * 1024L // 128 MB LRU cap for mobile storage
+    private const val MAX_CACHE_BYTES_STANDARD = 128L * 1024L * 1024L // 128 MB standard LRU cap
+    private const val MAX_CACHE_BYTES_LOW_END = 64L * 1024L * 1024L   // 64 MB low-RAM / low-storage cap
+    private const val LOW_STORAGE_THRESHOLD_BYTES = 1024L * 1024L * 1024L // 1 GB free space threshold
     private var cache: SimpleCache? = null
 
     @Synchronized
     fun get(context: Context): SimpleCache {
         cache?.let { return it }
         val appContext = context.applicationContext
+        val activityManager = appContext.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
+        val isLowRam = activityManager?.isLowRamDevice == true
         val cacheDir = File(appContext.cacheDir, "auralis_audio_cache")
+        val usableBytes = runCatching { appContext.cacheDir.usableSpace }.getOrDefault(Long.MAX_VALUE)
+        val capBytes = if (isLowRam || usableBytes < LOW_STORAGE_THRESHOLD_BYTES) {
+            MAX_CACHE_BYTES_LOW_END
+        } else {
+            MAX_CACHE_BYTES_STANDARD
+        }
         val created = SimpleCache(
             cacheDir,
-            LeastRecentlyUsedCacheEvictor(MAX_CACHE_BYTES),
+            LeastRecentlyUsedCacheEvictor(capBytes),
             StandaloneDatabaseProvider(appContext)
         )
         cache = created

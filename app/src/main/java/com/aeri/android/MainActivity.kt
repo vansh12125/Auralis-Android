@@ -95,6 +95,7 @@ import coil.request.CachePolicy
 import coil.request.ImageRequest
 import com.google.common.util.concurrent.MoreExecutors
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -728,6 +729,7 @@ fun AeriApp() {
     val isResolving by QueueCoordinator.isResolving.collectAsState()
     val coordinatorNotice by QueueCoordinator.notice.collectAsState()
     val eqState by EqualizerEngine.state.collectAsState()
+    val playlists by PlaylistStore.playlists.collectAsState()
 
     val currentTrack = queueState.currentTrack
 
@@ -775,6 +777,21 @@ fun AeriApp() {
     var showQueue by remember { mutableStateOf(false) }
     var showSpeedDialog by remember { mutableStateOf(false) }
 
+    // Playlist UI & import/export state
+    var openPlaylistId by remember { mutableStateOf<String?>(null) }
+    var addToPlaylistTrack by remember { mutableStateOf<AeriTrack?>(null) }
+    var showCreatePlaylistDialog by remember { mutableStateOf(false) }
+    var pendingTrackForNewPlaylist by remember { mutableStateOf<AeriTrack?>(null) }
+    var editingPlaylist by remember { mutableStateOf<UserPlaylist?>(null) }
+    var deletingPlaylist by remember { mutableStateOf<UserPlaylist?>(null) }
+    var showImportJsonDialog by remember { mutableStateOf(false) }
+    var showImportSpotifyDialog by remember { mutableStateOf(false) }
+    var pendingExportJson by remember { mutableStateOf("") }
+    var spotifyImportJob by remember { mutableStateOf<Job?>(null) }
+    var spotifyProgressText by remember { mutableStateOf("") }
+    var spotifyProgressFraction by remember { mutableFloatStateOf(0f) }
+    var spotifyError by remember { mutableStateOf("") }
+
     var autoUpdate by remember { mutableStateOf(prefs(context).getBoolean("auto_update", true)) }
     var updateStatus by remember { mutableStateOf("Updates are checked using GitHub Releases.") }
     var availableUpdate by remember { mutableStateOf<ReleaseInfo?>(null) }
@@ -794,7 +811,7 @@ fun AeriApp() {
         mutableFloatStateOf(audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / maxDeviceVolume)
     }
     var songVolume by remember { mutableFloatStateOf(1f) }
-    var libraryFilter by remember { mutableIntStateOf(0) }
+    var libraryFilter by remember { mutableIntStateOf(2) } // 2 Playlists, 0 On device, 1 Favourites
     var shuffleEnabled by remember { mutableStateOf(false) }
     var repeatMode by remember { mutableIntStateOf(0) } // 0 off, 1 all, 2 one
     var playbackSpeed by remember { mutableFloatStateOf(1f) }
@@ -806,9 +823,10 @@ fun AeriApp() {
     val scrubPositionState = remember { mutableFloatStateOf(0f) }
     var localNotice by remember { mutableStateOf("") }
 
-    // Load persisted local tracks, favourites, downloads, and equalizer settings off the main thread.
+    // Load persisted local tracks, favourites, downloads, playlists, and equalizer settings off the main thread.
     LaunchedEffect(context) {
         EqualizerEngine.ensureLoaded(context)
+        PlaylistStore.ensureLoaded(context)
         val loadedLocal = withContext(Dispatchers.IO) { readLocalTracks(context) }
         val loadedFavorites = withContext(Dispatchers.IO) { readFavoriteTracks(context) }
         val loadedDownloads = withContext(Dispatchers.IO) { loadDownloadRecords(context) }
@@ -1234,13 +1252,147 @@ fun AeriApp() {
         }
     }
 
+    fun savePlaylists(updated: List<UserPlaylist>) {
+        scope.launch { PlaylistStore.replaceAndSave(context, updated) }
+    }
+
+    fun importPlaylistsFromJson(rawJson: String) {
+        scope.launch {
+            val parsed = withContext(Dispatchers.Default) {
+                runCatching { PlaylistJsonCodec.parseImport(rawJson) }.getOrNull()
+            }
+            if (parsed.isNullOrEmpty()) {
+                localNotice = "Could not import JSON. Make sure it is a valid Auralis playlist export."
+                return@launch
+            }
+            val merged = PlaylistReducer.mergeImported(playlists, parsed)
+            savePlaylists(merged)
+            showImportJsonDialog = false
+            localNotice = "Imported ${parsed.size} ${if (parsed.size == 1) "playlist" else "playlists"}."
+        }
+    }
+
+    val exportJsonLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        val json = pendingExportJson
+        pendingExportJson = ""
+        if (uri == null || json.isBlank()) return@rememberLauncherForActivityResult
+        scope.launch(Dispatchers.IO) {
+            val ok = runCatching {
+                context.contentResolver.openOutputStream(uri)?.use { stream ->
+                    stream.write(json.toByteArray(Charsets.UTF_8))
+                }
+                true
+            }.getOrDefault(false)
+            withContext(Dispatchers.Main) {
+                localNotice = if (ok) "Playlist exported as JSON." else "Could not write JSON file."
+            }
+        }
+    }
+
+    val importJsonLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch(Dispatchers.IO) {
+            val raw = runCatching {
+                context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+            }.getOrNull()
+            withContext(Dispatchers.Main) {
+                if (raw.isNullOrBlank()) {
+                    localNotice = "Selected JSON file was empty or unreadable."
+                } else {
+                    importPlaylistsFromJson(raw)
+                }
+            }
+        }
+    }
+
+    fun exportPlaylistJson(playlist: UserPlaylist) {
+        pendingExportJson = PlaylistJsonCodec.exportSingle(playlist)
+        exportJsonLauncher.launch(PlaylistJsonCodec.safeExportFileName(playlist.name))
+    }
+
+    fun exportAllPlaylistsJson() {
+        if (playlists.isEmpty()) return
+        pendingExportJson = PlaylistJsonCodec.exportMultiple(playlists)
+        exportJsonLauncher.launch("auralis_playlists_backup.json")
+    }
+
+    fun sharePlaylistJson(playlist: UserPlaylist) {
+        val json = PlaylistJsonCodec.exportSingle(playlist)
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = "application/json"
+            putExtra(Intent.EXTRA_SUBJECT, "${playlist.name} (Auralis Playlist JSON)")
+            putExtra(Intent.EXTRA_TEXT, json)
+        }
+        context.startActivity(Intent.createChooser(send, "Share playlist JSON"))
+    }
+
+    fun playPlaylistTracks(playlist: UserPlaylist, shuffled: Boolean) {
+        if (playlist.tracks.isEmpty()) return
+        val order = if (shuffled) playlist.tracks.shuffled() else playlist.tracks
+        playCollection(order, 0)
+    }
+
+    fun addPlaylistToQueue(playlist: UserPlaylist) {
+        if (playlist.tracks.isEmpty()) return
+        playlist.tracks.forEach { QueueCoordinator.addUserTrack(it, playNext = false) }
+        localNotice = "Added ${playlist.tracks.size} tracks from \"${playlist.name}\" to queue."
+    }
+
+    fun runSpotifyImport(metadataProvider: suspend () -> SpotifyPlaylistMetadata) {
+        spotifyImportJob?.cancel()
+        spotifyError = ""
+        spotifyProgressText = "Fetching Spotify playlist…"
+        spotifyProgressFraction = 0f
+        spotifyImportJob = scope.launch {
+            try {
+                val meta = metadataProvider()
+                spotifyProgressText = "Matching 0 / ${meta.tracks.size} tracks…"
+                val result = SpotifyPlaylistImporter.resolveToPlaylist(meta) { done, total, currentTitle ->
+                    val fraction = if (total > 0) done.toFloat() / total else 0f
+                    scope.launch(Dispatchers.Main) {
+                        spotifyProgressFraction = fraction
+                        spotifyProgressText = "Matching $done / $total · $currentTitle"
+                    }
+                }
+                if (result.matchedCount == 0) {
+                    spotifyError = "No playable matches were found for tracks in \"${meta.name}\"."
+                } else {
+                    savePlaylists(listOf(result.playlist) + playlists)
+                    showImportSpotifyDialog = false
+                    localNotice = if (result.failedTitles.isEmpty()) {
+                        "Imported \"${result.playlist.name}\" (${result.matchedCount} tracks)."
+                    } else {
+                        "Imported \"${result.playlist.name}\" (${result.matchedCount}/${result.totalCount} matched)."
+                    }
+                }
+            } catch (_: kotlinx.coroutines.CancellationException) {
+                spotifyError = "Import cancelled."
+            } catch (error: Exception) {
+                spotifyError = error.message ?: "Spotify import failed."
+            } finally {
+                spotifyImportJob = null
+                spotifyProgressText = ""
+                spotifyProgressFraction = 0f
+            }
+        }
+    }
+
+    val openPlaylist = remember(playlists, openPlaylistId) {
+        openPlaylistId?.let { id -> playlists.firstOrNull { it.id == id } }
+    }
+
     MaterialTheme(colorScheme = colorScheme) {
-        BackHandler(enabled = showEqualizerOverlay || showLyricsOverlay || showSettings || showAbout || showFullPlayer) {
+        BackHandler(enabled = showEqualizerOverlay || showLyricsOverlay || showSettings || showAbout || showFullPlayer || openPlaylist != null) {
             when {
                 showEqualizerOverlay -> showEqualizerOverlay = false
                 showLyricsOverlay -> showLyricsOverlay = false
                 showAbout -> { showAbout = false; showSettings = true }
                 showFullPlayer -> showFullPlayer = false
+                openPlaylist != null -> openPlaylistId = null
                 settingsPage != "main" -> settingsPage = "main"
                 else -> showSettings = false
             }
@@ -1249,7 +1401,7 @@ fun AeriApp() {
         Scaffold(
             containerColor = AuralisBg,
             topBar = {
-                if (!showFullPlayer && !showLyricsOverlay && !showEqualizerOverlay) {
+                if (!showFullPlayer && !showLyricsOverlay && !showEqualizerOverlay && openPlaylist == null) {
                     TopAppBar(
                         navigationIcon = {
                             if (showAbout || showSettings) {
@@ -1576,6 +1728,7 @@ fun AeriApp() {
                         },
                         onSpeed = { showSpeedDialog = true },
                         onFavorite = { toggleFavorite(currentTrack) },
+                        onAddToPlaylist = { addToPlaylistTrack = currentTrack },
                         onDownload = { enqueueDownload(currentTrack) },
                         onQueue = { showQueue = true },
                         onVideo = { isVideoMode = QueueCoordinator.toggleVideoMode() },
@@ -1589,6 +1742,37 @@ fun AeriApp() {
                         }
                     )
 
+                    openPlaylist != null -> PlaylistDetailScreen(
+                        playlist = openPlaylist,
+                        lowMemory = liteMode,
+                        onBack = { openPlaylistId = null },
+                        onPlayAll = { shuffled -> playPlaylistTracks(openPlaylist, shuffled) },
+                        onPlayFromIndex = { index -> playCollection(openPlaylist.tracks, index) },
+                        onAddPlaylistToQueue = { addPlaylistToQueue(openPlaylist) },
+                        onAddTrackNext = { QueueCoordinator.addUserTrack(it, playNext = true) },
+                        onAddTrackQueue = { QueueCoordinator.addUserTrack(it, playNext = false) },
+                        onRemoveTrack = { track ->
+                            savePlaylists(PlaylistReducer.removeTrack(playlists, openPlaylist.id, track.uri))
+                        },
+                        onMoveTrack = { fromIdx, toIdx ->
+                            savePlaylists(PlaylistReducer.moveTrack(playlists, openPlaylist.id, fromIdx, toIdx))
+                        },
+                        onSortTracks = { mode ->
+                            savePlaylists(PlaylistReducer.sortTracks(playlists, openPlaylist.id, mode))
+                        },
+                        onExportJson = { exportPlaylistJson(openPlaylist) },
+                        onShareJson = { sharePlaylistJson(openPlaylist) },
+                        onEdit = { editingPlaylist = openPlaylist },
+                        onDuplicate = {
+                            savePlaylists(PlaylistReducer.duplicate(playlists, openPlaylist.id))
+                            localNotice = "Duplicated \"${openPlaylist.name}\"."
+                        },
+                        onClearTracks = {
+                            savePlaylists(PlaylistReducer.clearTracks(playlists, openPlaylist.id))
+                        },
+                        onDelete = { deletingPlaylist = openPlaylist }
+                    )
+
                     tab == 0 -> HomeScreen(
                         sections = homeSections,
                         loading = !homeLoaded,
@@ -1596,7 +1780,8 @@ fun AeriApp() {
                         onSearch = { tab = 1 },
                         onPlayTrack = { track -> playSeedFromDiscovery(track) },
                         onPlayNext = { QueueCoordinator.addUserTrack(it, playNext = true) },
-                        onAddQueue = { QueueCoordinator.addUserTrack(it, playNext = false) }
+                        onAddQueue = { QueueCoordinator.addUserTrack(it, playNext = false) },
+                        onAddToPlaylist = { addToPlaylistTrack = it }
                     )
 
                     tab == 1 -> DiscoverScreen(
@@ -1654,14 +1839,17 @@ fun AeriApp() {
                         onFavorite = { toggleFavorite(it) },
                         onAddQueue = { QueueCoordinator.addUserTrack(it, playNext = false) },
                         onPlayNext = { QueueCoordinator.addUserTrack(it, playNext = true) },
+                        onAddToPlaylist = { addToPlaylistTrack = it },
                         favoriteKeys = favoriteKeys
                     )
 
                     else -> LibraryScreen(
+                        playlists = playlists,
                         localTracks = localTracks,
                         favoritesCount = favoriteKeys.size,
                         favoriteTracks = favoriteTracks,
                         filter = libraryFilter,
+                        lowMemory = liteMode,
                         onFilterChange = { libraryFilter = it },
                         onImport = { importPicker.launch(arrayOf("audio/*")) },
                         onPlayLocal = { index -> playCollection(localTracks, index) },
@@ -1670,11 +1858,33 @@ fun AeriApp() {
                                 .coerceAtLeast(0)
                             playCollection(favoriteTracks, idx)
                         },
+                        onAddToPlaylist = { addToPlaylistTrack = it },
                         onRemoveLocal = { track ->
                             val updated = localTracks.filterNot { it.uri == track.uri }
                             localTracks = updated
                             scope.launch(Dispatchers.IO) { saveLocalTracks(context, updated) }
-                        }
+                        },
+                        onCreatePlaylist = {
+                            pendingTrackForNewPlaylist = null
+                            showCreatePlaylistDialog = true
+                        },
+                        onImportJson = { showImportJsonDialog = true },
+                        onImportSpotify = {
+                            spotifyError = ""
+                            showImportSpotifyDialog = true
+                        },
+                        onExportAllPlaylists = { exportAllPlaylistsJson() },
+                        onOpenPlaylist = { openPlaylistId = it.id },
+                        onPlayPlaylist = { pl, shuffled -> playPlaylistTracks(pl, shuffled) },
+                        onAddPlaylistToQueue = { addPlaylistToQueue(it) },
+                        onExportPlaylist = { exportPlaylistJson(it) },
+                        onSharePlaylistJson = { sharePlaylistJson(it) },
+                        onDuplicatePlaylist = { pl ->
+                            savePlaylists(PlaylistReducer.duplicate(playlists, pl.id))
+                            localNotice = "Duplicated \"${pl.name}\"."
+                        },
+                        onEditPlaylist = { editingPlaylist = it },
+                        onDeletePlaylist = { deletingPlaylist = it }
                     )
                 }
             }
@@ -1725,6 +1935,123 @@ fun AeriApp() {
                 },
                 confirmButton = {
                     TextButton(onClick = { showSpeedDialog = false }) { Text("Close") }
+                }
+            )
+        }
+
+        val targetForPlaylist = addToPlaylistTrack
+        if (targetForPlaylist != null) {
+            AddToPlaylistSheet(
+                track = targetForPlaylist,
+                playlists = playlists,
+                lowMemory = liteMode,
+                onDismiss = { addToPlaylistTrack = null },
+                onSelectPlaylist = { pl ->
+                    val (updated, added) = PlaylistReducer.addTrack(playlists, pl.id, targetForPlaylist)
+                    if (added) {
+                        savePlaylists(updated)
+                        localNotice = "Added to \"${pl.name}\"."
+                    } else {
+                        localNotice = "Already in \"${pl.name}\"."
+                    }
+                    addToPlaylistTrack = null
+                },
+                onCreatePlaylistWithTrack = {
+                    pendingTrackForNewPlaylist = targetForPlaylist
+                    addToPlaylistTrack = null
+                    showCreatePlaylistDialog = true
+                }
+            )
+        }
+
+        if (showCreatePlaylistDialog) {
+            CreateOrEditPlaylistDialog(
+                title = "New playlist",
+                confirmLabel = "Create",
+                onDismiss = {
+                    showCreatePlaylistDialog = false
+                    pendingTrackForNewPlaylist = null
+                },
+                onConfirm = { name, desc ->
+                    val initialTracks = listOfNotNull(pendingTrackForNewPlaylist)
+                    val (updated, created) = PlaylistReducer.create(playlists, name, desc, initialTracks)
+                    if (created != null) {
+                        savePlaylists(updated)
+                        localNotice = if (initialTracks.isNotEmpty()) {
+                            "Created \"${created.name}\" and added track."
+                        } else {
+                            "Created \"${created.name}\"."
+                        }
+                    }
+                    showCreatePlaylistDialog = false
+                    pendingTrackForNewPlaylist = null
+                }
+            )
+        }
+
+        val editTarget = editingPlaylist
+        if (editTarget != null) {
+            CreateOrEditPlaylistDialog(
+                initialName = editTarget.name,
+                initialDescription = editTarget.description,
+                title = "Edit playlist",
+                confirmLabel = "Save",
+                onDismiss = { editingPlaylist = null },
+                onConfirm = { name, desc ->
+                    savePlaylists(PlaylistReducer.rename(playlists, editTarget.id, name, desc))
+                    editingPlaylist = null
+                }
+            )
+        }
+
+        val deleteTarget = deletingPlaylist
+        if (deleteTarget != null) {
+            AlertDialog(
+                onDismissRequest = { deletingPlaylist = null },
+                containerColor = AuralisSurfaceElevated,
+                title = { Text("Delete playlist?", color = AuralisTextPrimary, fontWeight = FontWeight.Bold) },
+                text = { Text("\"${deleteTarget.name}\" (${deleteTarget.trackCount} tracks) will be permanently deleted.", color = AuralisTextSecondary) },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            savePlaylists(PlaylistReducer.delete(playlists, deleteTarget.id))
+                            if (openPlaylistId == deleteTarget.id) openPlaylistId = null
+                            deletingPlaylist = null
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB3261E), contentColor = Color.White)
+                    ) { Text("Delete") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { deletingPlaylist = null }) { Text("Cancel") }
+                }
+            )
+        }
+
+        if (showImportJsonDialog) {
+            ImportJsonPlaylistDialog(
+                onDismiss = { showImportJsonDialog = false },
+                onPickFile = {
+                    showImportJsonDialog = false
+                    importJsonLauncher.launch(arrayOf("application/json", "text/*"))
+                },
+                onImportRawJson = { raw -> importPlaylistsFromJson(raw) }
+            )
+        }
+
+        if (showImportSpotifyDialog) {
+            ImportSpotifyPlaylistDialog(
+                isImporting = spotifyImportJob != null,
+                progressText = spotifyProgressText,
+                progressFraction = spotifyProgressFraction,
+                errorMessage = spotifyError,
+                onDismiss = { showImportSpotifyDialog = false },
+                onCancelImport = { spotifyImportJob?.cancel() },
+                onImportUrl = { url -> runSpotifyImport { SpotifyPlaylistImporter.fetchMetadata(url) } },
+                onImportCsv = { name, csv ->
+                    runSpotifyImport {
+                        SpotifyPlaylistImporter.parseCsv(csv, name)
+                            ?: throw IllegalArgumentException("Could not parse CSV. Include a 'Track Name' header column.")
+                    }
                 }
             )
         }
@@ -1969,6 +2296,7 @@ private fun DiscoverScreen(
     onFavorite: (AeriTrack) -> Unit,
     onAddQueue: (AeriTrack) -> Unit,
     onPlayNext: (AeriTrack) -> Unit,
+    onAddToPlaylist: (AeriTrack) -> Unit,
     favoriteKeys: Set<String>
 ) {
     val focusManager = LocalFocusManager.current
@@ -2130,7 +2458,8 @@ private fun DiscoverScreen(
                         onDownload = { onDownload(track) },
                         onFavorite = { onFavorite(track) },
                         onAddQueue = { onAddQueue(track) },
-                        onPlayNext = { onPlayNext(track) }
+                        onPlayNext = { onPlayNext(track) },
+                        onAddToPlaylist = { onAddToPlaylist(track) }
                     )
                 }
             }
@@ -2146,7 +2475,8 @@ private fun HomeScreen(
     onSearch: () -> Unit,
     onPlayTrack: (AeriTrack) -> Unit,
     onPlayNext: (AeriTrack) -> Unit,
-    onAddQueue: (AeriTrack) -> Unit
+    onAddQueue: (AeriTrack) -> Unit,
+    onAddToPlaylist: (AeriTrack) -> Unit
 ) {
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -2156,7 +2486,7 @@ private fun HomeScreen(
             }
             IconButton(onClick = onSearch) { Icon(Icons.Default.Search, "Search music") }
         }
-        HomeDiscovery(sections, loading, lowMemory, onPlayTrack, onAddQueue, onPlayNext)
+        HomeDiscovery(sections, loading, lowMemory, onPlayTrack, onAddQueue, onPlayNext, onAddToPlaylist)
     }
 }
 
@@ -2213,7 +2543,8 @@ private fun HomeDiscovery(
     lowMemory: Boolean,
     onPlayTrack: (AeriTrack) -> Unit,
     onAddQueue: (AeriTrack) -> Unit,
-    onPlayNext: (AeriTrack) -> Unit
+    onPlayNext: (AeriTrack) -> Unit,
+    onAddToPlaylist: (AeriTrack) -> Unit
 ) {
     if (loading) {
         Column(Modifier.fillMaxWidth().padding(top = 28.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -2311,6 +2642,11 @@ private fun HomeDiscovery(
                                         leadingIcon = { Icon(Icons.Default.PlaylistAdd, null) },
                                         onClick = { menuExpanded = false; onAddQueue(track) }
                                     )
+                                    DropdownMenuItem(
+                                        text = { Text("Add to playlist") },
+                                        leadingIcon = { Icon(Icons.Default.PlaylistPlay, null) },
+                                        onClick = { menuExpanded = false; onAddToPlaylist(track) }
+                                    )
                                 }
                             }
                         }
@@ -2333,7 +2669,8 @@ private fun TrackCard(
     onDownload: () -> Unit,
     onFavorite: () -> Unit,
     onAddQueue: () -> Unit,
-    onPlayNext: () -> Unit
+    onPlayNext: () -> Unit,
+    onAddToPlaylist: () -> Unit
 ) {
     var menuExpanded by remember(track.uri) { mutableStateOf(false) }
     Surface(
@@ -2403,6 +2740,11 @@ private fun TrackCard(
                                 leadingIcon = { Icon(Icons.Default.PlaylistAdd, null) },
                                 onClick = { menuExpanded = false; onAddQueue() }
                             )
+                            DropdownMenuItem(
+                                text = { Text("Add to playlist") },
+                                leadingIcon = { Icon(Icons.Default.PlaylistPlay, null) },
+                                onClick = { menuExpanded = false; onAddToPlaylist() }
+                            )
                         }
                     }
                 }
@@ -2413,15 +2755,30 @@ private fun TrackCard(
 
 @Composable
 private fun LibraryScreen(
+    playlists: List<UserPlaylist>,
     localTracks: List<AeriTrack>,
     favoritesCount: Int,
     favoriteTracks: List<AeriTrack>,
     filter: Int,
+    lowMemory: Boolean,
     onFilterChange: (Int) -> Unit,
     onImport: () -> Unit,
     onPlayLocal: (Int) -> Unit,
     onPlayFavorite: (AeriTrack) -> Unit,
-    onRemoveLocal: (AeriTrack) -> Unit
+    onAddToPlaylist: (AeriTrack) -> Unit,
+    onRemoveLocal: (AeriTrack) -> Unit,
+    onCreatePlaylist: () -> Unit,
+    onImportJson: () -> Unit,
+    onImportSpotify: () -> Unit,
+    onExportAllPlaylists: () -> Unit,
+    onOpenPlaylist: (UserPlaylist) -> Unit,
+    onPlayPlaylist: (UserPlaylist, Boolean) -> Unit,
+    onAddPlaylistToQueue: (UserPlaylist) -> Unit,
+    onExportPlaylist: (UserPlaylist) -> Unit,
+    onSharePlaylistJson: (UserPlaylist) -> Unit,
+    onDuplicatePlaylist: (UserPlaylist) -> Unit,
+    onEditPlaylist: (UserPlaylist) -> Unit,
+    onDeletePlaylist: (UserPlaylist) -> Unit
 ) {
     val tracks = if (filter == 0) localTracks else favoriteTracks
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
@@ -2429,56 +2786,91 @@ private fun LibraryScreen(
         Text("YOUR COLLECTION", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, letterSpacing = 1.6.sp)
         Text("Your library", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(12.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(
-                selected = filter == 0,
-                onClick = { onFilterChange(0) },
-                label = { Text("On device") },
-                leadingIcon = { Icon(Icons.Default.FolderOpen, null) }
-            )
-            FilterChip(
-                selected = filter == 1,
-                onClick = { onFilterChange(1) },
-                label = { Text("Favourites ($favoritesCount)") },
-                leadingIcon = { Icon(Icons.Default.Favorite, null) }
-            )
-        }
-        if (filter == 0) {
-            Spacer(Modifier.height(8.dp))
-            Button(onClick = onImport, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(17.dp)) {
-                Icon(Icons.Default.Add, null)
-                Spacer(Modifier.width(8.dp))
-                Text("Import audio from this device")
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            item {
+                FilterChip(
+                    selected = filter == 2,
+                    onClick = { onFilterChange(2) },
+                    label = { Text("Playlists (${playlists.size})") },
+                    leadingIcon = { Icon(Icons.Default.PlaylistPlay, null) }
+                )
+            }
+            item {
+                FilterChip(
+                    selected = filter == 1,
+                    onClick = { onFilterChange(1) },
+                    label = { Text("Favourites ($favoritesCount)") },
+                    leadingIcon = { Icon(Icons.Default.Favorite, null) }
+                )
+            }
+            item {
+                FilterChip(
+                    selected = filter == 0,
+                    onClick = { onFilterChange(0) },
+                    label = { Text("On device") },
+                    leadingIcon = { Icon(Icons.Default.FolderOpen, null) }
+                )
             }
         }
-        if (tracks.isEmpty()) {
-            Spacer(Modifier.height(18.dp))
-            EmptyStateCard(
-                icon = if (filter == 0) Icons.Default.LibraryMusic else Icons.Default.FavoriteBorder,
-                title = if (filter == 0) "Your library is waiting" else "No favourites yet",
-                subtitle = if (filter == 0) "Import music files from your phone. They stay available in Auralis." else "Tap the heart on a track to keep it here."
+        if (filter == 2) {
+            PlaylistsListSection(
+                playlists = playlists,
+                lowMemory = lowMemory,
+                modifier = Modifier.weight(1f),
+                onCreateNew = onCreatePlaylist,
+                onImportJson = onImportJson,
+                onImportSpotify = onImportSpotify,
+                onExportAll = onExportAllPlaylists,
+                onOpenPlaylist = onOpenPlaylist,
+                onPlayPlaylist = onPlayPlaylist,
+                onAddPlaylistToQueue = onAddPlaylistToQueue,
+                onExportPlaylist = onExportPlaylist,
+                onSharePlaylistJson = onSharePlaylistJson,
+                onDuplicatePlaylist = onDuplicatePlaylist,
+                onEditPlaylist = onEditPlaylist,
+                onDeletePlaylist = onDeletePlaylist
             )
         } else {
-            LazyColumn(
-                Modifier.weight(1f),
-                contentPadding = PaddingValues(vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(9.dp)
-            ) {
-                itemsIndexed(tracks, key = { _, track -> canonicalTrackKey(track.uri) }) { index, track ->
-                    Surface(color = MaterialTheme.colorScheme.surface, shape = RoundedCornerShape(20.dp)) {
-                        Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                            ArtworkView(track.thumbnailUrl, Modifier.size(58.dp), 14.dp)
-                            Spacer(Modifier.width(11.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(track.title, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(track.artist, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                            IconButton(onClick = {
-                                if (filter == 0) onPlayLocal(index) else onPlayFavorite(track)
-                            }) { Icon(Icons.Default.PlayArrow, "Play", tint = MaterialTheme.colorScheme.primary) }
-                            if (filter == 0) {
-                                IconButton(onClick = { onRemoveLocal(track) }) {
-                                    Icon(Icons.Default.Close, "Remove from library")
+            if (filter == 0) {
+                Spacer(Modifier.height(8.dp))
+                Button(onClick = onImport, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(17.dp)) {
+                    Icon(Icons.Default.Add, null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Import audio from this device")
+                }
+            }
+            if (tracks.isEmpty()) {
+                Spacer(Modifier.height(18.dp))
+                EmptyStateCard(
+                    icon = if (filter == 0) Icons.Default.LibraryMusic else Icons.Default.FavoriteBorder,
+                    title = if (filter == 0) "Your library is waiting" else "No favourites yet",
+                    subtitle = if (filter == 0) "Import music files from your phone. They stay available in Auralis." else "Tap the heart on a track to keep it here."
+                )
+            } else {
+                LazyColumn(
+                    Modifier.weight(1f),
+                    contentPadding = PaddingValues(vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(9.dp)
+                ) {
+                    itemsIndexed(tracks, key = { _, track -> canonicalTrackKey(track.uri) }) { index, track ->
+                        Surface(color = MaterialTheme.colorScheme.surface, shape = RoundedCornerShape(20.dp)) {
+                            Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                ArtworkView(track.thumbnailUrl, Modifier.size(58.dp), 14.dp, lowMemory)
+                                Spacer(Modifier.width(11.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(track.title, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(track.artist, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                IconButton(onClick = { onAddToPlaylist(track) }) {
+                                    Icon(Icons.Default.PlaylistAdd, "Add to playlist", tint = AuralisTextSecondary)
+                                }
+                                IconButton(onClick = {
+                                    if (filter == 0) onPlayLocal(index) else onPlayFavorite(track)
+                                }) { Icon(Icons.Default.PlayArrow, "Play", tint = MaterialTheme.colorScheme.primary) }
+                                if (filter == 0) {
+                                    IconButton(onClick = { onRemoveLocal(track) }) {
+                                        Icon(Icons.Default.Close, "Remove from library")
+                                    }
                                 }
                             }
                         }
@@ -2677,6 +3069,7 @@ private fun FullPlayerScreen(
     onRepeat: () -> Unit,
     onSpeed: () -> Unit,
     onFavorite: () -> Unit,
+    onAddToPlaylist: () -> Unit,
     onDownload: () -> Unit,
     onQueue: () -> Unit,
     onVideo: () -> Unit,
@@ -2891,6 +3284,7 @@ private fun FullPlayerScreen(
                     Modifier.weight(1f),
                     highlighted = hasLyrics
                 )
+                PlayerActionButton(Icons.Default.PlaylistAdd, "Playlist", onAddToPlaylist, Modifier.weight(1f))
                 PlayerActionButton(Icons.Default.Download, "Save", onDownload, Modifier.weight(1f))
                 if (track.videoUrl.isNotBlank()) {
                     PlayerActionButton(Icons.Default.OndemandVideo, if (videoMode) "Audio" else "Video", onVideo, Modifier.weight(1f))
