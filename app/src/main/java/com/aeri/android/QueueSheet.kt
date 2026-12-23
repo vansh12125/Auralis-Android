@@ -116,7 +116,8 @@ fun QueueBottomSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surface,
+        containerColor = Color(0xFF13151C),
+        contentColor = Color(0xFFF5F6FA),
         tonalElevation = 0.dp,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
     ) {
@@ -168,7 +169,7 @@ fun QueueBottomSheet(
             }
 
             Spacer(Modifier.height(6.dp))
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+            HorizontalDivider(color = Color.White.copy(alpha = 0.06f))
 
             if (activeItem == null && upcomingItems.isEmpty()) {
                 Box(
@@ -403,7 +404,7 @@ private fun QueueNowPlayingRow(
 ) {
     val track = item.track
     Surface(
-        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+        color = Color(0xFF1E212B),
         shape = RoundedCornerShape(16.dp),
         modifier = Modifier
             .fillMaxWidth()
@@ -527,9 +528,9 @@ private fun SwipeToDeleteQueueRow(
 
         Surface(
             color = if (isDragged) {
-                MaterialTheme.colorScheme.surfaceVariant
+                Color(0xFF232734)
             } else {
-                MaterialTheme.colorScheme.background.copy(alpha = 0.65f)
+                Color(0xFF181B24)
             },
             shape = RoundedCornerShape(14.dp),
             modifier = Modifier

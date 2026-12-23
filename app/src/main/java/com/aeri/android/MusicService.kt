@@ -1084,6 +1084,10 @@ class MusicService : MediaSessionService() {
             schedulePersistState(immediate = false)
         }
 
+        override fun onAudioSessionIdChanged(audioSessionId: Int) {
+            EqualizerEngine.attachToSession(this@MusicService, audioSessionId)
+        }
+
         override fun onPlayerError(error: PlaybackException) {
             val player = exoPlayer ?: return
             handlePlaybackError(player, error)
@@ -1093,6 +1097,7 @@ class MusicService : MediaSessionService() {
     override fun onCreate() {
         super.onCreate()
         QueueCoordinator.attach(this)
+        EqualizerEngine.ensureLoaded(this)
 
         val defaultHeaders = mapOf(
             "User-Agent" to NewPipeSource.USER_AGENT,
@@ -1159,6 +1164,10 @@ class MusicService : MediaSessionService() {
             .build()
         exoPlayer = realPlayer
         realPlayer.addListener(playerListener)
+        val initialSessionId = realPlayer.audioSessionId
+        if (initialSessionId != C.AUDIO_SESSION_ID_UNSET && initialSessionId > 0) {
+            EqualizerEngine.attachToSession(this, initialSessionId)
+        }
 
         // Wrap ExoPlayer in a ForwardingPlayer so MediaSession / notification / Bluetooth
         // Next & Previous buttons drive the unified QueueCoordinator seamlessly.
@@ -1249,6 +1258,7 @@ class MusicService : MediaSessionService() {
             player.removeListener(playerListener)
         }
         serviceScope.cancel()
+        EqualizerEngine.releaseEffects()
         mediaSession?.release()
         mediaSession = null
         exoPlayer?.release()

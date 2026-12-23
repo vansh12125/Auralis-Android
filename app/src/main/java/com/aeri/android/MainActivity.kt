@@ -29,9 +29,11 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -55,9 +57,11 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.core.view.WindowCompat
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
@@ -119,13 +123,37 @@ private fun lyricsFromRecord(json: JSONObject): Pair<List<TimedLyric>, String>? 
     return null
 }
 
+private fun cleanLyricsTitle(raw: String): String = raw
+    .replace(Regex("(?i)\\s*\\((?:from|official|lyrics?|audio|video|visualizer|hd|4k|remaster(?:ed)?|live|slowed|reverb|sped up|feat\\.?|ft\\.?)[^)]*\\)"), "")
+    .replace(Regex("(?i)\\s*\\[(?:official|lyrics?|audio|video|visualizer|hd|4k|remaster(?:ed)?|live|full song|music video)[^]]*]"), "")
+    .replace(Regex("(?i)\\s*[-–|]\\s*(?:official\\s+)?(?:music\\s+)?(?:video|lyrics?|audio|visualizer|full\\s+song|hd|4k).*$"), "")
+    .replace(Regex("(?i)\\s+(?:feat\\.?|ft\\.?|featuring|prod\\.?)\\s+.*$"), "")
+    .trim()
+
+private fun cleanLyricsArtist(raw: String): String = raw
+    .substringBefore(" • ")
+    .substringBefore(" | ")
+    .replace(Regex("(?i)\\s*-\\s*topic$"), "")
+    .replace(Regex("(?i)\\s*vevo$"), "")
+    .replace(Regex("(?i)\\s*official$"), "")
+    .replace(Regex("(?i)\\s+(?:feat\\.?|ft\\.?|featuring|with)\\s+.*$"), "")
+    .trim()
+
 private suspend fun fetchTrackLyrics(title: String, artist: String, durationSeconds: Long): Pair<List<TimedLyric>, String> = withContext(Dispatchers.IO) {
-    val cleanTitle = title
-        .replace(Regex("(?i)\\s*\\((?:from|official|lyrics?|audio|video|visualizer)[^)]*\\)"), "")
-        .replace(Regex("(?i)\\s*\\[(?:official|lyrics?|audio|video|visualizer)[^]]*]"), "")
-        .replace(Regex("(?i)\\s*[-|]\\s*(?:official\\s+)?(?:music\\s+)?(?:video|lyrics?|audio)$"), "")
+    val cleanTitle = cleanLyricsTitle(title)
+    val cleanArtist = cleanLyricsArtist(artist)
+    val primaryArtist = cleanArtist
+        .substringBefore(",")
+        .substringBefore(" & ")
+        .substringBefore(" x ")
+        .substringBefore(" X ")
         .trim()
-    val cleanArtist = artist.substringBefore(" • ").substringBefore(" | ").trim()
+
+    // Many YouTube music tracks store "Artist - Song Title" inside the title field.
+    val dashParts = cleanTitle.split(Regex("\\s+[-–—]\\s+"), limit = 2)
+    val altArtistFromTitle = if (dashParts.size == 2) cleanLyricsArtist(dashParts[0]) else ""
+    val altTitleFromTitle = if (dashParts.size == 2) cleanLyricsTitle(dashParts[1]) else ""
+
     val base = "https://lrclib.net/api"
     val clientAgent = "Auralis/0.3.3 (https://github.com/vansh12125/Auralis-Android)"
 
@@ -146,11 +174,11 @@ private suspend fun fetchTrackLyrics(title: String, artist: String, durationSeco
     }
 
     fun enc(value: String) = URLEncoder.encode(value, "UTF-8")
-    val titleCandidates = linkedSetOf(cleanTitle, title.trim()).filter { it.isNotBlank() }
-    val artistCandidates = linkedSetOf(cleanArtist, artist.trim()).filter { it.isNotBlank() }
+    val titleCandidates = linkedSetOf(cleanTitle, altTitleFromTitle, title.trim()).filter { it.isNotBlank() }
+    val artistCandidates = linkedSetOf(cleanArtist, primaryArtist, altArtistFromTitle, artist.trim()).filter { it.isNotBlank() }
 
-    for (candidateTitle in titleCandidates) {
-        for (candidateArtist in artistCandidates) {
+    for (candidateTitle in titleCandidates.take(3)) {
+        for (candidateArtist in artistCandidates.take(3)) {
             if (durationSeconds > 0L) {
                 val exact = requestJson("$base/get?track_name=${enc(candidateTitle)}&artist_name=${enc(candidateArtist)}&duration=$durationSeconds")
                 if (exact != null) runCatching { lyricsFromRecord(JSONObject(exact)) }.getOrNull()?.let { return@withContext it }
@@ -161,7 +189,10 @@ private suspend fun fetchTrackLyrics(title: String, artist: String, durationSeco
     }
 
     val queries = linkedSetOf(
+        listOf(cleanTitle, primaryArtist).filter { it.isNotBlank() }.joinToString(" "),
+        listOf(altTitleFromTitle, altArtistFromTitle).filter { it.isNotBlank() }.joinToString(" "),
         listOf(cleanTitle, cleanArtist).filter { it.isNotBlank() }.joinToString(" "),
+        altTitleFromTitle,
         cleanTitle,
         title.trim()
     ).filter { it.isNotBlank() }
@@ -170,8 +201,8 @@ private suspend fun fetchTrackLyrics(title: String, artist: String, durationSeco
         .replace(Regex("[^\\p{L}\\p{N} ]"), " ")
         .replace(Regex("\\s+"), " ").trim()
 
-    val wantedTitle = normalize(cleanTitle)
-    val wantedArtist = normalize(cleanArtist)
+    val wantedTitles = titleCandidates.map(::normalize).filter { it.isNotBlank() }
+    val wantedArtists = artistCandidates.map(::normalize).filter { it.isNotBlank() }
     for (query in queries) {
         val body = requestJson("$base/search?q=${enc(query)}") ?: continue
         val records = runCatching { JSONArray(body) }.getOrNull() ?: continue
@@ -179,25 +210,33 @@ private suspend fun fetchTrackLyrics(title: String, artist: String, durationSeco
             .mapNotNull { record ->
                 val recordTitle = normalize(record.optString("trackName", record.optString("name")))
                 val recordArtist = normalize(record.optString("artistName"))
-                val titleMatch = recordTitle == wantedTitle ||
-                    (wantedTitle.isNotBlank() && (recordTitle.contains(wantedTitle) || wantedTitle.contains(recordTitle)))
-                val titleTokens = wantedTitle.split(" ").filter { it.length > 1 }.toSet()
-                val recordTokens = recordTitle.split(" ").toSet()
-                val overlap = if (titleTokens.isEmpty()) 0.0 else titleTokens.intersect(recordTokens).size.toDouble() / titleTokens.size
-                val artistMatch = wantedArtist.isBlank() || recordArtist.contains(wantedArtist) ||
-                    wantedArtist.contains(recordArtist) || wantedArtist.split(" ").any { it.length > 2 && it in recordArtist }
+                val hasSynced = lyricText(record, "syncedLyrics") != null
+                val titleMatch = wantedTitles.any { wanted ->
+                    recordTitle == wanted || (wanted.isNotBlank() && (recordTitle.contains(wanted) || wanted.contains(recordTitle)))
+                }
+                val bestOverlap = wantedTitles.maxOfOrNull { wanted ->
+                    val titleTokens = wanted.split(" ").filter { it.length > 1 }.toSet()
+                    val recordTokens = recordTitle.split(" ").toSet()
+                    if (titleTokens.isEmpty()) 0.0 else titleTokens.intersect(recordTokens).size.toDouble() / titleTokens.size
+                } ?: 0.0
+                val artistMatch = wantedArtists.isEmpty() || wantedArtists.any { wanted ->
+                    recordArtist.contains(wanted) || wanted.contains(recordArtist) ||
+                        wanted.split(" ").any { it.length > 2 && it in recordArtist }
+                }
                 val duration = record.optDouble("duration", -1.0)
-                val durationPenalty = if (durationSeconds > 0L && duration > 0) kotlin.math.abs(duration - durationSeconds) / 120.0 else 0.0
-                val score = (if (titleMatch) 3.0 else overlap * 2.0) + (if (artistMatch) 1.5 else 0.0) - durationPenalty
-                if (overlap >= 0.5 || titleMatch) record to score else null
+                val durationPenalty = if (durationSeconds > 0L && duration > 0) kotlin.math.abs(duration - durationSeconds) / 90.0 else 0.0
+                val syncedBonus = if (hasSynced) 0.75 else 0.0
+                val score = (if (titleMatch) 3.0 else bestOverlap * 2.2) +
+                    (if (artistMatch) 1.5 else 0.0) +
+                    syncedBonus - durationPenalty
+                if (bestOverlap >= 0.45 || titleMatch) record to score else null
             }.sortedByDescending { it.second }
-        val best = candidates.firstOrNull()
-        if (best != null) {
-            val result = lyricsFromRecord(best.first)
+        for (entry in candidates.take(3)) {
+            val result = lyricsFromRecord(entry.first)
             if (result != null) return@withContext result
         }
     }
-    emptyList<TimedLyric>() to "No lyrics found in LRCLIB. Try searching lyrics manually."
+    emptyList<TimedLyric>() to "No lyrics found yet. Tap below to paste or edit lyrics."
 }
 
 private suspend fun extractArtworkAccent(imageUrl: String): Color? = withContext(Dispatchers.IO) {
@@ -230,14 +269,15 @@ private suspend fun extractArtworkAccent(imageUrl: String): Color? = withContext
     }.getOrNull()
 }
 
-private data class AeriTheme(
-    val name: String,
-    val background: Long,
-    val surface: Long,
-    val accent: Long,
-    val secondary: Long,
-    val light: Boolean = false
-)
+// Unified dark-only obsidian palette (light mode and multi-theme switcher removed).
+private val AuralisBg = Color(0xFF0D0E12)
+private val AuralisNavBg = Color(0xFF101218)
+private val AuralisSurface = Color(0xFF161820)
+private val AuralisSurfaceElevated = Color(0xFF1E212B)
+private val AuralisTextPrimary = Color(0xFFF5F6FA)
+private val AuralisTextSecondary = Color(0xFF989DB0)
+private val AuralisDefaultAccent = Color(0xFFA992FF)
+private val AuralisHairline = Color.White.copy(alpha = 0.06f)
 
 private data class DownloadRecord(
     val id: Long,
@@ -252,21 +292,6 @@ private data class DownloadRecord(
     val totalBytes: Long = -1L
 )
 
-private val aeriThemes = listOf(
-    AeriTheme("Carbon", 0xFF101116, 0xFF1C1E27, 0xFFB8A5FF, 0xFF6E69A8),
-    AeriTheme("AMOLED", 0xFF000000, 0xFF111111, 0xFF72E6C2, 0xFF397D6D),
-    AeriTheme("Ocean", 0xFF081522, 0xFF12283A, 0xFF7DCBFF, 0xFF397DAA),
-    AeriTheme("Forest", 0xFF0D1914, 0xFF192A22, 0xFF9BDFAC, 0xFF477D58),
-    AeriTheme("Rose", 0xFF1B1018, 0xFF2B1B27, 0xFFFFA6C2, 0xFF9D5276),
-    AeriTheme("Sunset", 0xFF20130F, 0xFF33221B, 0xFFFFB36B, 0xFFA65C39),
-    AeriTheme("Light", 0xFFF6F4FA, 0xFFFFFFFF, 0xFF6750A4, 0xFFB8A6DB, true)
-)
-
-private val accentPalette = listOf(
-    0xFFB8A5FF, 0xFF72E6C2, 0xFF7DCBFF, 0xFFFFA6C2, 0xFFFFB36B,
-    0xFF9BDFAC, 0xFFFFD166, 0xFFFF8F80, 0xFFB4C7FF, 0xFFE3A6FF
-)
-
 class MainActivity : ComponentActivity() {
     companion object {
         val openPlayerRequests = MutableStateFlow(0)
@@ -274,6 +299,14 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Enforce dark obsidian system bars with crisp light icons across Android versions.
+        runCatching {
+            window.statusBarColor = 0xFF0D0E12.toInt()
+            window.navigationBarColor = 0xFF101218.toInt()
+            val insetsController = WindowCompat.getInsetsController(window, window.decorView)
+            insetsController.isAppearanceLightStatusBars = false
+            insetsController.isAppearanceLightNavigationBars = false
+        }
         if (intent.getBooleanExtra("open_player", false)) openPlayerRequests.value++
         setContent { AeriApp() }
     }
@@ -535,11 +568,12 @@ fun AeriApp() {
     val scope = rememberCoroutineScope()
     val openPlayerRequest by MainActivity.openPlayerRequests.collectAsState()
 
-    // Single authoritative queue & playback metadata state from MusicService
+    // Single authoritative queue, playback metadata, and equalizer state
     val queueState by QueueCoordinator.queueState.collectAsState()
     val statusMessage by QueueCoordinator.statusMessage.collectAsState()
     val isResolving by QueueCoordinator.isResolving.collectAsState()
     val coordinatorNotice by QueueCoordinator.notice.collectAsState()
+    val eqState by EqualizerEngine.state.collectAsState()
 
     val currentTrack = queueState.currentTrack
 
@@ -575,13 +609,14 @@ fun AeriApp() {
     var isPlaying by remember { mutableStateOf(false) }
     var isVideoMode by remember { mutableStateOf(false) }
 
-    // Clean, unambiguous navigation state (no unreachable tab branches)
+    // Clean, unambiguous navigation state
     var tab by remember { mutableIntStateOf(0) } // 0 Home, 1 Search, 2 Library
     var showAbout by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
-    var settingsPage by remember { mutableStateOf("main") } // main, themes, offline, lyrics
+    var settingsPage by remember { mutableStateOf("main") } // main, equalizer, display, offline, lyrics
     var showFullPlayer by remember { mutableStateOf(false) }
     var showLyricsOverlay by remember { mutableStateOf(false) }
+    var showEqualizerOverlay by remember { mutableStateOf(false) }
     var showDescription by remember { mutableStateOf(false) }
     var showQueue by remember { mutableStateOf(false) }
     var showSpeedDialog by remember { mutableStateOf(false) }
@@ -606,12 +641,6 @@ fun AeriApp() {
     }
     var songVolume by remember { mutableFloatStateOf(1f) }
     var libraryFilter by remember { mutableIntStateOf(0) }
-    var themeIndex by remember {
-        mutableIntStateOf(prefs(context).getInt("theme", 0).coerceIn(0, aeriThemes.lastIndex))
-    }
-    var accentIndex by remember {
-        mutableIntStateOf(prefs(context).getInt("accent", 0).coerceIn(0, accentPalette.lastIndex))
-    }
     var shuffleEnabled by remember { mutableStateOf(false) }
     var repeatMode by remember { mutableIntStateOf(0) } // 0 off, 1 all, 2 one
     var playbackSpeed by remember { mutableFloatStateOf(1f) }
@@ -623,8 +652,9 @@ fun AeriApp() {
     val scrubPositionState = remember { mutableFloatStateOf(0f) }
     var localNotice by remember { mutableStateOf("") }
 
-    // Load persisted local tracks and favourites off the main thread on startup.
+    // Load persisted local tracks, favourites, downloads, and equalizer settings off the main thread.
     LaunchedEffect(context) {
+        EqualizerEngine.ensureLoaded(context)
         val loadedLocal = withContext(Dispatchers.IO) { readLocalTracks(context) }
         val loadedFavorites = withContext(Dispatchers.IO) { readFavoriteTracks(context) }
         val loadedDownloads = withContext(Dispatchers.IO) { loadDownloadRecords(context) }
@@ -634,18 +664,16 @@ fun AeriApp() {
         downloads = loadedDownloads
     }
 
-    val selectedTheme = aeriThemes[themeIndex]
-    val accent = Color(accentPalette[accentIndex])
-    var artworkAccent by remember(accentIndex) { mutableStateOf(accent) }
+    var artworkAccent by remember { mutableStateOf(AuralisDefaultAccent) }
     val ambientAccent by animateColorAsState(
         targetValue = artworkAccent,
-        animationSpec = tween(durationMillis = if (liteMode) 220 else 750),
+        animationSpec = tween(durationMillis = if (liteMode) 220 else 700),
         label = "Auralis ambient accent"
     )
 
     val currentThumbUrl = currentTrack?.thumbnailUrl.orEmpty()
-    LaunchedEffect(currentThumbUrl, accentIndex) {
-        artworkAccent = accent
+    LaunchedEffect(currentThumbUrl) {
+        artworkAccent = AuralisDefaultAccent
         if (currentThumbUrl.isNotBlank()) {
             val extracted = extractArtworkAccent(currentThumbUrl)
             if (currentTrack?.thumbnailUrl == currentThumbUrl && extracted != null) {
@@ -654,38 +682,19 @@ fun AeriApp() {
         }
     }
 
-    val themedBackground = lerp(
-        Color(selectedTheme.background), ambientAccent, if (currentTrack == null) 0f else 0.055f
-    )
-    val themedSurface = lerp(
-        Color(selectedTheme.surface), ambientAccent, if (currentTrack == null) 0f else 0.075f
-    )
-    val colorScheme = remember(selectedTheme, ambientAccent, themedBackground, themedSurface) {
-        if (selectedTheme.light) {
-            lightColorScheme(
-                primary = ambientAccent,
-                secondary = Color(selectedTheme.secondary),
-                background = themedBackground,
-                surface = themedSurface,
-                surfaceVariant = Color(0xFFECE8F4),
-                onPrimary = Color(0xFF171320),
-                onBackground = Color(0xFF211D29),
-                onSurface = Color(0xFF211D29),
-                onSurfaceVariant = Color(0xFF625B6C)
-            )
-        } else {
-            darkColorScheme(
-                primary = ambientAccent,
-                secondary = Color(selectedTheme.secondary),
-                background = themedBackground,
-                surface = themedSurface,
-                surfaceVariant = themedSurface.copy(alpha = 0.82f),
-                onPrimary = Color(0xFF14121A),
-                onBackground = Color(0xFFF2EFF8),
-                onSurface = Color(0xFFF2EFF8),
-                onSurfaceVariant = Color(0xFFB3AFBD)
-            )
-        }
+    val colorScheme = remember(ambientAccent) {
+        darkColorScheme(
+            primary = ambientAccent,
+            secondary = AuralisDefaultAccent,
+            background = AuralisBg,
+            surface = AuralisSurface,
+            surfaceVariant = AuralisSurfaceElevated,
+            onPrimary = Color(0xFF0D0E12),
+            onBackground = AuralisTextPrimary,
+            onSurface = AuralisTextPrimary,
+            onSurfaceVariant = AuralisTextSecondary,
+            outlineVariant = Color.White.copy(alpha = 0.08f)
+        )
     }
 
     // Connect lightweight MediaController (QueueCoordinator remains the single source of truth).
@@ -790,10 +799,6 @@ fun AeriApp() {
         if (openPlayerRequest > 0 && currentTrack != null) {
             showFullPlayer = true
         }
-    }
-
-    fun persistTheme() {
-        prefs(context).edit().putInt("theme", themeIndex).putInt("accent", accentIndex).apply()
     }
 
     fun refreshDownloads() {
@@ -1067,8 +1072,9 @@ fun AeriApp() {
     }
 
     MaterialTheme(colorScheme = colorScheme) {
-        BackHandler(enabled = showLyricsOverlay || showSettings || showAbout || showFullPlayer) {
+        BackHandler(enabled = showEqualizerOverlay || showLyricsOverlay || showSettings || showAbout || showFullPlayer) {
             when {
+                showEqualizerOverlay -> showEqualizerOverlay = false
                 showLyricsOverlay -> showLyricsOverlay = false
                 showAbout -> { showAbout = false; showSettings = true }
                 showFullPlayer -> showFullPlayer = false
@@ -1078,9 +1084,9 @@ fun AeriApp() {
         }
 
         Scaffold(
-            containerColor = MaterialTheme.colorScheme.background,
+            containerColor = AuralisBg,
             topBar = {
-                if (!showFullPlayer && !showLyricsOverlay) {
+                if (!showFullPlayer && !showLyricsOverlay && !showEqualizerOverlay) {
                     TopAppBar(
                         navigationIcon = {
                             if (showAbout || showSettings) {
@@ -1088,52 +1094,55 @@ fun AeriApp() {
                                     if (showAbout) { showAbout = false; showSettings = true }
                                     else if (settingsPage != "main") settingsPage = "main"
                                     else showSettings = false
-                                }) { Icon(Icons.Default.ArrowBack, "Back") }
+                                }) { Icon(Icons.Default.ArrowBack, "Back", tint = AuralisTextPrimary) }
                             }
                         },
                         title = {
                             when {
-                                showAbout -> Text("About")
+                                showAbout -> Text("About", color = AuralisTextPrimary, fontWeight = FontWeight.SemiBold)
                                 showSettings -> Text(
                                     when (settingsPage) {
-                                        "themes" -> "Appearance"
+                                        "equalizer" -> "Equalizer"
+                                        "display" -> "Display & playback"
                                         "offline" -> "Downloads"
                                         "lyrics" -> "Lyrics"
                                         else -> "Settings"
-                                    }
+                                    },
+                                    color = AuralisTextPrimary,
+                                    fontWeight = FontWeight.SemiBold
                                 )
-                                tab == 0 -> Text("Home", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-                                tab == 1 -> Text("Search", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-                                else -> Text("Library", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                                tab == 0 -> Text("Discover", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = AuralisTextPrimary)
+                                tab == 1 -> Text("Search", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = AuralisTextPrimary)
+                                else -> Text("Library", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = AuralisTextPrimary)
                             }
                         },
                         actions = {
                             if (!showAbout && !showSettings) {
                                 if (tab == 0) {
                                     IconButton(onClick = { homeRefreshTrigger++ }) {
-                                        Icon(Icons.Default.Refresh, "Refresh recommendations")
+                                        Icon(Icons.Default.Refresh, "Refresh recommendations", tint = AuralisTextSecondary)
                                     }
                                 }
                                 if (tab != 1) {
                                     IconButton(onClick = { tab = 1; hasSubmittedSearch = false }) {
-                                        Icon(Icons.Default.Search, "Search")
+                                        Icon(Icons.Default.Search, "Search", tint = AuralisTextSecondary)
                                     }
                                 }
                                 IconButton(onClick = { showSettings = true; settingsPage = "main" }) {
-                                    Icon(Icons.Default.Settings, "Settings")
+                                    Icon(Icons.Default.Settings, "Settings", tint = AuralisTextSecondary)
                                 }
                                 IconButton(enabled = currentTrack != null, onClick = { showFullPlayer = true }) {
-                                    Icon(Icons.Default.GraphicEq, "Open player")
+                                    Icon(Icons.Default.GraphicEq, "Open player", tint = if (currentTrack != null) ambientAccent else AuralisTextSecondary.copy(alpha = 0.4f))
                                 }
                             }
                         },
-                        colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background)
+                        colors = TopAppBarDefaults.topAppBarColors(containerColor = AuralisBg)
                     )
                 }
             },
             bottomBar = {
-                if (!showFullPlayer && !showLyricsOverlay && !showAbout && !showSettings) {
-                    Column {
+                if (!showFullPlayer && !showLyricsOverlay && !showEqualizerOverlay && !showAbout && !showSettings) {
+                    Column(Modifier.background(AuralisBg)) {
                         currentTrack?.let { track ->
                             MiniPlayerBar(
                                 track = track,
@@ -1146,19 +1155,22 @@ fun AeriApp() {
                                 onPlayPause = { QueueCoordinator.togglePlayPause() }
                             )
                         }
-                        NavigationBar(containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp) {
+                        Spacer(Modifier.height(6.dp))
+                        HorizontalDivider(color = AuralisHairline)
+                        NavigationBar(containerColor = AuralisNavBg, tonalElevation = 0.dp) {
                             listOf("Home", "Search", "Library").forEachIndexed { index, label ->
                                 val icon = listOf(Icons.Default.Home, Icons.Default.Search, Icons.Default.LibraryMusic)[index]
                                 NavigationBarItem(
                                     selected = tab == index,
                                     onClick = { tab = index; if (index == 1) hasSubmittedSearch = false },
                                     icon = { Icon(icon, label) },
-                                    label = { Text(label) },
+                                    label = { Text(label, fontWeight = if (tab == index) FontWeight.SemiBold else FontWeight.Normal) },
                                     colors = NavigationBarItemDefaults.colors(
-                                        selectedIconColor = MaterialTheme.colorScheme.onPrimary,
-                                        selectedTextColor = MaterialTheme.colorScheme.primary,
-                                        indicatorColor = MaterialTheme.colorScheme.primary,
-                                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                        selectedIconColor = Color.White,
+                                        selectedTextColor = Color.White,
+                                        indicatorColor = Color.White.copy(alpha = 0.10f),
+                                        unselectedIconColor = AuralisTextSecondary,
+                                        unselectedTextColor = AuralisTextSecondary
                                     )
                                 )
                             }
@@ -1169,22 +1181,60 @@ fun AeriApp() {
         ) { padding ->
             Box(Modifier.fillMaxSize().padding(padding)) {
                 when {
+                    showEqualizerOverlay -> Column(Modifier.fillMaxSize()) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            IconButton(onClick = { showEqualizerOverlay = false }) {
+                                Icon(Icons.Default.ArrowBack, "Back to player", tint = AuralisTextPrimary)
+                            }
+                            Text(
+                                "Equalizer",
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = AuralisTextPrimary,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        EqualizerScreen(
+                            eqState = eqState,
+                            onToggleEnabled = { EqualizerEngine.setEnabled(it) },
+                            onSelectPreset = { EqualizerEngine.applyPreset(it) },
+                            onBandChange = { bandIdx, levelMb -> EqualizerEngine.setBandLevel(bandIdx, levelMb) },
+                            onBassChange = { EqualizerEngine.setBassStrength(it) },
+                            onVirtualizerChange = { EqualizerEngine.setVirtualizerStrength(it) },
+                            onReset = { EqualizerEngine.reset() }
+                        )
+                    }
+
                     showLyricsOverlay -> Column(Modifier.fillMaxSize()) {
                         Row(
-                            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+                            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             IconButton(onClick = { showLyricsOverlay = false }) {
-                                Icon(Icons.Default.ArrowBack, "Back to player")
+                                Icon(Icons.Default.ArrowBack, "Back to player", tint = AuralisTextPrimary)
                             }
-                            Text(
-                                currentTrack?.title ?: "Lyrics",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    currentTrack?.title ?: "Lyrics",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = AuralisTextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (!currentTrack?.artist.isNullOrBlank()) {
+                                    Text(
+                                        currentTrack?.artist.orEmpty(),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = AuralisTextSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
                         }
                         LyricsScreen(
                             lyrics = lyrics,
@@ -1244,23 +1294,28 @@ fun AeriApp() {
 
                     showSettings -> when (settingsPage) {
                         "main" -> SettingsHub(
-                            onAppearance = { settingsPage = "themes" },
+                            eqSummary = if (eqState.enabled && eqState.available) "${eqState.presetName} · Active" else "Presets, bands, bass boost & surround",
+                            onEqualizer = { settingsPage = "equalizer" },
+                            onDisplay = { settingsPage = "display" },
                             onDownloads = { settingsPage = "offline" },
                             onLyrics = { settingsPage = "lyrics" },
                             onAbout = { showSettings = false; showAbout = true }
                         )
-                        "themes" -> ThemesScreen(
-                            themeIndex = themeIndex,
-                            accentIndex = accentIndex,
-                            themes = aeriThemes,
-                            accents = accentPalette,
+                        "equalizer" -> EqualizerScreen(
+                            eqState = eqState,
+                            onToggleEnabled = { EqualizerEngine.setEnabled(it) },
+                            onSelectPreset = { EqualizerEngine.applyPreset(it) },
+                            onBandChange = { bandIdx, levelMb -> EqualizerEngine.setBandLevel(bandIdx, levelMb) },
+                            onBassChange = { EqualizerEngine.setBassStrength(it) },
+                            onVirtualizerChange = { EqualizerEngine.setVirtualizerStrength(it) },
+                            onReset = { EqualizerEngine.reset() }
+                        )
+                        "display" -> DisplaySettingsScreen(
                             compactRows = compactRows,
                             showStats = showStats,
                             largeArtwork = useLargeArtwork,
                             liteMode = liteMode,
                             onLiteMode = { liteMode = it; prefs(context).edit().putBoolean("lite_mode", it).apply() },
-                            onTheme = { themeIndex = it; persistTheme() },
-                            onAccent = { accentIndex = it; persistTheme() },
                             onCompactRows = { compactRows = it; prefs(context).edit().putBoolean("compact", it).apply() },
                             onShowStats = { showStats = it; prefs(context).edit().putBoolean("stats", it).apply() },
                             onLargeArtwork = { useLargeArtwork = it; prefs(context).edit().putBoolean("artwork", it).apply() }
@@ -1325,6 +1380,10 @@ fun AeriApp() {
                         expandedDescription = showDescription,
                         videoMode = isVideoMode,
                         player = controller,
+                        eqActive = eqState.enabled && eqState.available,
+                        lyrics = lyrics,
+                        timedLyrics = timedLyrics,
+                        lyricsStatus = lyricsStatus,
                         deviceVolume = deviceVolume,
                         songVolume = songVolume,
                         onDeviceVolume = { value ->
@@ -1343,6 +1402,7 @@ fun AeriApp() {
                         onSeekBack = { seekBy(-10_000L) },
                         onSeekForward = { seekBy(10_000L) },
                         onLyrics = { showLyricsOverlay = true },
+                        onEqualizer = { showEqualizerOverlay = true },
                         onSeekStart = { isScrubbing = true },
                         onSeekChange = { scrubPositionState.floatValue = it },
                         onSeekFinish = { progress ->
@@ -1594,43 +1654,75 @@ private fun MiniPlayerBar(
     onNext: () -> Unit,
     onPlayPause: () -> Unit
 ) {
-    Column(
-        Modifier.fillMaxWidth()
-            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.96f))
+    val progress by remember {
+        derivedStateOf {
+            val dur = durationState.longValue
+            if (dur > 0L) (positionState.longValue.toFloat() / dur).coerceIn(0f, 1f) else 0f
+        }
+    }
+    Surface(
+        color = AuralisSurfaceElevated,
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.06f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 10.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onOpen)
             .animateContentSize(animationSpec = tween(if (lowMemory) 100 else 180))
     ) {
-        val progress by remember {
-            derivedStateOf {
-                val dur = durationState.longValue
-                if (dur > 0L) (positionState.longValue.toFloat() / dur).coerceIn(0f, 1f) else 0f
-            }
-        }
-        LinearProgressIndicator(
-            progress = { progress },
-            modifier = Modifier.fillMaxWidth().height(2.dp),
-            color = MaterialTheme.colorScheme.primary,
-            trackColor = MaterialTheme.colorScheme.surfaceVariant
-        )
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 7.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            ArtworkView(track.thumbnailUrl, Modifier.size(42.dp).clickable(onClick = onOpen), 11.dp, lowMemory)
-            Spacer(Modifier.width(8.dp))
-            Column(
-                Modifier.weight(1f).clickable(onClick = onOpen),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
+        Column {
+            Row(
+                Modifier.fillMaxWidth().padding(start = 10.dp, end = 6.dp, top = 8.dp, bottom = 7.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(track.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodySmall)
-                Text(track.artist, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
+                ArtworkView(track.thumbnailUrl, Modifier.size(44.dp), 9.dp, lowMemory)
+                Spacer(Modifier.width(11.dp))
+                Column(
+                    Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        track.title,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        fontWeight = FontWeight.SemiBold,
+                        color = AuralisTextPrimary,
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Text(
+                        track.artist,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        color = AuralisTextSecondary,
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                }
+                MiniPlayerAction(
+                    if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
+                    "Play or pause",
+                    onPlayPause,
+                    Color.White
+                )
+                MiniPlayerAction(Icons.Default.SkipNext, "Next track", onNext, AuralisTextPrimary)
             }
-            MiniPlayerAction(
-                if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
-                "Play or pause",
-                onPlayPause,
-                MaterialTheme.colorScheme.onSurface
-            )
-            MiniPlayerAction(Icons.Default.SkipNext, "Next track", onNext)
+            // Minimal Spotify-style hairline linear progress bar along the bottom edge
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp)
+                    .height(2.5.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(Color.White.copy(alpha = 0.14f))
+            ) {
+                Box(
+                    Modifier
+                        .fillMaxHeight()
+                        .fillMaxWidth(progress)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(Color.White)
+                )
+            }
         }
     }
 }
@@ -1687,8 +1779,9 @@ private fun DiscoverScreen(
     Column(Modifier.fillMaxSize().imePadding().padding(horizontal = 16.dp)) {
         Spacer(Modifier.height(8.dp))
         Surface(
-            color = MaterialTheme.colorScheme.surfaceVariant,
-            shape = RoundedCornerShape(22.dp),
+            color = AuralisSurfaceElevated,
+            shape = RoundedCornerShape(16.dp),
+            border = BorderStroke(1.dp, AuralisHairline),
             modifier = Modifier.fillMaxWidth()
         ) {
             Row(
@@ -1861,15 +1954,24 @@ private fun HomeScreen(
 }
 
 @Composable
-private fun SettingsHub(onAppearance: () -> Unit, onDownloads: () -> Unit, onLyrics: () -> Unit, onAbout: () -> Unit) {
+private fun SettingsHub(
+    eqSummary: String,
+    onEqualizer: () -> Unit,
+    onDisplay: () -> Unit,
+    onDownloads: () -> Unit,
+    onLyrics: () -> Unit,
+    onAbout: () -> Unit
+) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp)) {
-        Text("PERSONALISE", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, letterSpacing = 1.4.sp)
-        Text("Make Auralis yours", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-        Text("Your listening experience, your way.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("AUDIO & APP", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, letterSpacing = 1.4.sp)
+        Spacer(Modifier.height(2.dp))
+        Text("Sound & preferences", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = AuralisTextPrimary)
+        Text("Tune audio, offline storage, lyrics and layout.", color = AuralisTextSecondary)
         Spacer(Modifier.height(20.dp))
-        SettingsEntry(Icons.Default.Palette, "Appearance", "Themes, accent colours and player layout", onAppearance)
+        SettingsEntry(Icons.Default.Equalizer, "Equalizer", eqSummary, onEqualizer)
+        SettingsEntry(Icons.Default.Tune, "Display & playback", "Lite mode, compact rows, stats and artwork size", onDisplay)
         SettingsEntry(Icons.Default.Download, "Downloads", "Manage music saved for offline listening", onDownloads)
-        SettingsEntry(Icons.Default.MusicNote, "Lyrics", "Lyrics display and synced lyrics", onLyrics)
+        SettingsEntry(Icons.Default.Lyrics, "Lyrics", "Synced lyrics, manual paste and LRC support", onLyrics)
         SettingsEntry(Icons.Default.Info, "About Auralis", "Version, updates and app information", onAbout)
     }
 }
@@ -1878,23 +1980,23 @@ private fun SettingsHub(onAppearance: () -> Unit, onDownloads: () -> Unit, onLyr
 private fun SettingsEntry(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, subtitle: String, onClick: () -> Unit) {
     Row(
         Modifier.fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
+            .clip(RoundedCornerShape(16.dp))
             .clickable(onClick = onClick)
             .padding(vertical = 15.dp, horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
-            Modifier.size(44.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceVariant),
+            Modifier.size(44.dp).clip(RoundedCornerShape(14.dp)).background(AuralisSurfaceElevated),
             contentAlignment = Alignment.Center
-        ) { Icon(icon, null, tint = MaterialTheme.colorScheme.primary) }
+        ) { Icon(icon, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp)) }
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(title, fontWeight = FontWeight.SemiBold)
-            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(title, fontWeight = FontWeight.SemiBold, color = AuralisTextPrimary)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = AuralisTextSecondary)
         }
-        Icon(Icons.Default.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        Icon(Icons.Default.ChevronRight, null, tint = AuralisTextSecondary)
     }
-    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+    HorizontalDivider(color = AuralisHairline)
 }
 
 @Composable
@@ -1924,45 +2026,46 @@ private fun HomeDiscovery(
         return
     }
     val catalogue = remember(sections) {
-        sections.flatMap { it.second }.distinctBy { canonicalTrackKey(it.uri) }.take(9)
+        sections.flatMap { it.second }.distinctBy { canonicalTrackKey(it.uri) }.take(6)
     }
     LazyColumn(
         Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 22.dp),
-        verticalArrangement = Arrangement.spacedBy(22.dp)
+        verticalArrangement = Arrangement.spacedBy(24.dp)
     ) {
         if (catalogue.isNotEmpty()) {
             item(key = "catalogue_grid") {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Your catalogue", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                    catalogue.chunked(3).forEach { rowTracks ->
+                    Text("Quick picks", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = AuralisTextPrimary)
+                    catalogue.chunked(2).forEach { rowTracks ->
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             rowTracks.forEach { track ->
-                                Box(
-                                    Modifier.weight(1f)
-                                        .aspectRatio(0.92f)
-                                        .clip(RoundedCornerShape(18.dp))
+                                Surface(
+                                    color = AuralisSurfaceElevated,
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(1.dp, AuralisHairline),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(62.dp)
+                                        .clip(RoundedCornerShape(12.dp))
                                         .clickable { onPlayTrack(track) }
                                 ) {
-                                    ArtworkView(track.thumbnailUrl, Modifier.fillMaxSize(), 18.dp, lowMemory)
-                                    Box(
-                                        Modifier.align(Alignment.BottomCenter)
-                                            .fillMaxWidth()
-                                            .height(54.dp)
-                                            .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.82f))))
-                                    )
-                                    Text(
-                                        track.title,
-                                        Modifier.align(Alignment.BottomStart).padding(9.dp),
-                                        color = Color.White,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis,
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        ArtworkView(track.thumbnailUrl, Modifier.size(62.dp), 0.dp, lowMemory)
+                                        Spacer(Modifier.width(10.dp))
+                                        Text(
+                                            track.title,
+                                            modifier = Modifier.weight(1f).padding(end = 10.dp),
+                                            color = AuralisTextPrimary,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
                                 }
                             }
-                            repeat(3 - rowTracks.size) { Spacer(Modifier.weight(1f)) }
+                            if (rowTracks.size < 2) Spacer(Modifier.weight(1f))
                         }
                     }
                 }
@@ -2245,84 +2348,63 @@ private fun DownloadsScreen(
 }
 
 @Composable
-private fun ThemesScreen(
-    themeIndex: Int,
-    accentIndex: Int,
-    themes: List<AeriTheme>,
-    accents: List<Long>,
+private fun DisplaySettingsScreen(
     compactRows: Boolean,
     showStats: Boolean,
     largeArtwork: Boolean,
     liteMode: Boolean,
     onLiteMode: (Boolean) -> Unit,
-    onTheme: (Int) -> Unit,
-    onAccent: (Int) -> Unit,
     onCompactRows: (Boolean) -> Unit,
     onShowStats: (Boolean) -> Unit,
     onLargeArtwork: (Boolean) -> Unit
 ) {
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
-        Spacer(Modifier.height(8.dp))
-        Text("MAKE IT YOURS", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, letterSpacing = 1.5.sp)
-        Text("Tune your Auralis", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-        Text("Pick a canvas, choose an accent and set up your listening layout.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-        Spacer(Modifier.height(18.dp))
-        Text("COLOR THEMES", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(9.dp))
-        themes.forEachIndexed { index, theme ->
-            Row(
-                Modifier.fillMaxWidth()
-                    .padding(bottom = 8.dp)
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(Color(theme.background))
-                    .clickable { onTheme(index) }
-                    .padding(14.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(Modifier.size(34.dp).clip(CircleShape).background(Color(theme.accent)))
-                Spacer(Modifier.width(12.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(theme.name, color = if (theme.light) Color(0xFF211D29) else Color.White, fontWeight = FontWeight.SemiBold)
-                    Text(if (theme.light) "Bright and clean" else "Deep and immersive", color = if (theme.light) Color(0xFF625B6C) else Color(0xFFB8B3C2), style = MaterialTheme.typography.labelSmall)
-                }
-                if (themeIndex == index) Icon(Icons.Default.CheckCircle, null, tint = Color(theme.accent))
-            }
-        }
-        Spacer(Modifier.height(12.dp))
-        Text("ACCENT COLOR", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
-        Text("Controls buttons, highlights and progress.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-        Row(
-            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+    Column(
+        Modifier.fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text("LAYOUT & PERFORMANCE", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, letterSpacing = 1.5.sp)
+        Text("Display & playback", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = AuralisTextPrimary)
+        Text("Auralis uses a unified dark obsidian theme tuned for music playback.", color = AuralisTextSecondary, style = MaterialTheme.typography.bodySmall)
+        Spacer(Modifier.height(6.dp))
+        Surface(
+            color = AuralisSurface,
+            shape = RoundedCornerShape(20.dp),
+            modifier = Modifier.fillMaxWidth()
         ) {
-            accents.forEachIndexed { index, color ->
-                Box(
-                    Modifier.size(38.dp).clip(CircleShape).background(Color(color))
-                        .clickable { onAccent(index) },
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (accentIndex == index) Icon(Icons.Default.Check, null, tint = Color(0xFF17151C))
-                }
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                PreferenceSwitch("Lite mode", "Lower image memory use, fewer background updates and gentler animations.", liteMode, onLiteMode)
+                HorizontalDivider(color = AuralisHairline)
+                PreferenceSwitch("Compact search rows", "Fit more tracks on screen.", compactRows, onCompactRows)
+                HorizontalDivider(color = AuralisHairline)
+                PreferenceSwitch("Show track statistics", "Views, upload date and duration.", showStats, onShowStats)
+                HorizontalDivider(color = AuralisHairline)
+                PreferenceSwitch("Large player artwork", "Use a full-size cover on the now-playing screen.", largeArtwork, onLargeArtwork)
             }
         }
-        HorizontalDivider()
-        Spacer(Modifier.height(8.dp))
-        PreferenceSwitch("Lite mode", "Lower image memory use, fewer background updates and gentler animations.", liteMode, onLiteMode)
-        PreferenceSwitch("Compact search rows", "Fit more tracks on screen.", compactRows, onCompactRows)
-        PreferenceSwitch("Show track statistics", "Views, upload date and duration.", showStats, onShowStats)
-        PreferenceSwitch("Large player artwork", "Use a full-size cover on the now-playing screen.", largeArtwork, onLargeArtwork)
         Spacer(Modifier.height(24.dp))
     }
 }
 
 @Composable
 private fun PreferenceSwitch(title: String, subtitle: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(title, fontWeight = FontWeight.Medium)
-            Text(subtitle, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+            Text(title, fontWeight = FontWeight.Medium, color = AuralisTextPrimary)
+            Text(subtitle, color = AuralisTextSecondary, style = MaterialTheme.typography.bodySmall)
         }
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
+        Spacer(Modifier.width(12.dp))
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = Color.White,
+                checkedTrackColor = MaterialTheme.colorScheme.primary,
+                uncheckedThumbColor = AuralisTextSecondary,
+                uncheckedTrackColor = AuralisSurfaceElevated
+            )
+        )
     }
 }
 
@@ -2365,6 +2447,10 @@ private fun FullPlayerScreen(
     expandedDescription: Boolean,
     videoMode: Boolean,
     player: Player?,
+    eqActive: Boolean,
+    lyrics: String,
+    timedLyrics: List<TimedLyric>,
+    lyricsStatus: String,
     deviceVolume: Float,
     songVolume: Float,
     onDeviceVolume: (Float) -> Unit,
@@ -2377,6 +2463,7 @@ private fun FullPlayerScreen(
     onSeekBack: () -> Unit,
     onSeekForward: () -> Unit,
     onLyrics: () -> Unit,
+    onEqualizer: () -> Unit,
     onSeekStart: () -> Unit,
     onSeekChange: (Float) -> Unit,
     onSeekFinish: (Float) -> Unit,
@@ -2390,22 +2477,22 @@ private fun FullPlayerScreen(
     onDescription: () -> Unit,
     onShare: () -> Unit
 ) {
-    Box(Modifier.fillMaxSize()) {
+    Box(Modifier.fillMaxSize().background(AuralisBg)) {
         if (track.thumbnailUrl.isNotBlank() && !videoMode) {
             AsyncImage(
                 model = track.thumbnailUrl,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize().blur(54.dp).alpha(0.24f)
+                modifier = Modifier.fillMaxSize().blur(64.dp).alpha(0.28f)
             )
         }
         Box(
             Modifier.fillMaxSize().background(
                 Brush.verticalGradient(
                     listOf(
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.20f),
-                        MaterialTheme.colorScheme.background.copy(alpha = 0.94f),
-                        MaterialTheme.colorScheme.background
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.24f),
+                        AuralisBg.copy(alpha = 0.88f),
+                        AuralisBg
                     )
                 )
             )
@@ -2413,24 +2500,29 @@ private fun FullPlayerScreen(
         Column(
             Modifier.fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 22.dp, vertical = 8.dp),
+                .padding(horizontal = 22.dp, vertical = 10.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onBack) { Icon(Icons.Default.KeyboardArrowDown, "Close player") }
+                IconButton(onClick = onBack) {
+                    Icon(Icons.Default.KeyboardArrowDown, "Close player", tint = AuralisTextPrimary, modifier = Modifier.size(30.dp))
+                }
                 Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("NOW PLAYING", style = MaterialTheme.typography.labelMedium, letterSpacing = 1.7.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                    Text("NOW PLAYING", style = MaterialTheme.typography.labelSmall, letterSpacing = 1.6.sp, color = AuralisTextSecondary, fontWeight = FontWeight.SemiBold)
                     Text(
-                        if (loading) statusLine else track.sourceLabel.uppercase(Locale.ROOT),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        if (loading) statusLine else track.sourceLabel.ifBlank { "Auralis" },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = AuralisTextPrimary,
+                        fontWeight = FontWeight.Medium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                IconButton(onClick = onShare) { Icon(Icons.Default.Share, "Share track") }
+                IconButton(onClick = onShare) {
+                    Icon(Icons.Default.Share, "Share track", tint = AuralisTextPrimary, modifier = Modifier.size(22.dp))
+                }
             }
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(16.dp))
             if (videoMode && track.videoUrl.isNotBlank()) {
                 AndroidView(
                     factory = { viewContext ->
@@ -2440,22 +2532,35 @@ private fun FullPlayerScreen(
                         }
                     },
                     update = { it.player = player },
-                    modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(22.dp))
+                    modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(20.dp))
                 )
             } else {
                 ArtworkView(
                     track.thumbnailUrl,
                     Modifier.fillMaxWidth()
-                        .then(if (largeArtwork) Modifier.aspectRatio(1f) else Modifier.height(210.dp)),
-                    28.dp
+                        .then(if (largeArtwork) Modifier.aspectRatio(1f) else Modifier.height(220.dp)),
+                    22.dp
                 )
             }
-            Spacer(Modifier.height(22.dp))
+            Spacer(Modifier.height(24.dp))
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    Text(track.title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        track.title,
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = AuralisTextPrimary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(track.artist, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            track.artist,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = AuralisTextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                         if (track.uploaderVerified) {
                             Spacer(Modifier.width(5.dp))
                             Icon(Icons.Default.Verified, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
@@ -2466,12 +2571,13 @@ private fun FullPlayerScreen(
                     Icon(
                         if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
                         contentDescription = "Add to favourites",
-                        tint = if (isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(27.dp)
+                        tint = if (isFavorite) MaterialTheme.colorScheme.primary else AuralisTextSecondary,
+                        modifier = Modifier.size(26.dp)
                     )
                 }
             }
-            Spacer(Modifier.height(15.dp))
+            Spacer(Modifier.height(16.dp))
+            // Simple Spotify-style linear progress bar (no waveform)
             PlayerTimeline(
                 positionState = positionState,
                 durationState = durationState,
@@ -2482,120 +2588,282 @@ private fun FullPlayerScreen(
                 onSeekFinish = onSeekFinish
             )
             Spacer(Modifier.height(10.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
-                TextButton(onClick = onSeekBack) {
-                    Icon(Icons.Default.Replay10, null)
-                    Spacer(Modifier.width(4.dp))
-                    Text("10s")
-                }
-                Spacer(Modifier.width(30.dp))
-                TextButton(onClick = onSeekForward) {
-                    Text("10s")
-                    Spacer(Modifier.width(4.dp))
-                    Icon(Icons.Default.Forward10, null)
-                }
-            }
             Row(
                 Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceEvenly,
+                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(onClick = onShuffle) {
-                    Icon(Icons.Default.Shuffle, "Shuffle", tint = if (shuffleEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                    Icon(
+                        Icons.Default.Shuffle,
+                        "Shuffle",
+                        tint = if (shuffleEnabled) MaterialTheme.colorScheme.primary else AuralisTextSecondary,
+                        modifier = Modifier.size(24.dp)
+                    )
                 }
-                IconButton(onClick = onPrevious) { Icon(Icons.Default.SkipPrevious, "Previous", modifier = Modifier.size(34.dp)) }
+                IconButton(onClick = onPrevious, modifier = Modifier.size(48.dp)) {
+                    Icon(Icons.Default.SkipPrevious, "Previous", tint = AuralisTextPrimary, modifier = Modifier.size(36.dp))
+                }
                 FilledIconButton(
                     onClick = onPlayPause,
                     enabled = !loading,
-                    modifier = Modifier.size(72.dp),
-                    shape = CircleShape
+                    modifier = Modifier.size(68.dp),
+                    shape = CircleShape,
+                    colors = IconButtonDefaults.filledIconButtonColors(
+                        containerColor = Color.White,
+                        contentColor = AuralisBg,
+                        disabledContainerColor = Color.White.copy(alpha = 0.6f),
+                        disabledContentColor = AuralisBg
+                    )
                 ) {
                     if (loading) {
-                        CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 2.dp)
+                        CircularProgressIndicator(modifier = Modifier.size(26.dp), strokeWidth = 2.5.dp, color = AuralisBg)
                     } else {
-                        Icon(if (playing) Icons.Default.Pause else Icons.Default.PlayArrow, "Play or pause", modifier = Modifier.size(38.dp))
+                        Icon(if (playing) Icons.Default.Pause else Icons.Default.PlayArrow, "Play or pause", modifier = Modifier.size(36.dp))
                     }
                 }
-                IconButton(onClick = onNext) { Icon(Icons.Default.SkipNext, "Next", modifier = Modifier.size(34.dp)) }
+                IconButton(onClick = onNext, modifier = Modifier.size(48.dp)) {
+                    Icon(Icons.Default.SkipNext, "Next", tint = AuralisTextPrimary, modifier = Modifier.size(36.dp))
+                }
                 IconButton(onClick = onRepeat) {
                     Icon(
                         if (repeatMode == 2) Icons.Default.RepeatOne else Icons.Default.Repeat,
                         "Repeat",
-                        tint = if (repeatMode > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                        tint = if (repeatMode > 0) MaterialTheme.colorScheme.primary else AuralisTextSecondary,
+                        modifier = Modifier.size(24.dp)
                     )
                 }
             }
-            Spacer(Modifier.height(10.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                PlayerActionButton(Icons.Default.QueueMusic, "Queue", onQueue, Modifier.weight(1f), upcomingCount)
-                PlayerActionButton(Icons.Default.Download, "Download", onDownload, Modifier.weight(1f))
-                PlayerActionButton(Icons.Default.MusicNote, "Lyrics", onLyrics, Modifier.weight(1f))
+            Spacer(Modifier.height(6.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = onSeekBack) {
+                    Icon(Icons.Default.Replay10, null, tint = AuralisTextSecondary, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("10s", color = AuralisTextSecondary, style = MaterialTheme.typography.labelMedium)
+                }
+                Spacer(Modifier.width(12.dp))
+                TextButton(onClick = onSpeed) {
+                    Icon(Icons.Default.Speed, null, tint = AuralisTextSecondary, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("${playbackSpeed}×", color = AuralisTextSecondary, style = MaterialTheme.typography.labelMedium)
+                }
+                Spacer(Modifier.width(12.dp))
+                TextButton(onClick = onSeekForward) {
+                    Text("10s", color = AuralisTextSecondary, style = MaterialTheme.typography.labelMedium)
+                    Spacer(Modifier.width(4.dp))
+                    Icon(Icons.Default.Forward10, null, tint = AuralisTextSecondary, modifier = Modifier.size(18.dp))
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                PlayerActionButton(Icons.Default.QueueMusic, "Queue", onQueue, Modifier.weight(1f), count = upcomingCount)
+                PlayerActionButton(
+                    Icons.Default.Equalizer,
+                    "EQ",
+                    onEqualizer,
+                    Modifier.weight(1f),
+                    highlighted = eqActive
+                )
+                PlayerActionButton(Icons.Default.Lyrics, "Lyrics", onLyrics, Modifier.weight(1f))
+                PlayerActionButton(Icons.Default.Download, "Save", onDownload, Modifier.weight(1f))
                 if (track.videoUrl.isNotBlank()) {
                     PlayerActionButton(Icons.Default.OndemandVideo, if (videoMode) "Audio" else "Video", onVideo, Modifier.weight(1f))
                 }
             }
+            Spacer(Modifier.height(14.dp))
+            // Live inline synced lyrics preview card — tap to open full-screen LyricsScreen
+            InlineLyricsPreviewCard(
+                lyrics = lyrics,
+                timedLyrics = timedLyrics,
+                lyricsStatus = lyricsStatus,
+                positionState = positionState,
+                onClick = onLyrics
+            )
             Spacer(Modifier.height(12.dp))
-            Surface(color = MaterialTheme.colorScheme.surface, shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Surface(color = AuralisSurface, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.VolumeUp, null, tint = MaterialTheme.colorScheme.primary)
+                        Icon(Icons.Default.VolumeUp, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text("Device volume", modifier = Modifier.weight(1f), fontWeight = FontWeight.Medium)
-                        Text("${(deviceVolume * 100).toInt()}%", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("Device volume", modifier = Modifier.weight(1f), fontWeight = FontWeight.Medium, color = AuralisTextPrimary, style = MaterialTheme.typography.bodySmall)
+                        Text("${(deviceVolume * 100).toInt()}%", style = MaterialTheme.typography.labelSmall, color = AuralisTextSecondary)
                     }
-                    Slider(value = deviceVolume, onValueChange = onDeviceVolume, modifier = Modifier.fillMaxWidth())
+                    Slider(
+                        value = deviceVolume,
+                        onValueChange = onDeviceVolume,
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = SliderDefaults.colors(
+                            thumbColor = Color.White,
+                            activeTrackColor = Color.White,
+                            inactiveTrackColor = Color.White.copy(alpha = 0.16f)
+                        )
+                    )
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.GraphicEq, null, tint = MaterialTheme.colorScheme.primary)
+                        Icon(Icons.Default.GraphicEq, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text("Song volume", modifier = Modifier.weight(1f), fontWeight = FontWeight.Medium)
-                        Text("${(songVolume * 100).toInt()}%", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("Song volume", modifier = Modifier.weight(1f), fontWeight = FontWeight.Medium, color = AuralisTextPrimary, style = MaterialTheme.typography.bodySmall)
+                        Text("${(songVolume * 100).toInt()}%", style = MaterialTheme.typography.labelSmall, color = AuralisTextSecondary)
                     }
-                    Slider(value = songVolume, onValueChange = onSongVolume, modifier = Modifier.fillMaxWidth())
-                }
-            }
-            Spacer(Modifier.height(8.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
-                TextButton(onClick = onSpeed) {
-                    Icon(Icons.Default.Speed, null)
-                    Spacer(Modifier.width(5.dp))
-                    Text("${playbackSpeed}× speed")
+                    Slider(
+                        value = songVolume,
+                        onValueChange = onSongVolume,
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = SliderDefaults.colors(
+                            thumbColor = Color.White,
+                            activeTrackColor = MaterialTheme.colorScheme.primary,
+                            inactiveTrackColor = Color.White.copy(alpha = 0.16f)
+                        )
+                    )
                 }
             }
             if (showStats) {
-                Surface(color = MaterialTheme.colorScheme.surface, shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth()) {
+                Spacer(Modifier.height(12.dp))
+                Surface(color = AuralisSurface, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                        Text("TRACK DETAILS", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold, letterSpacing = 1.1.sp)
+                        Text("TRACK DETAILS", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             DetailMetric("Views", formatCount(track.viewCount))
                             DetailMetric("Likes", formatCount(track.likeCount))
                             DetailMetric("Length", formatDuration(track.durationSeconds))
                         }
                         if (track.uploadDate.isNotBlank()) {
-                            Text("Uploaded  " + track.uploadDate, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                            Text("Uploaded  " + track.uploadDate, color = AuralisTextSecondary, style = MaterialTheme.typography.bodySmall)
                         }
                     }
                 }
             }
             if (track.description.isNotBlank()) {
                 Spacer(Modifier.height(10.dp))
-                Surface(color = MaterialTheme.colorScheme.surface, shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth()) {
+                Surface(color = AuralisSurface, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp)) {
                         Row(Modifier.fillMaxWidth().clickable(onClick = onDescription), verticalAlignment = Alignment.CenterVertically) {
-                            Text("About this track", modifier = Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
-                            Icon(if (expandedDescription) Icons.Default.ExpandLess else Icons.Default.ExpandMore, null)
+                            Text("About this track", modifier = Modifier.weight(1f), fontWeight = FontWeight.SemiBold, color = AuralisTextPrimary)
+                            Icon(if (expandedDescription) Icons.Default.ExpandLess else Icons.Default.ExpandMore, null, tint = AuralisTextSecondary)
                         }
                         if (expandedDescription) {
                             Spacer(Modifier.height(8.dp))
                             Text(
                                 Html.fromHtml(track.description, Html.FROM_HTML_MODE_COMPACT).toString().trim(),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = AuralisTextSecondary,
                                 style = MaterialTheme.typography.bodySmall
                             )
                         }
                     }
                 }
             }
-            Spacer(Modifier.height(24.dp))
+            Spacer(Modifier.height(26.dp))
+        }
+    }
+}
+
+@Composable
+private fun InlineLyricsPreviewCard(
+    lyrics: String,
+    timedLyrics: List<TimedLyric>,
+    lyricsStatus: String,
+    positionState: LongState,
+    onClick: () -> Unit
+) {
+    val parsedFallback = remember(lyrics, timedLyrics.isEmpty()) {
+        if (timedLyrics.isEmpty() && lyrics.contains('[')) LyricParser.parseSyncedLyrics(lyrics) else emptyList()
+    }
+    val displayTimed = if (timedLyrics.isNotEmpty()) timedLyrics else parsedFallback
+    val activeIdx by remember(displayTimed) {
+        derivedStateOf {
+            if (displayTimed.isEmpty()) -1
+            else LyricParser.activeIndex(displayTimed, positionState.longValue).coerceAtLeast(0)
+        }
+    }
+    val plainLines = remember(lyrics) {
+        lyrics.lines().map { it.trim() }.filter { it.isNotBlank() }.take(3)
+    }
+
+    Surface(
+        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+        shape = RoundedCornerShape(20.dp),
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.07f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(20.dp))
+            .clickable(onClick = onClick)
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 18.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Icon(Icons.Default.Lyrics, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(7.dp))
+                Text(
+                    "Lyrics",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    if (displayTimed.isNotEmpty() || plainLines.isNotEmpty()) "Expand" else "Add",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = Color.White.copy(alpha = 0.72f)
+                )
+                Spacer(Modifier.width(2.dp))
+                Icon(Icons.Default.OpenInFull, contentDescription = null, tint = Color.White.copy(alpha = 0.72f), modifier = Modifier.size(14.dp))
+            }
+
+            when {
+                displayTimed.isNotEmpty() && activeIdx >= 0 -> {
+                    val prevLine = displayTimed.getOrNull(activeIdx - 1)?.text
+                    val currLine = displayTimed.getOrNull(activeIdx)?.text.orEmpty()
+                    val nextLine = displayTimed.getOrNull(activeIdx + 1)?.text
+                    if (!prevLine.isNullOrBlank()) {
+                        Text(
+                            prevLine,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Color.White.copy(alpha = 0.45f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Text(
+                        currLine,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (!nextLine.isNullOrBlank()) {
+                        Text(
+                            nextLine,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Color.White.copy(alpha = 0.55f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                plainLines.isNotEmpty() -> {
+                    plainLines.forEachIndexed { idx, line ->
+                        Text(
+                            line,
+                            style = if (idx == 0) MaterialTheme.typography.titleSmall else MaterialTheme.typography.bodyMedium,
+                            fontWeight = if (idx == 0) FontWeight.SemiBold else FontWeight.Normal,
+                            color = Color.White.copy(alpha = if (idx == 0) 0.95f else 0.62f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                else -> {
+                    Text(
+                        lyricsStatus,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Color.White.copy(alpha = 0.7f),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
         }
     }
 }
@@ -2606,28 +2874,35 @@ private fun PlayerActionButton(
     label: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    count: Int? = null
+    count: Int? = null,
+    highlighted: Boolean = false
 ) {
+    val tint = if (highlighted) MaterialTheme.colorScheme.primary else AuralisTextSecondary
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(14.dp))
+            .background(if (highlighted) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f) else Color.Transparent)
             .clickable(onClick = onClick)
             .padding(vertical = 9.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(5.dp)
+        verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        Icon(icon, contentDescription = label, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(22.dp))
+        Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(21.dp))
         Text(
             if (count != null && count > 0) "$label ($count)" else label,
             maxLines = 1,
             softWrap = false,
             overflow = TextOverflow.Ellipsis,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            style = MaterialTheme.typography.labelMedium
+            color = tint,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = if (highlighted) FontWeight.SemiBold else FontWeight.Normal
         )
     }
 }
 
+/**
+ * Simple Spotify-style linear seek bar (thin rounded track, solid active fill, crisp minimal dot thumb).
+ */
 @Composable
 private fun PlayerTimeline(
     positionState: LongState,
@@ -2642,33 +2917,101 @@ private fun PlayerTimeline(
     val durationMs = durationState.longValue
     val scrubPosition = scrubPositionState.floatValue
     val progress = if (durationMs > 0L) (positionMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f
-    var latestSeekProgress by remember { mutableFloatStateOf(progress) }
+    val displayProgress = if (scrubbing) scrubPosition.coerceIn(0f, 1f) else progress
+    val latestOnSeekStart = rememberUpdatedState(onSeekStart)
+    val latestOnSeekChange = rememberUpdatedState(onSeekChange)
+    val latestOnSeekFinish = rememberUpdatedState(onSeekFinish)
+    val latestDurationMs = rememberUpdatedState(durationMs)
+    var barWidthPx by remember { mutableFloatStateOf(1f) }
+    var dragProgress by remember { mutableFloatStateOf(progress) }
+
     LaunchedEffect(progress, scrubbing) {
-        if (!scrubbing) latestSeekProgress = progress
+        if (!scrubbing) dragProgress = progress
     }
 
     Column {
-        Slider(
-            value = if (scrubbing) scrubPosition else progress,
-            onValueChange = {
-                latestSeekProgress = it
-                if (!scrubbing) onSeekStart()
-                onSeekChange(it)
-            },
-            onValueChangeFinished = { onSeekFinish(latestSeekProgress) },
-            enabled = durationMs > 0L,
-            modifier = Modifier.fillMaxWidth()
-        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(28.dp)
+                .onSizeChanged { if (it.width > 0) barWidthPx = it.width.toFloat() }
+                .pointerInput(Unit) {
+                    detectTapGestures { offset ->
+                        if (latestDurationMs.value <= 0L) return@detectTapGestures
+                        val fraction = (offset.x / barWidthPx).coerceIn(0f, 1f)
+                        dragProgress = fraction
+                        latestOnSeekFinish.value(fraction)
+                    }
+                }
+                .pointerInput(Unit) {
+                    detectHorizontalDragGestures(
+                        onDragStart = { offset ->
+                            if (latestDurationMs.value <= 0L) return@detectHorizontalDragGestures
+                            val fraction = (offset.x / barWidthPx).coerceIn(0f, 1f)
+                            dragProgress = fraction
+                            latestOnSeekStart.value()
+                            latestOnSeekChange.value(fraction)
+                        },
+                        onHorizontalDrag = { change, _ ->
+                            if (latestDurationMs.value <= 0L) return@detectHorizontalDragGestures
+                            change.consume()
+                            val fraction = (change.position.x / barWidthPx).coerceIn(0f, 1f)
+                            dragProgress = fraction
+                            latestOnSeekChange.value(fraction)
+                        },
+                        onDragEnd = {
+                            if (latestDurationMs.value <= 0L) return@detectHorizontalDragGestures
+                            latestOnSeekFinish.value(dragProgress)
+                        },
+                        onDragCancel = {
+                            if (latestDurationMs.value <= 0L) return@detectHorizontalDragGestures
+                            latestOnSeekFinish.value(dragProgress)
+                        }
+                    )
+                },
+            contentAlignment = Alignment.CenterStart
+        ) {
+            // Inactive linear track
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(4.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(Color.White.copy(alpha = 0.18f))
+            )
+            // Active fill
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(displayProgress)
+                    .height(4.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(if (scrubbing) MaterialTheme.colorScheme.primary else Color.White)
+            )
+            // Minimal circular thumb clamped strictly inside the track bounds
+            val density = androidx.compose.ui.platform.LocalDensity.current
+            val thumbSizeDp = if (scrubbing) 14.dp else 11.dp
+            val thumbSizePx = with(density) { thumbSizeDp.toPx() }
+            val thumbCenterPx = (barWidthPx * displayProgress)
+                .coerceIn(thumbSizePx / 2f, (barWidthPx - thumbSizePx / 2f).coerceAtLeast(thumbSizePx / 2f))
+            Box(
+                modifier = Modifier
+                    .offset(x = with(density) { (thumbCenterPx - thumbSizePx / 2f).toDp() })
+                    .size(thumbSizeDp)
+                    .clip(CircleShape)
+                    .background(Color.White)
+            )
+        }
+        Spacer(Modifier.height(2.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(
-                formatTime(if (scrubbing) (scrubPosition * durationMs).toLong() else positionMs),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                formatTime(if (scrubbing) (displayProgress * durationMs).toLong() else positionMs),
+                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                color = AuralisTextSecondary
             )
             Text(
                 formatTime(durationMs),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                color = AuralisTextSecondary
             )
         }
     }
