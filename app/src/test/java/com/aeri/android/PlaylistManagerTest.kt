@@ -237,4 +237,64 @@ class PlaylistManagerTest {
         assertEquals("Midnight \"Echo\"", meta.tracks[1].title)
         assertEquals(240000L, meta.tracks[1].durationMs)
     }
+
+    @Test
+    fun validation_rejectsUnsafeUrisMalformedJsonAndBinaryInputs() {
+        assertTrue(ImportValidation.isSafeTrackUri("youtube:https://www.youtube.com/watch?v=abc"))
+        assertTrue(ImportValidation.isSafeTrackUri("online:1:https://soundcloud.com/a/b"))
+        assertTrue(ImportValidation.isSafeTrackUri("content://media/external/audio/media/42"))
+        assertFalse(ImportValidation.isSafeTrackUri("javascript:alert(1)"))
+        assertFalse(ImportValidation.isSafeTrackUri("online:notanumber:https://example.com"))
+        assertFalse(ImportValidation.isSafeTrackUri("youtube:   "))
+        assertFalse(ImportValidation.isSafeTrackUri(""))
+
+        val badSyntax = PlaylistJsonCodec.parseImportDetailed("{not valid json")
+        assertTrue(badSyntax.playlists.isEmpty())
+        assertTrue(badSyntax.errorMessage.isNotBlank())
+
+        val partial = PlaylistJsonCodec.parseImportDetailed(
+            """
+            {
+              "name": "Mixed",
+              "tracks": [
+                {"title": "Good", "uri": "youtube:https://www.youtube.com/watch?v=ok", "thumbnailUrl": "javascript:bad"},
+                {"title": "Evil", "uri": "javascript:alert(1)"},
+                {"title": null, "uri": "youtube:https://www.youtube.com/watch?v=nope"},
+                "garbage"
+              ]
+            }
+            """.trimIndent()
+        )
+        assertEquals(1, partial.playlists.size)
+        assertEquals(1, partial.playlists.first().trackCount)
+        assertEquals("", partial.playlists.first().tracks.first().thumbnailUrl)
+        assertEquals(3, partial.skippedTracks)
+
+        assertTrue(ImportValidation.isLikelyAudioFile("audio/mpeg", "song.unknown"))
+        assertTrue(ImportValidation.isLikelyAudioFile("application/octet-stream", "track.flac"))
+        assertFalse(ImportValidation.isLikelyAudioFile("image/png", "cover.png"))
+        assertEquals("Chill Mix", ImportValidation.sanitizeFileDerivedName("Chill_Mix.csv", "Fallback"))
+    }
+
+    @Test
+    fun spotifyImporter_handlesSemicolonCsvQuotedNewlinesAndMmSsDurations() {
+        val csv = listOf(
+            "Title;Artist;Duration",
+            "\"Line 1",
+            "Line 2\";\"Band;One\";3:45",
+            "Duplicate;Band One;03:45",
+            "Duplicate;Band One;03:45"
+        ).joinToString("\n")
+
+        val meta = SpotifyPlaylistImporter.parseCsv(csv, "Euro Export")
+        assertNotNull(meta)
+        assertEquals(2, meta!!.tracks.size)
+        assertEquals("Line 1 Line 2", meta.tracks[0].title)
+        assertEquals(225000L, meta.tracks[0].durationMs)
+        assertEquals(225000L, meta.tracks[1].durationMs)
+        assertEquals(
+            "37i9dQZF1DXcBWIGoYBM5M",
+            SpotifyPlaylistImporter.extractPlaylistId("https://open.spotify.com/embed/playlist/37i9dQZF1DXcBWIGoYBM5M?utm_source=x")
+        )
+    }
 }

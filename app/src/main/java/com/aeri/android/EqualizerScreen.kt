@@ -392,9 +392,10 @@ private fun VerticalEqBar(
                     detectVerticalDragGestures(
                         onDragStart = { offset -> updateFromY(offset.y) },
                         onVerticalDrag = { change, _ ->
-                            if (!latestEnabled.value) return@detectVerticalDragGestures
-                            change.consume()
-                            updateFromY(change.position.y)
+                            if (latestEnabled.value) {
+                                change.consume()
+                                updateFromY(change.position.y)
+                            }
                         }
                     )
                 },

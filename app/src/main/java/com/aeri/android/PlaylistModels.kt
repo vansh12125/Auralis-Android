@@ -249,6 +249,131 @@ object PlaylistReducer {
 }
 
 /**
+ * Shared validation and bounded-reading helpers for every import flow in Auralis
+ * (device audio, JSON playlists, Spotify links, Exportify CSV, and lyrics).
+ */
+object ImportValidation {
+    const val MAX_JSON_BYTES = 5 * 1024 * 1024 // 5 MB
+    const val MAX_CSV_BYTES = 4 * 1024 * 1024  // 4 MB
+    const val MAX_HTML_BYTES = 3 * 1024 * 1024 // 3 MB
+    const val MAX_PLAYLISTS_PER_IMPORT = 100
+    const val MAX_TRACKS_PER_PLAYLIST = 2_000
+    const val MAX_SPOTIFY_TRACKS_PER_IMPORT = 500
+    const val MAX_AUDIO_FILES_PER_IMPORT = 500
+    const val MAX_LYRICS_CHARS = 100_000
+    private const val MAX_URL_LENGTH = 2_048
+
+    private val allowedTrackPrefixes = listOf(
+        "youtube:",
+        "online:",
+        "content://",
+        "file://",
+        "https://",
+        "http://"
+    )
+
+    private val allowedAudioExtensions = setOf(
+        "mp3", "m4a", "aac", "flac", "wav", "ogg", "opus", "webm", "3gp", "amr", "mkv", "mp4", "wma"
+    )
+
+    fun sanitizeText(value: String?, maxLength: Int): String {
+        if (value == null) return ""
+        val cleaned = buildString(value.length.coerceAtMost(maxLength)) {
+            for (ch in value) {
+                if (length >= maxLength) break
+                if (ch == '\u0000' || (ch < ' ' && ch != '\n' && ch != '\t')) continue
+                append(ch)
+            }
+        }
+        val trimmed = cleaned.trim()
+        return if (trimmed.equals("null", ignoreCase = true) || trimmed.equals("undefined", ignoreCase = true)) {
+            ""
+        } else {
+            trimmed
+        }
+    }
+
+    fun sanitizeSingleLine(value: String?, maxLength: Int): String =
+        sanitizeText(value?.replace('\n', ' ')?.replace('\r', ' ')?.replace('\t', ' '), maxLength)
+            .replace(Regex("\\s{2,}"), " ")
+
+    fun isSafeTrackUri(uri: String): Boolean {
+        val clean = uri.trim()
+        if (clean.isBlank() || clean.length > MAX_URL_LENGTH) return false
+        if (clean.any { it == '\u0000' || it == '\n' || it == '\r' }) return false
+        val lower = clean.lowercase(Locale.ROOT)
+        if (lower.startsWith("online:")) {
+            val rest = clean.removePrefix("online:")
+            val sep = rest.indexOf(':')
+            if (sep <= 0 || sep == rest.lastIndex) return false
+            if (rest.substring(0, sep).toIntOrNull() == null) return false
+            return rest.substring(sep + 1).isNotBlank()
+        }
+        if (lower.startsWith("youtube:")) {
+            return clean.removePrefix("youtube:").trim().isNotBlank()
+        }
+        return allowedTrackPrefixes.any { lower.startsWith(it) }
+    }
+
+    fun sanitizeHttpUrl(url: String?, httpsOnly: Boolean = false): String {
+        val clean = sanitizeSingleLine(url, MAX_URL_LENGTH)
+        if (clean.isBlank()) return ""
+        val lower = clean.lowercase(Locale.ROOT)
+        val ok = if (httpsOnly) lower.startsWith("https://")
+        else lower.startsWith("https://") || lower.startsWith("http://")
+        return if (ok) clean else ""
+    }
+
+    fun isLikelyAudioFile(mimeType: String?, displayName: String?): Boolean {
+        val mime = mimeType?.lowercase(Locale.ROOT)?.trim().orEmpty()
+        if (mime.startsWith("audio/")) return true
+        val ext = displayName?.substringAfterLast('.', "")?.lowercase(Locale.ROOT)?.trim().orEmpty()
+        if (ext in allowedAudioExtensions) return true
+        // When provider omits both mimeType and extension, allow only if mimeType is empty/octet-stream
+        return mime.isBlank() || mime == "application/octet-stream"
+    }
+
+    fun sanitizeFileDerivedName(fileName: String?, fallback: String): String {
+        val base = fileName?.substringBeforeLast('.')
+            ?.replace('_', ' ')
+            ?.replace('-', ' ')
+        return sanitizeSingleLine(base, 80).ifBlank { fallback }
+    }
+
+    /**
+     * Reads a UTF-8 text stream up to [maxBytes] to protect low-RAM devices from OOM
+     * if a user accidentally picks a huge or binary file.
+     */
+    fun readUtf8Bounded(input: java.io.InputStream, maxBytes: Int, label: String): String {
+        val buffer = ByteArray(8 * 1024)
+        val out = java.io.ByteArrayOutputStream()
+        var total = 0
+        while (true) {
+            val read = input.read(buffer)
+            if (read <= 0) break
+            total += read
+            if (total > maxBytes) {
+                val maxMb = (maxBytes / (1024 * 1024)).coerceAtLeast(1)
+                throw IllegalArgumentException("$label file is too large (max ${maxMb} MB).")
+            }
+            out.write(buffer, 0, read)
+        }
+        val bytes = out.toByteArray()
+        if (bytes.any { it == 0.toByte() }) {
+            throw IllegalArgumentException("Selected $label file appears to be binary, not text.")
+        }
+        return String(bytes, Charsets.UTF_8).removePrefix("\uFEFF")
+    }
+}
+
+data class PlaylistImportResult(
+    val playlists: List<UserPlaylist>,
+    val skippedTracks: Int = 0,
+    val skippedPlaylists: Int = 0,
+    val errorMessage: String = ""
+)
+
+/**
  * Pure-Kotlin versioned JSON serializer/deserializer for playlist export, import, and storage.
  * Supports:
  * - Auralis bundle JSON (`{ "format": "auralis_playlist", "version": 1, "playlists": [...] }`)
@@ -258,6 +383,36 @@ object PlaylistReducer {
 object PlaylistJsonCodec {
     const val FORMAT_ID = "auralis_playlist"
     const val SCHEMA_VERSION = 1
+    private const val MAX_DURATION_SECONDS = 86_400L * 7L // 7 days sanity ceiling
+
+    private fun optCleanString(json: JSONObject, key: String, maxLength: Int): String {
+        if (!json.has(key) || json.isNull(key)) return ""
+        val raw = json.opt(key)
+        return when (raw) {
+            is String -> ImportValidation.sanitizeText(raw, maxLength)
+            is Number -> ImportValidation.sanitizeText(raw.toString(), maxLength)
+            else -> ""
+        }
+    }
+
+    private fun optCleanSingleLine(json: JSONObject, key: String, maxLength: Int): String {
+        if (!json.has(key) || json.isNull(key)) return ""
+        val raw = json.opt(key)
+        return when (raw) {
+            is String -> ImportValidation.sanitizeSingleLine(raw, maxLength)
+            is Number -> ImportValidation.sanitizeSingleLine(raw.toString(), maxLength)
+            else -> ""
+        }
+    }
+
+    private fun optSafeLong(json: JSONObject, key: String, default: Long): Long {
+        if (!json.has(key) || json.isNull(key)) return default
+        return when (val raw = json.opt(key)) {
+            is Number -> raw.toLong()
+            is String -> raw.trim().toLongOrNull() ?: default
+            else -> default
+        }
+    }
 
     fun trackToJson(track: AeriTrack): JSONObject = JSONObject()
         .put("title", track.title)
@@ -274,22 +429,31 @@ object PlaylistJsonCodec {
         .put("sourceLabel", track.sourceLabel)
 
     fun trackFromJson(json: JSONObject): AeriTrack? {
-        val uri = json.optString("uri").ifBlank { json.optString("url") }.trim()
-        val title = json.optString("title").ifBlank { json.optString("name") }.trim()
-        if (uri.isBlank() || title.isBlank()) return null
+        val uri = optCleanSingleLine(json, "uri", 2_048)
+            .ifBlank { optCleanSingleLine(json, "url", 2_048) }
+        val title = optCleanSingleLine(json, "title", 160)
+            .ifBlank { optCleanSingleLine(json, "name", 160) }
+        if (title.isBlank() || !ImportValidation.isSafeTrackUri(uri)) return null
+
+        val rawDuration = optSafeLong(json, "durationSeconds", optSafeLong(json, "duration", 0L))
+        val rawViews = optSafeLong(json, "viewCount", -1L)
+        val rawLikes = optSafeLong(json, "likeCount", -1L)
         return AeriTrack(
             title = title,
-            artist = json.optString("artist", "Unknown artist").ifBlank { "Unknown artist" },
+            artist = optCleanSingleLine(json, "artist", 120).ifBlank { "Unknown artist" },
             uri = uri,
-            thumbnailUrl = json.optString("thumbnailUrl").ifBlank { json.optString("thumbnail") },
-            durationSeconds = json.optLong("durationSeconds", json.optLong("duration", 0L)).coerceAtLeast(0L),
-            viewCount = json.optLong("viewCount", -1L),
-            likeCount = json.optLong("likeCount", -1L),
-            uploadDate = json.optString("uploadDate"),
-            description = json.optString("description"),
-            uploaderUrl = json.optString("uploaderUrl"),
+            thumbnailUrl = ImportValidation.sanitizeHttpUrl(
+                optCleanSingleLine(json, "thumbnailUrl", 2_048)
+                    .ifBlank { optCleanSingleLine(json, "thumbnail", 2_048) }
+            ),
+            durationSeconds = rawDuration.coerceIn(0L, MAX_DURATION_SECONDS),
+            viewCount = rawViews.coerceAtLeast(-1L),
+            likeCount = rawLikes.coerceAtLeast(-1L),
+            uploadDate = optCleanSingleLine(json, "uploadDate", 40),
+            description = optCleanString(json, "description", 2_000),
+            uploaderUrl = ImportValidation.sanitizeHttpUrl(optCleanSingleLine(json, "uploaderUrl", 2_048)),
             uploaderVerified = json.optBoolean("uploaderVerified", false),
-            sourceLabel = json.optString("sourceLabel", "YouTube").ifBlank { "YouTube" }
+            sourceLabel = optCleanSingleLine(json, "sourceLabel", 40).ifBlank { "YouTube" }
         )
     }
 
@@ -307,27 +471,47 @@ object PlaylistJsonCodec {
             .put("tracks", tracksArray)
     }
 
-    fun playlistFromJson(json: JSONObject): UserPlaylist? {
-        val name = json.optString("name").ifBlank { json.optString("title") }.trim()
+    fun playlistFromJson(json: JSONObject): UserPlaylist? =
+        playlistFromJsonDetailed(json)?.first
+
+    private fun playlistFromJsonDetailed(json: JSONObject): Pair<UserPlaylist, Int>? {
+        val name = optCleanSingleLine(json, "name", 80)
+            .ifBlank { optCleanSingleLine(json, "title", 80) }
         if (name.isBlank()) return null
-        val tracksJson = json.optJSONArray("tracks") ?: json.optJSONArray("items") ?: JSONArray()
+
+        val tracksJson = json.optJSONArray("tracks") ?: json.optJSONArray("items")
+        var skippedTracks = 0
         val tracks = buildList<AeriTrack> {
-            for (i in 0 until tracksJson.length()) {
-                val obj = tracksJson.optJSONObject(i) ?: continue
-                trackFromJson(obj)?.let(::add)
+            if (tracksJson != null) {
+                val limit = tracksJson.length().coerceAtMost(ImportValidation.MAX_TRACKS_PER_PLAYLIST)
+                if (tracksJson.length() > limit) skippedTracks += tracksJson.length() - limit
+                for (i in 0 until limit) {
+                    val obj = tracksJson.optJSONObject(i)
+                    if (obj == null) {
+                        skippedTracks++
+                        continue
+                    }
+                    val parsed = trackFromJson(obj)
+                    if (parsed != null) add(parsed) else skippedTracks++
+                }
             }
         }
         val now = System.currentTimeMillis()
-        return UserPlaylist(
-            id = json.optString("id").ifBlank { newPlaylistId() },
-            name = name.take(80),
-            description = json.optString("description").trim().take(240),
-            coverUrl = json.optString("coverUrl").trim(),
+        val rawSource = optCleanSingleLine(json, "source", 20).lowercase(Locale.ROOT)
+        val source = if (rawSource in setOf("local", "json", "spotify")) rawSource else "json"
+        val created = optSafeLong(json, "createdAtMs", now).takeIf { it > 0L } ?: now
+        val updated = optSafeLong(json, "updatedAtMs", now).takeIf { it > 0L } ?: now
+        val playlist = UserPlaylist(
+            id = optCleanSingleLine(json, "id", 80).ifBlank { newPlaylistId() },
+            name = name,
+            description = optCleanString(json, "description", 240),
+            coverUrl = ImportValidation.sanitizeHttpUrl(optCleanSingleLine(json, "coverUrl", 2_048)),
             tracks = PlaylistReducer.deduplicateTracks(tracks),
-            createdAtMs = json.optLong("createdAtMs", now),
-            updatedAtMs = json.optLong("updatedAtMs", now),
-            source = json.optString("source", "json").ifBlank { "json" }
+            createdAtMs = created,
+            updatedAtMs = updated,
+            source = source
         )
+        return playlist to skippedTracks
     }
 
     fun exportSingle(playlist: UserPlaylist, exportedAtMs: Long = System.currentTimeMillis()): String =
@@ -344,33 +528,89 @@ object PlaylistJsonCodec {
             .toString(2)
     }
 
-    fun parseImport(rawJson: String): List<UserPlaylist> {
+    fun parseImportDetailed(rawJson: String): PlaylistImportResult {
         val trimmed = rawJson.trim().removePrefix("\uFEFF")
-        if (trimmed.isBlank()) return emptyList()
+        if (trimmed.isBlank()) {
+            return PlaylistImportResult(emptyList(), errorMessage = "Paste playlist JSON or choose a .json file.")
+        }
+        if (trimmed.toByteArray(Charsets.UTF_8).size > ImportValidation.MAX_JSON_BYTES) {
+            return PlaylistImportResult(emptyList(), errorMessage = "Playlist JSON is too large (max 5 MB).")
+        }
+        if (!trimmed.startsWith("[") && !trimmed.startsWith("{")) {
+            return PlaylistImportResult(emptyList(), errorMessage = "Invalid JSON format. Expected a JSON object or array.")
+        }
 
-        return if (trimmed.startsWith("[")) {
-            val array = JSONArray(trimmed)
-            buildList<UserPlaylist> {
-                for (i in 0 until array.length()) {
-                    val obj = array.optJSONObject(i) ?: continue
-                    playlistFromJson(obj)?.let(::add)
+        return try {
+            val rawArray: JSONArray?
+            val singleRoot: JSONObject?
+            if (trimmed.startsWith("[")) {
+                rawArray = JSONArray(trimmed)
+                singleRoot = null
+            } else {
+                val root = JSONObject(trimmed)
+                val bundle = root.optJSONArray("playlists")
+                if (bundle != null) {
+                    rawArray = bundle
+                    singleRoot = null
+                } else {
+                    rawArray = null
+                    singleRoot = root
                 }
             }
-        } else {
-            val root = JSONObject(trimmed)
-            val bundle = root.optJSONArray("playlists")
-            if (bundle != null) {
-                buildList<UserPlaylist> {
-                    for (i in 0 until bundle.length()) {
-                        val obj = bundle.optJSONObject(i) ?: continue
-                        playlistFromJson(obj)?.let(::add)
+
+            var skippedTracks = 0
+            var skippedPlaylists = 0
+            val playlists = buildList<UserPlaylist> {
+                if (rawArray != null) {
+                    val limit = rawArray.length().coerceAtMost(ImportValidation.MAX_PLAYLISTS_PER_IMPORT)
+                    if (rawArray.length() > limit) skippedPlaylists += rawArray.length() - limit
+                    for (i in 0 until limit) {
+                        val obj = rawArray.optJSONObject(i)
+                        if (obj == null) {
+                            skippedPlaylists++
+                            continue
+                        }
+                        val parsed = playlistFromJsonDetailed(obj)
+                        if (parsed != null) {
+                            add(parsed.first)
+                            skippedTracks += parsed.second
+                        } else {
+                            skippedPlaylists++
+                        }
+                    }
+                } else if (singleRoot != null) {
+                    val parsed = playlistFromJsonDetailed(singleRoot)
+                    if (parsed != null) {
+                        add(parsed.first)
+                        skippedTracks += parsed.second
                     }
                 }
-            } else {
-                listOfNotNull(playlistFromJson(root))
             }
+
+            if (playlists.isEmpty()) {
+                PlaylistImportResult(
+                    emptyList(),
+                    skippedTracks = skippedTracks,
+                    skippedPlaylists = skippedPlaylists,
+                    errorMessage = "No valid playlists were found in that JSON."
+                )
+            } else {
+                PlaylistImportResult(
+                    playlists = playlists,
+                    skippedTracks = skippedTracks,
+                    skippedPlaylists = skippedPlaylists
+                )
+            }
+        } catch (_: Exception) {
+            PlaylistImportResult(
+                emptyList(),
+                errorMessage = "Invalid JSON syntax. Check for missing commas, quotes, or brackets."
+            )
         }
     }
+
+    fun parseImport(rawJson: String): List<UserPlaylist> =
+        parseImportDetailed(rawJson).playlists
 
     /**
      * Generates a safe filesystem filename for exported JSON playlists.

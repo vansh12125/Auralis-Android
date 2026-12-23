@@ -785,6 +785,8 @@ fun AeriApp() {
     var editingPlaylist by remember { mutableStateOf<UserPlaylist?>(null) }
     var deletingPlaylist by remember { mutableStateOf<UserPlaylist?>(null) }
     var showImportJsonDialog by remember { mutableStateOf(false) }
+    var isImportingJson by remember { mutableStateOf(false) }
+    var jsonImportError by remember { mutableStateOf("") }
     var showImportSpotifyDialog by remember { mutableStateOf(false) }
     var pendingExportJson by remember { mutableStateOf("") }
     var spotifyImportJob by remember { mutableStateOf<Job?>(null) }
@@ -1210,65 +1212,131 @@ fun AeriApp() {
         }
     }
 
-    // Off-main-thread metadata query for imported device audio files (prevents ANR).
+    // Off-main-thread validated import for device audio files (prevents ANR, races, and bad URIs).
     val importPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
         scope.launch(Dispatchers.IO) {
-            val existingUris = localTracks.map { it.uri }.toMutableSet()
+            val capped = uris.take(ImportValidation.MAX_AUDIO_FILES_PER_IMPORT)
+            val truncatedCount = (uris.size - capped.size).coerceAtLeast(0)
+            val seenBatch = mutableSetOf<String>()
             val added = mutableListOf<AeriTrack>()
-            for (uri in uris) {
-                val uriStr = uri.toString()
-                if (!existingUris.add(uriStr)) continue
+            var skippedInvalid = 0
+            for (uri in capped) {
+                val uriStr = uri.toString().trim()
+                if (!ImportValidation.isSafeTrackUri(uriStr) || !seenBatch.add(canonicalTrackKey(uriStr))) {
+                    skippedInvalid++
+                    continue
+                }
+                val meta = runCatching {
+                    val mime = context.contentResolver.getType(uri)
+                    val displayName = context.contentResolver.query(
+                        uri,
+                        arrayOf(OpenableColumns.DISPLAY_NAME),
+                        null,
+                        null,
+                        null
+                    )?.use { cursor ->
+                        val nameCol = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if (nameCol >= 0 && cursor.moveToFirst()) cursor.getString(nameCol) else null
+                    }
+                    mime to displayName
+                }.getOrNull()
+                val mimeType = meta?.first
+                val rawName = meta?.second
+                if (!ImportValidation.isLikelyAudioFile(mimeType, rawName)) {
+                    skippedInvalid++
+                    continue
+                }
                 runCatching {
                     context.contentResolver.takePersistableUriPermission(
                         uri,
                         Intent.FLAG_GRANT_READ_URI_PERMISSION
                     )
                 }
-                val displayName = context.contentResolver.query(
-                    uri,
-                    arrayOf(OpenableColumns.DISPLAY_NAME),
-                    null,
-                    null,
-                    null
-                )?.use { cursor ->
-                    val nameCol = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                    if (nameCol >= 0 && cursor.moveToFirst()) cursor.getString(nameCol) else "Audio"
-                } ?: "Audio"
+                val safeTitle = ImportValidation.sanitizeSingleLine(rawName, 160).ifBlank { "Audio" }
                 added += AeriTrack(
-                    title = displayName,
+                    title = safeTitle,
                     artist = "On this device",
                     uri = uriStr,
                     sourceLabel = "On this device"
                 )
             }
-            if (added.isNotEmpty()) {
-                val merged = localTracks + added
-                saveLocalTracks(context, merged)
-                withContext(Dispatchers.Main) { localTracks = merged }
+            withContext(Dispatchers.Main) {
+                val existingKeys = localTracks.map { canonicalTrackKey(it.uri) }.toSet()
+                val fresh = added.filter { canonicalTrackKey(it.uri) !in existingKeys }
+                val duplicates = added.size - fresh.size
+                if (fresh.isNotEmpty()) {
+                    val merged = localTracks + fresh
+                    localTracks = merged
+                    withContext(Dispatchers.IO) { saveLocalTracks(context, merged) }
+                }
+                localNotice = buildString {
+                    if (fresh.isEmpty()) {
+                        append("No new audio files were imported.")
+                    } else {
+                        append("Imported ${fresh.size} ${if (fresh.size == 1) "audio file" else "audio files"}.")
+                    }
+                    val totalSkipped = skippedInvalid + duplicates
+                    if (totalSkipped > 0) append(" Skipped $totalSkipped duplicate or unsupported.")
+                    if (truncatedCount > 0) append(" Limit is ${ImportValidation.MAX_AUDIO_FILES_PER_IMPORT} files per import.")
+                }
             }
         }
+    }
+
+    fun updatePlaylists(transform: (List<UserPlaylist>) -> List<UserPlaylist>) {
+        scope.launch { PlaylistStore.update(context, transform) }
     }
 
     fun savePlaylists(updated: List<UserPlaylist>) {
         scope.launch { PlaylistStore.replaceAndSave(context, updated) }
     }
 
+    fun queryOpenableSizeBytes(uri: Uri): Long = runCatching {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+            val col = cursor.getColumnIndex(OpenableColumns.SIZE)
+            if (col >= 0 && cursor.moveToFirst() && !cursor.isNull(col)) cursor.getLong(col) else -1L
+        } ?: -1L
+    }.getOrDefault(-1L)
+
     fun importPlaylistsFromJson(rawJson: String) {
+        if (isImportingJson) return
         scope.launch {
-            val parsed = withContext(Dispatchers.Default) {
-                runCatching { PlaylistJsonCodec.parseImport(rawJson) }.getOrNull()
+            isImportingJson = true
+            jsonImportError = ""
+            try {
+                val result = withContext(Dispatchers.Default) {
+                    PlaylistJsonCodec.parseImportDetailed(rawJson)
+                }
+                if (result.playlists.isEmpty()) {
+                    jsonImportError = result.errorMessage.ifBlank {
+                        "Could not import JSON. Make sure it is a valid Auralis playlist export."
+                    }
+                    showImportJsonDialog = true
+                    return@launch
+                }
+                PlaylistStore.update(context) { current ->
+                    PlaylistReducer.mergeImported(current, result.playlists)
+                }
+                showImportJsonDialog = false
+                jsonImportError = ""
+                localNotice = buildString {
+                    append("Imported ${result.playlists.size} ${if (result.playlists.size == 1) "playlist" else "playlists"}.")
+                    if (result.skippedTracks > 0 || result.skippedPlaylists > 0) {
+                        append(" Skipped invalid entries (${result.skippedPlaylists} playlists, ${result.skippedTracks} tracks).")
+                    }
+                }
+            } catch (_: OutOfMemoryError) {
+                jsonImportError = "That JSON file is too large for this device's memory."
+                showImportJsonDialog = true
+            } catch (error: Exception) {
+                jsonImportError = error.message?.take(180) ?: "Could not import JSON."
+                showImportJsonDialog = true
+            } finally {
+                isImportingJson = false
             }
-            if (parsed.isNullOrEmpty()) {
-                localNotice = "Could not import JSON. Make sure it is a valid Auralis playlist export."
-                return@launch
-            }
-            val merged = PlaylistReducer.mergeImported(playlists, parsed)
-            savePlaylists(merged)
-            showImportJsonDialog = false
-            localNotice = "Imported ${parsed.size} ${if (parsed.size == 1) "playlist" else "playlists"}."
         }
     }
 
@@ -1280,13 +1348,15 @@ fun AeriApp() {
         if (uri == null || json.isBlank()) return@rememberLauncherForActivityResult
         scope.launch(Dispatchers.IO) {
             val ok = runCatching {
-                context.contentResolver.openOutputStream(uri)?.use { stream ->
-                    stream.write(json.toByteArray(Charsets.UTF_8))
+                val stream = context.contentResolver.openOutputStream(uri) ?: return@runCatching false
+                stream.use { out ->
+                    out.write(json.toByteArray(Charsets.UTF_8))
+                    out.flush()
                 }
                 true
             }.getOrDefault(false)
             withContext(Dispatchers.Main) {
-                localNotice = if (ok) "Playlist exported as JSON." else "Could not write JSON file."
+                localNotice = if (ok) "Playlist exported as JSON." else "Could not write JSON file. Check storage permissions and free space."
             }
         }
     }
@@ -1296,14 +1366,32 @@ fun AeriApp() {
     ) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch(Dispatchers.IO) {
-            val raw = runCatching {
-                context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
-            }.getOrNull()
+            val readOutcome = runCatching {
+                val size = queryOpenableSizeBytes(uri)
+                if (size > ImportValidation.MAX_JSON_BYTES) {
+                    throw IllegalArgumentException("JSON file is too large (max 5 MB).")
+                }
+                val stream = context.contentResolver.openInputStream(uri)
+                    ?: throw IllegalStateException("Could not open the selected JSON file.")
+                stream.use {
+                    ImportValidation.readUtf8Bounded(it, ImportValidation.MAX_JSON_BYTES, "JSON")
+                }
+            }
             withContext(Dispatchers.Main) {
-                if (raw.isNullOrBlank()) {
-                    localNotice = "Selected JSON file was empty or unreadable."
-                } else {
-                    importPlaylistsFromJson(raw)
+                readOutcome.onSuccess { raw ->
+                    if (raw.isBlank()) {
+                        jsonImportError = "Selected JSON file was empty."
+                        showImportJsonDialog = true
+                    } else {
+                        importPlaylistsFromJson(raw)
+                    }
+                }.onFailure { err ->
+                    jsonImportError = when (err) {
+                        is OutOfMemoryError -> "Selected JSON file is too large for this device."
+                        is SecurityException -> "Permission denied for the selected file."
+                        else -> err.message?.take(180) ?: "Selected JSON file could not be read."
+                    }
+                    showImportJsonDialog = true
                 }
             }
         }
@@ -1314,35 +1402,50 @@ fun AeriApp() {
     ) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch(Dispatchers.IO) {
-            val fileName = runCatching {
-                context.contentResolver.query(
-                    uri,
-                    arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
-                    null,
-                    null,
-                    null
-                )?.use { cursor ->
-                    if (cursor.moveToFirst()) cursor.getString(0) else null
+            val readOutcome = runCatching {
+                val size = queryOpenableSizeBytes(uri)
+                if (size > ImportValidation.MAX_CSV_BYTES) {
+                    throw IllegalArgumentException("CSV file is too large (max 4 MB).")
                 }
-            }.getOrNull()
-            val derivedName = fileName
-                ?.substringBeforeLast('.')
-                ?.replace('_', ' ')
-                ?.replace('-', ' ')
-                ?.trim()
-                ?.takeIf { it.isNotBlank() }
-                ?: "Spotify Import"
-            val raw = runCatching {
-                context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
-            }.getOrNull()
-            withContext(Dispatchers.Main) {
-                if (raw.isNullOrBlank()) {
-                    spotifyError = "Selected CSV file was empty or unreadable."
-                } else {
-                    runSpotifyImport {
-                        SpotifyPlaylistImporter.parseCsv(raw, derivedName)
-                            ?: throw IllegalArgumentException("Could not parse CSV. Include a 'Track Name' header column.")
+                val fileName = runCatching {
+                    context.contentResolver.query(
+                        uri,
+                        arrayOf(OpenableColumns.DISPLAY_NAME),
+                        null,
+                        null,
+                        null
+                    )?.use { cursor ->
+                        val col = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if (col >= 0 && cursor.moveToFirst()) cursor.getString(col) else null
                     }
+                }.getOrNull()
+                val derivedName = ImportValidation.sanitizeFileDerivedName(fileName, "Spotify Import")
+                val stream = context.contentResolver.openInputStream(uri)
+                    ?: throw IllegalStateException("Could not open the selected CSV file.")
+                val raw = stream.use {
+                    ImportValidation.readUtf8Bounded(it, ImportValidation.MAX_CSV_BYTES, "CSV")
+                }
+                derivedName to raw
+            }
+            withContext(Dispatchers.Main) {
+                readOutcome.onSuccess { (derivedName, raw) ->
+                    if (raw.isBlank()) {
+                        spotifyError = "Selected CSV file was empty."
+                        showImportSpotifyDialog = true
+                    } else {
+                        showImportSpotifyDialog = true
+                        runSpotifyImport {
+                            SpotifyPlaylistImporter.parseCsv(raw, derivedName)
+                                ?: throw IllegalArgumentException("Could not parse CSV. Make sure it has a 'Track Name' header column and at least one song.")
+                        }
+                    }
+                }.onFailure { err ->
+                    spotifyError = when (err) {
+                        is OutOfMemoryError -> "Selected CSV file is too large for this device."
+                        is SecurityException -> "Permission denied for the selected file."
+                        else -> err.message?.take(180) ?: "Selected CSV file could not be read."
+                    }
+                    showImportSpotifyDialog = true
                 }
             }
         }
@@ -1350,13 +1453,23 @@ fun AeriApp() {
 
     fun exportPlaylistJson(playlist: UserPlaylist) {
         pendingExportJson = PlaylistJsonCodec.exportSingle(playlist)
-        exportJsonLauncher.launch(PlaylistJsonCodec.safeExportFileName(playlist.name))
+        runCatching {
+            exportJsonLauncher.launch(PlaylistJsonCodec.safeExportFileName(playlist.name))
+        }.onFailure {
+            pendingExportJson = ""
+            localNotice = "No file picker app is available to save JSON files."
+        }
     }
 
     fun exportAllPlaylistsJson() {
         if (playlists.isEmpty()) return
         pendingExportJson = PlaylistJsonCodec.exportMultiple(playlists)
-        exportJsonLauncher.launch("auralis_playlists_backup.json")
+        runCatching {
+            exportJsonLauncher.launch("auralis_playlists_backup.json")
+        }.onFailure {
+            pendingExportJson = ""
+            localNotice = "No file picker app is available to save JSON files."
+        }
     }
 
     fun sharePlaylistJson(playlist: UserPlaylist) {
@@ -1366,7 +1479,11 @@ fun AeriApp() {
             putExtra(Intent.EXTRA_SUBJECT, "${playlist.name} (Auralis Playlist JSON)")
             putExtra(Intent.EXTRA_TEXT, json)
         }
-        context.startActivity(Intent.createChooser(send, "Share playlist JSON"))
+        runCatching {
+            context.startActivity(Intent.createChooser(send, "Share playlist JSON"))
+        }.onFailure {
+            localNotice = "No app available to share JSON."
+        }
     }
 
     fun playPlaylistTracks(playlist: UserPlaylist, shuffled: Boolean) {
@@ -1389,6 +1506,10 @@ fun AeriApp() {
         spotifyImportJob = scope.launch {
             try {
                 val meta = metadataProvider()
+                if (meta.tracks.isEmpty()) {
+                    spotifyError = "No valid tracks were found in that playlist."
+                    return@launch
+                }
                 spotifyProgressText = "Matching 0 / ${meta.tracks.size} tracks…"
                 val result = SpotifyPlaylistImporter.resolveToPlaylist(meta) { done, total, currentTitle ->
                     val fraction = if (total > 0) done.toFloat() / total else 0f
@@ -1400,18 +1521,24 @@ fun AeriApp() {
                 if (result.matchedCount == 0) {
                     spotifyError = "No playable matches were found for tracks in \"${meta.name}\"."
                 } else {
-                    savePlaylists(listOf(result.playlist) + playlists)
+                    // Atomic merge avoids clobbering playlist edits made while matching ran.
+                    PlaylistStore.update(context) { current ->
+                        PlaylistReducer.mergeImported(current, listOf(result.playlist))
+                    }
                     showImportSpotifyDialog = false
-                    localNotice = if (result.failedTitles.isEmpty()) {
-                        "Imported \"${result.playlist.name}\" (${result.matchedCount} tracks)."
-                    } else {
-                        "Imported \"${result.playlist.name}\" (${result.matchedCount}/${result.totalCount} matched)."
+                    localNotice = buildString {
+                        append("Imported \"${result.playlist.name}\" (${result.matchedCount}/${result.totalCount} matched).")
+                        if (result.truncatedCount > 0) {
+                            append(" ${result.truncatedCount} extra tracks skipped (500-track limit).")
+                        }
                     }
                 }
             } catch (_: kotlinx.coroutines.CancellationException) {
                 spotifyError = "Import cancelled."
+            } catch (_: OutOfMemoryError) {
+                spotifyError = "This playlist is too large to import on this device."
             } catch (error: Exception) {
-                spotifyError = error.message ?: "Spotify import failed."
+                spotifyError = error.message?.take(200) ?: "Spotify import failed."
             } finally {
                 spotifyImportJob = null
                 spotifyProgressText = ""
@@ -1583,8 +1710,9 @@ fun AeriApp() {
                             positionMsState.longValue = targetMs
                         },
                         onLyricsChange = {
-                            lyrics = it
-                            prefs(context).edit().putString("lyrics", it).apply()
+                            val safe = it.replace("\u0000", "").take(ImportValidation.MAX_LYRICS_CHARS)
+                            lyrics = safe
+                            prefs(context).edit().putString("lyrics", safe).apply()
                         }
                     )
 
@@ -1697,8 +1825,9 @@ fun AeriApp() {
                                 positionMsState.longValue = targetMs
                             },
                             onLyricsChange = {
-                                lyrics = it
-                                prefs(context).edit().putString("lyrics", it).apply()
+                                val safe = it.replace("\u0000", "").take(ImportValidation.MAX_LYRICS_CHARS)
+                                lyrics = safe
+                                prefs(context).edit().putString("lyrics", safe).apply()
                             }
                         )
                     }
@@ -1777,7 +1906,11 @@ fun AeriApp() {
                                 type = "text/plain"
                                 putExtra(Intent.EXTRA_TEXT, onlineTrackReference(currentTrack.uri)?.second ?: currentTrack.uri)
                             }
-                            context.startActivity(Intent.createChooser(send, "Share track"))
+                            runCatching {
+                                context.startActivity(Intent.createChooser(send, "Share track"))
+                            }.onFailure {
+                                localNotice = "No app available to share this track."
+                            }
                         }
                     )
 
@@ -1791,23 +1924,23 @@ fun AeriApp() {
                         onAddTrackNext = { QueueCoordinator.addUserTrack(it, playNext = true) },
                         onAddTrackQueue = { QueueCoordinator.addUserTrack(it, playNext = false) },
                         onRemoveTrack = { track ->
-                            savePlaylists(PlaylistReducer.removeTrack(playlists, openPlaylist.id, track.uri))
+                            updatePlaylists { PlaylistReducer.removeTrack(it, openPlaylist.id, track.uri) }
                         },
                         onMoveTrack = { fromIdx, toIdx ->
-                            savePlaylists(PlaylistReducer.moveTrack(playlists, openPlaylist.id, fromIdx, toIdx))
+                            updatePlaylists { PlaylistReducer.moveTrack(it, openPlaylist.id, fromIdx, toIdx) }
                         },
                         onSortTracks = { mode ->
-                            savePlaylists(PlaylistReducer.sortTracks(playlists, openPlaylist.id, mode))
+                            updatePlaylists { PlaylistReducer.sortTracks(it, openPlaylist.id, mode) }
                         },
                         onExportJson = { exportPlaylistJson(openPlaylist) },
                         onShareJson = { sharePlaylistJson(openPlaylist) },
                         onEdit = { editingPlaylist = openPlaylist },
                         onDuplicate = {
-                            savePlaylists(PlaylistReducer.duplicate(playlists, openPlaylist.id))
+                            updatePlaylists { PlaylistReducer.duplicate(it, openPlaylist.id) }
                             localNotice = "Duplicated \"${openPlaylist.name}\"."
                         },
                         onClearTracks = {
-                            savePlaylists(PlaylistReducer.clearTracks(playlists, openPlaylist.id))
+                            updatePlaylists { PlaylistReducer.clearTracks(it, openPlaylist.id) }
                         },
                         onDelete = { deletingPlaylist = openPlaylist }
                     )
@@ -1890,7 +2023,13 @@ fun AeriApp() {
                         filter = libraryFilter,
                         lowMemory = liteMode,
                         onFilterChange = { libraryFilter = it },
-                        onImport = { importPicker.launch(arrayOf("audio/*")) },
+                        onImport = {
+                            runCatching {
+                                importPicker.launch(arrayOf("audio/*"))
+                            }.onFailure {
+                                localNotice = "No file picker app is available to import audio."
+                            }
+                        },
                         onPlayLocal = { index -> playCollection(localTracks, index) },
                         onPlayFavorite = { track ->
                             val idx = favoriteTracks.indexOfFirst { canonicalTrackKey(it.uri) == canonicalTrackKey(track.uri) }
@@ -1907,7 +2046,10 @@ fun AeriApp() {
                             pendingTrackForNewPlaylist = null
                             showCreatePlaylistDialog = true
                         },
-                        onImportJson = { showImportJsonDialog = true },
+                        onImportJson = {
+                            jsonImportError = ""
+                            showImportJsonDialog = true
+                        },
                         onImportSpotify = {
                             spotifyError = ""
                             showImportSpotifyDialog = true
@@ -1919,7 +2061,7 @@ fun AeriApp() {
                         onExportPlaylist = { exportPlaylistJson(it) },
                         onSharePlaylistJson = { sharePlaylistJson(it) },
                         onDuplicatePlaylist = { pl ->
-                            savePlaylists(PlaylistReducer.duplicate(playlists, pl.id))
+                            updatePlaylists { PlaylistReducer.duplicate(it, pl.id) }
                             localNotice = "Duplicated \"${pl.name}\"."
                         },
                         onEditPlaylist = { editingPlaylist = it },
@@ -2037,7 +2179,7 @@ fun AeriApp() {
                 confirmLabel = "Save",
                 onDismiss = { editingPlaylist = null },
                 onConfirm = { name, desc ->
-                    savePlaylists(PlaylistReducer.rename(playlists, editTarget.id, name, desc))
+                    updatePlaylists { PlaylistReducer.rename(it, editTarget.id, name, desc) }
                     editingPlaylist = null
                 }
             )
@@ -2053,7 +2195,7 @@ fun AeriApp() {
                 confirmButton = {
                     Button(
                         onClick = {
-                            savePlaylists(PlaylistReducer.delete(playlists, deleteTarget.id))
+                            updatePlaylists { PlaylistReducer.delete(it, deleteTarget.id) }
                             if (openPlaylistId == deleteTarget.id) openPlaylistId = null
                             deletingPlaylist = null
                         },
@@ -2068,10 +2210,22 @@ fun AeriApp() {
 
         if (showImportJsonDialog) {
             ImportJsonPlaylistDialog(
-                onDismiss = { showImportJsonDialog = false },
+                isImporting = isImportingJson,
+                errorMessage = jsonImportError,
+                onClearError = { jsonImportError = "" },
+                onDismiss = {
+                    if (!isImportingJson) {
+                        jsonImportError = ""
+                        showImportJsonDialog = false
+                    }
+                },
                 onPickFile = {
-                    showImportJsonDialog = false
-                    importJsonLauncher.launch(arrayOf("application/json", "text/*"))
+                    jsonImportError = ""
+                    runCatching {
+                        importJsonLauncher.launch(arrayOf("application/json", "text/*"))
+                    }.onFailure {
+                        jsonImportError = "No file picker app is available."
+                    }
                 },
                 onImportRawJson = { raw -> importPlaylistsFromJson(raw) }
             )
@@ -2083,16 +2237,25 @@ fun AeriApp() {
                 progressText = spotifyProgressText,
                 progressFraction = spotifyProgressFraction,
                 errorMessage = spotifyError,
-                onDismiss = { showImportSpotifyDialog = false },
+                onClearError = { spotifyError = "" },
+                onDismiss = {
+                    spotifyError = ""
+                    showImportSpotifyDialog = false
+                },
                 onCancelImport = { spotifyImportJob?.cancel() },
                 onPickCsvFile = {
-                    importCsvLauncher.launch(arrayOf("text/csv", "text/comma-separated-values", "application/csv", "text/*"))
+                    spotifyError = ""
+                    runCatching {
+                        importCsvLauncher.launch(arrayOf("text/csv", "text/comma-separated-values", "application/csv", "text/*"))
+                    }.onFailure {
+                        spotifyError = "No file picker app is available."
+                    }
                 },
                 onImportUrl = { url -> runSpotifyImport { SpotifyPlaylistImporter.fetchMetadata(url) } },
                 onImportCsv = { name, csv ->
                     runSpotifyImport {
                         SpotifyPlaylistImporter.parseCsv(csv, name)
-                            ?: throw IllegalArgumentException("Could not parse CSV. Include a 'Track Name' header column.")
+                            ?: throw IllegalArgumentException("Could not parse CSV. Include a 'Track Name' header column and at least one song.")
                     }
                 }
             )

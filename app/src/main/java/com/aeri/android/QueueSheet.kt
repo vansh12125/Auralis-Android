@@ -293,24 +293,25 @@ fun QueueBottomSheet(
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                 },
                                 onDragDelta = { deltaY ->
-                                    if (draggedItemId != item.queueItemId) return@SwipeToDeleteQueueRow
-                                    dragAccumulatorPx += deltaY
-                                    val step = rowHeightPx.takeIf { it > 24f } ?: 170f
-                                    val liveState = latestQueueState.value
-                                    val liveActiveIndex = liveState.activeIndex
-                                    val currentGlobal = liveState.items.indexOfFirst { it.queueItemId == item.queueItemId }
-                                    val minGlobal = (liveActiveIndex + 1).coerceAtLeast(0)
-                                    val maxGlobal = liveState.items.lastIndex
-                                    if (currentGlobal < 0 || minGlobal > maxGlobal) return@SwipeToDeleteQueueRow
-
-                                    if (dragAccumulatorPx >= step * 0.65f && currentGlobal < maxGlobal) {
-                                        latestOnMoveItem.value(currentGlobal, currentGlobal + 1)
-                                        dragAccumulatorPx -= step
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    } else if (dragAccumulatorPx <= -step * 0.65f && currentGlobal > minGlobal) {
-                                        latestOnMoveItem.value(currentGlobal, currentGlobal - 1)
-                                        dragAccumulatorPx += step
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    if (draggedItemId == item.queueItemId) {
+                                        dragAccumulatorPx += deltaY
+                                        val step = rowHeightPx.takeIf { it > 24f } ?: 170f
+                                        val liveState = latestQueueState.value
+                                        val liveActiveIndex = liveState.activeIndex
+                                        val currentGlobal = liveState.items.indexOfFirst { it.queueItemId == item.queueItemId }
+                                        val minGlobal = (liveActiveIndex + 1).coerceAtLeast(0)
+                                        val maxGlobal = liveState.items.lastIndex
+                                        if (currentGlobal >= 0 && minGlobal <= maxGlobal) {
+                                            if (dragAccumulatorPx >= step * 0.65f && currentGlobal < maxGlobal) {
+                                                latestOnMoveItem.value(currentGlobal, currentGlobal + 1)
+                                                dragAccumulatorPx -= step
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            } else if (dragAccumulatorPx <= -step * 0.65f && currentGlobal > minGlobal) {
+                                                latestOnMoveItem.value(currentGlobal, currentGlobal - 1)
+                                                dragAccumulatorPx += step
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            }
+                                        }
                                     }
                                 },
                                 onDragEnd = {

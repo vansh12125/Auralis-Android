@@ -215,7 +215,7 @@ private object PipedMusicProvider : MusicProvider {
         }
         val ordered = buildList {
             preferredInstance?.takeIf { it in pool }?.let { add(it) }
-            pool.filterNot { it == preferredInstance }.forEach(::add)
+            pool.filterNot { it == preferredInstance }.forEach { add(it) }
         }.take(MAX_INSTANCES_PER_CALL)
 
         var lastError: Exception? = null

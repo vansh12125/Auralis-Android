@@ -796,21 +796,23 @@ fun PlaylistDetailScreen(
                                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                                 },
                                                 onVerticalDrag = { change, dragAmount ->
-                                                    if (draggedUri != trackKey) return@detectVerticalDragGestures
-                                                    change.consume()
-                                                    dragAccumPx += dragAmount
-                                                    val step = rowHeightPx.takeIf { it > 24f } ?: 160f
-                                                    val curList = latestPlaylist.value.tracks
-                                                    val curIdx = curList.indexOfFirst { canonicalTrackKey(it.uri) == trackKey }
-                                                    if (curIdx < 0) return@detectVerticalDragGestures
-                                                    if (dragAccumPx >= step * 0.65f && curIdx < curList.lastIndex) {
-                                                        latestOnMove.value(curIdx, curIdx + 1)
-                                                        dragAccumPx -= step
-                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                    } else if (dragAccumPx <= -step * 0.65f && curIdx > 0) {
-                                                        latestOnMove.value(curIdx, curIdx - 1)
-                                                        dragAccumPx += step
-                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    if (draggedUri == trackKey) {
+                                                        change.consume()
+                                                        dragAccumPx += dragAmount
+                                                        val step = rowHeightPx.takeIf { it > 24f } ?: 160f
+                                                        val curList = latestPlaylist.value.tracks
+                                                        val curIdx = curList.indexOfFirst { canonicalTrackKey(it.uri) == trackKey }
+                                                        if (curIdx >= 0) {
+                                                            if (dragAccumPx >= step * 0.65f && curIdx < curList.lastIndex) {
+                                                                latestOnMove.value(curIdx, curIdx + 1)
+                                                                dragAccumPx -= step
+                                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                            } else if (dragAccumPx <= -step * 0.65f && curIdx > 0) {
+                                                                latestOnMove.value(curIdx, curIdx - 1)
+                                                                dragAccumPx += step
+                                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                            }
+                                                        }
                                                     }
                                                 },
                                                 onDragEnd = { draggedUri = null; dragAccumPx = 0f },
@@ -1019,6 +1021,9 @@ fun CreateOrEditPlaylistDialog(
 
 @Composable
 fun ImportJsonPlaylistDialog(
+    isImporting: Boolean,
+    errorMessage: String,
+    onClearError: () -> Unit,
     onDismiss: () -> Unit,
     onPickFile: () -> Unit,
     onImportRawJson: (String) -> Unit
@@ -1026,39 +1031,60 @@ fun ImportJsonPlaylistDialog(
     var rawText by remember { mutableStateOf("") }
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!isImporting) onDismiss() },
         containerColor = PlSurfaceElevated,
         title = { Text("Import JSON playlist", color = PlTextPrimary, fontWeight = FontWeight.Bold) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    "Choose an exported Auralis `.json` file or paste playlist JSON directly below.",
+                    "Choose an exported Auralis `.json` file (max 5 MB) or paste playlist JSON directly below.",
                     style = MaterialTheme.typography.bodySmall,
                     color = PlTextSecondary
                 )
-                Button(onClick = onPickFile, modifier = Modifier.fillMaxWidth()) {
+                Button(
+                    onClick = {
+                        onClearError()
+                        onPickFile()
+                    },
+                    enabled = !isImporting,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
                     Icon(Icons.Default.FileDownload, null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
                     Text("Pick JSON file")
                 }
                 OutlinedTextField(
                     value = rawText,
-                    onValueChange = { rawText = it },
+                    onValueChange = {
+                        rawText = it
+                        if (errorMessage.isNotBlank()) onClearError()
+                    },
+                    enabled = !isImporting,
                     label = { Text("Or paste JSON") },
                     minLines = 4,
                     maxLines = 6,
                     modifier = Modifier.fillMaxWidth()
                 )
+                if (isImporting) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+                if (errorMessage.isNotBlank()) {
+                    Text(
+                        text = errorMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color(0xFFFF6B6B)
+                    )
+                }
             }
         },
         confirmButton = {
             Button(
                 onClick = { onImportRawJson(rawText) },
-                enabled = rawText.isNotBlank()
+                enabled = !isImporting && rawText.isNotBlank()
             ) { Text("Import") }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
+            TextButton(onClick = onDismiss, enabled = !isImporting) { Text("Cancel") }
         }
     )
 }
@@ -1069,6 +1095,7 @@ fun ImportSpotifyPlaylistDialog(
     progressText: String,
     progressFraction: Float,
     errorMessage: String,
+    onClearError: () -> Unit,
     onDismiss: () -> Unit,
     onCancelImport: () -> Unit,
     onPickCsvFile: () -> Unit,
@@ -1111,8 +1138,8 @@ fun ImportSpotifyPlaylistDialog(
                         containerColor = PlSurface,
                         contentColor = MaterialTheme.colorScheme.primary
                     ) {
-                        Tab(selected = mode == 0, onClick = { mode = 0 }, text = { Text("Spotify Link") })
-                        Tab(selected = mode == 1, onClick = { mode = 1 }, text = { Text("CSV File / Paste") })
+                        Tab(selected = mode == 0, onClick = { mode = 0; onClearError() }, text = { Text("Spotify Link") })
+                        Tab(selected = mode == 1, onClick = { mode = 1; onClearError() }, text = { Text("CSV File / Paste") })
                     }
                     if (mode == 0) {
                         Text(
@@ -1122,7 +1149,10 @@ fun ImportSpotifyPlaylistDialog(
                         )
                         OutlinedTextField(
                             value = urlInput,
-                            onValueChange = { urlInput = it },
+                            onValueChange = {
+                                urlInput = it
+                                if (errorMessage.isNotBlank()) onClearError()
+                            },
                             label = { Text("Playlist link or ID") },
                             placeholder = { Text("https://open.spotify.com/playlist/…") },
                             singleLine = true,
@@ -1130,12 +1160,15 @@ fun ImportSpotifyPlaylistDialog(
                         )
                     } else {
                         Text(
-                            "Pick an Exportify .csv file or paste CSV text containing Track Name & Artist Name(s). Ideal for large playlists (100+ tracks).",
+                            "Pick an Exportify .csv file (max 4 MB) or paste CSV text with Track Name & Artist Name(s). Up to 500 tracks per import.",
                             style = MaterialTheme.typography.bodySmall,
                             color = PlTextSecondary
                         )
                         FilledTonalButton(
-                            onClick = onPickCsvFile,
+                            onClick = {
+                                onClearError()
+                                onPickCsvFile()
+                            },
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Icon(Icons.Default.FileUpload, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -1144,14 +1177,20 @@ fun ImportSpotifyPlaylistDialog(
                         }
                         OutlinedTextField(
                             value = csvName,
-                            onValueChange = { csvName = it },
+                            onValueChange = {
+                                csvName = it
+                                if (errorMessage.isNotBlank()) onClearError()
+                            },
                             label = { Text("Playlist name") },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
                         OutlinedTextField(
                             value = csvBody,
-                            onValueChange = { csvBody = it },
+                            onValueChange = {
+                                csvBody = it
+                                if (errorMessage.isNotBlank()) onClearError()
+                            },
                             label = { Text("Or paste CSV contents") },
                             minLines = 3,
                             maxLines = 5,

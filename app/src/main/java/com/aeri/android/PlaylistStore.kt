@@ -30,8 +30,10 @@ object PlaylistStore {
         val parsed = withContext(Dispatchers.IO) {
             runCatching {
                 val file = File(appContext.filesDir, FILE_NAME)
-                if (!file.exists()) return@runCatching emptyList()
-                val raw = file.readText(Charsets.UTF_8)
+                if (!file.exists() || !file.isFile) return@runCatching emptyList()
+                val raw = file.inputStream().use {
+                    ImportValidation.readUtf8Bounded(it, ImportValidation.MAX_JSON_BYTES, "playlist")
+                }
                 PlaylistJsonCodec.parseImport(raw)
             }.getOrDefault(emptyList())
         }
@@ -43,21 +45,43 @@ object PlaylistStore {
         }
     }
 
+    suspend fun update(
+        context: Context,
+        transform: (List<UserPlaylist>) -> List<UserPlaylist>
+    ): List<UserPlaylist> {
+        ensureLoaded(context)
+        val updated = synchronized(writeLock) {
+            val next = transform(_playlists.value)
+            _playlists.value = next
+            loaded = true
+            next
+        }
+        persistToDisk(context.applicationContext, updated)
+        return updated
+    }
+
     suspend fun replaceAndSave(context: Context, updated: List<UserPlaylist>) {
-        val appContext = context.applicationContext
-        _playlists.value = updated
-        loaded = true
+        synchronized(writeLock) {
+            _playlists.value = updated
+            loaded = true
+        }
+        persistToDisk(context.applicationContext, updated)
+    }
+
+    private suspend fun persistToDisk(appContext: Context, updated: List<UserPlaylist>) {
         withContext(Dispatchers.IO) {
             synchronized(writeLock) {
+                val tmp = File(appContext.filesDir, TEMP_FILE_NAME)
+                val target = File(appContext.filesDir, FILE_NAME)
                 runCatching {
                     val json = PlaylistJsonCodec.exportMultiple(updated)
-                    val target = File(appContext.filesDir, FILE_NAME)
-                    val tmp = File(appContext.filesDir, TEMP_FILE_NAME)
                     tmp.writeText(json, Charsets.UTF_8)
                     if (!tmp.renameTo(target)) {
                         target.writeText(json, Charsets.UTF_8)
                         tmp.delete()
                     }
+                }.onFailure {
+                    runCatching { tmp.delete() }
                 }
             }
         }
