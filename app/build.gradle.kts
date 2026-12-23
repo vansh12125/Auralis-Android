@@ -50,4 +50,5 @@ dependencies {
     implementation("com.github.MetrolistGroup.innertubex:innertubex:v0.14.0")
     implementation("io.ktor:ktor-client-cio:3.6.0")
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.1.5")
+    testImplementation("junit:junit:4.13.2")
 }

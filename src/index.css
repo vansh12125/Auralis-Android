@@ -1,0 +1,22 @@
+@import "tailwindcss";
+
+:root {
+  --auralis-bg: #101116;
+  --auralis-surface: #1c1e27;
+  --auralis-border: rgba(255, 255, 255, 0.08);
+  --auralis-text: #f2eff8;
+  --auralis-muted: #b3afbd;
+  --auralis-accent: #b8a5ff;
+  --auralis-on-primary: #14121a;
+}
+
+body {
+  background-color: var(--auralis-bg);
+  color: var(--auralis-text);
+  font-family: 'DM Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+  margin: 0;
+}
+
+h1, h2, h3 {
+  font-family: 'Plus Jakarta Sans', 'DM Sans', sans-serif;
+}

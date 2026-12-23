@@ -1,0 +1,5 @@
+{
+  "name": "Auralis",
+  "description": "Your music. Your mood. Your space. Open-source music player with online discovery, synced lyrics, dynamic artwork-based theming, queue management, offline downloads, and local library import.",
+  "requestFramePermissions": []
+}

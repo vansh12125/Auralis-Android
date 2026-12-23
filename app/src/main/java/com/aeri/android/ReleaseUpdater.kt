@@ -25,8 +25,8 @@ data class ReleaseInfo(
 
 suspend fun checkLatestAuralisRelease(context: Context): ReleaseInfo? = withContext(Dispatchers.IO) {
     val connection = (URL(LATEST_RELEASE_API).openConnection() as HttpURLConnection).apply {
-        connectTimeout = 12000
-        readTimeout = 12000
+        connectTimeout = 8_000
+        readTimeout = 8_000
         requestMethod = "GET"
         setRequestProperty("Accept", "application/vnd.github+json")
         setRequestProperty("User-Agent", "Auralis-Android")
@@ -84,13 +84,23 @@ suspend fun downloadAndInstallAuralisRelease(context: Context, release: ReleaseI
     val manager = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
     val id = manager.enqueue(request)
 
-    repeat(900) {
-        delay(1000)
-        val cursor = manager.query(DownloadManager.Query().setFilterById(id))
-        val status = cursor?.use {
-            if (it.moveToFirst()) it.getInt(it.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))
-            else DownloadManager.STATUS_FAILED
-        } ?: DownloadManager.STATUS_FAILED
+    // Back off polling interval from 1.5s to 5s to avoid waking the CPU every second.
+    var waitedMs = 0L
+    var delayMs = 1_500L
+    val timeoutMs = 10 * 60 * 1000L
+    while (waitedMs < timeoutMs) {
+        delay(delayMs)
+        waitedMs += delayMs
+        delayMs = (delayMs + 500L).coerceAtMost(5_000L)
+
+        val status = withContext(Dispatchers.IO) {
+            val cursor = manager.query(DownloadManager.Query().setFilterById(id))
+            cursor?.use {
+                val statusIndex = it.getColumnIndex(DownloadManager.COLUMN_STATUS)
+                if (statusIndex >= 0 && it.moveToFirst()) it.getInt(statusIndex)
+                else DownloadManager.STATUS_FAILED
+            } ?: DownloadManager.STATUS_FAILED
+        }
         when (status) {
             DownloadManager.STATUS_SUCCESSFUL -> {
                 val apkUri = manager.getUriForDownloadedFile(id)

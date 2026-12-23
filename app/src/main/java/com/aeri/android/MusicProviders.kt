@@ -51,7 +51,7 @@ private class NewPipeCatalogProvider(
         NewPipeSource.ensureInitialized()
         val extractor = service.getSearchExtractor(query)
         extractor.fetchPage()
-        extractor.initialPage.items
+        val tracks = extractor.initialPage.items
             .filterIsInstance<StreamInfoItem>()
             .map { item ->
                 OnlineTrack(
@@ -70,7 +70,7 @@ private class NewPipeCatalogProvider(
                 )
             }
             .distinctBy { it.pageUrl }
-            .take(25)
+        MusicOnlyFilter.filterTracks(tracks, strict = false).take(20)
     }
 
     override suspend fun resolve(pageUrl: String): ResolvedAudio = withContext(Dispatchers.IO) {
@@ -105,14 +105,14 @@ private class NewPipeCatalogProvider(
 }
 
 /**
- * Piped is a remote YouTube extraction backend. A small set of currently listed
- * public instances is tried in order, remembering the last successful instance.
+ * Piped is a remote YouTube extraction backend. A small set of public instances
+ * is tried with tight timeouts, per-instance failure cooldowns, and a strict
+ * max-attempt budget so slow networks never stall waiting on dead instances.
  */
 private object PipedMusicProvider : MusicProvider {
     override val id = "piped"
     override val serviceId = 0
 
-    // Last-resort seeds keep fallback useful even if the instance directory is unreachable.
     private val fallbackInstances = listOf(
         "https://pipedapi.kavin.rocks",
         "https://pipedapi.leptons.xyz",
@@ -133,6 +133,10 @@ private object PipedMusicProvider : MusicProvider {
 
     private const val INSTANCE_DIRECTORY = "https://piped-instances.kavin.rocks/"
     private const val INSTANCE_CACHE_MS = 30 * 60 * 1000L
+    private const val INSTANCE_COOLDOWN_MS = 3 * 60 * 1000L
+    private const val MAX_INSTANCES_PER_CALL = 5
+    private const val CONNECT_TIMEOUT_MS = 3_000
+    private const val READ_TIMEOUT_MS = 5_000
 
     @Volatile
     private var preferredInstance: String? = null
@@ -141,17 +145,22 @@ private object PipedMusicProvider : MusicProvider {
     @Volatile
     private var instancesFetchedAt: Long = 0L
 
+    private val failedInstanceCooldown = LruTtlCache<String, Boolean>(
+        maxEntries = 32,
+        ttlMs = INSTANCE_COOLDOWN_MS
+    )
+
     private fun requestJson(base: String, path: String): JSONObject {
         val connection = (URL(base.trimEnd('/') + path).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 4500
-            readTimeout = 7000
+            connectTimeout = CONNECT_TIMEOUT_MS
+            readTimeout = READ_TIMEOUT_MS
             requestMethod = "GET"
             setRequestProperty("Accept", "application/json")
             setRequestProperty("User-Agent", "Auralis-Android")
         }
         try {
             val status = connection.responseCode
-            if (status !in 200..299) throw IllegalStateException("HTTP $status from ${base}")
+            if (status !in 200..299) throw IllegalStateException("HTTP $status from $base")
             return JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
         } finally {
             connection.disconnect()
@@ -166,8 +175,8 @@ private object PipedMusicProvider : MusicProvider {
 
         val discovered = runCatching {
             val connection = (URL(INSTANCE_DIRECTORY).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 3500
-                readTimeout = 5000
+                connectTimeout = 2_500
+                readTimeout = 3_500
                 requestMethod = "GET"
                 setRequestProperty("Accept", "application/json")
                 setRequestProperty("User-Agent", "Auralis-Android")
@@ -199,19 +208,27 @@ private object PipedMusicProvider : MusicProvider {
 
     private suspend fun <T> withInstance(block: (String) -> T): T = withContext(Dispatchers.IO) {
         val discovered = discoverInstances()
-        val ordered = buildList {
-            preferredInstance?.let { add(it) }
-            discovered.filterNot { it == preferredInstance }.forEach(::add)
+        val healthy = discovered.filter { failedInstanceCooldown.get(it) == null }
+        val pool = healthy.ifEmpty {
+            failedInstanceCooldown.clear()
+            discovered
         }
+        val ordered = buildList {
+            preferredInstance?.takeIf { it in pool }?.let { add(it) }
+            pool.filterNot { it == preferredInstance }.forEach(::add)
+        }.take(MAX_INSTANCES_PER_CALL)
+
         var lastError: Exception? = null
         val failures = mutableListOf<String>()
         for (base in ordered) {
             try {
                 val result = block(base)
                 preferredInstance = base
+                failedInstanceCooldown.remove(base)
                 return@withContext result
             } catch (error: Exception) {
                 lastError = error
+                failedInstanceCooldown.put(base, true)
                 failures += "${base.removePrefix("https://")}: ${error.message ?: error.javaClass.simpleName}"
             }
         }
@@ -226,7 +243,7 @@ private object PipedMusicProvider : MusicProvider {
         val encoded = URLEncoder.encode(query.trim(), "UTF-8")
         val response = requestJson(base, "/search?q=$encoded&filter=music_songs")
         val items = response.optJSONArray("items") ?: JSONArray()
-        buildList {
+        val tracks = buildList {
             for (index in 0 until items.length()) {
                 val item = items.optJSONObject(index) ?: continue
                 if (item.optString("type") != "stream") continue
@@ -251,7 +268,8 @@ private object PipedMusicProvider : MusicProvider {
                     )
                 )
             }
-        }.distinctBy { it.pageUrl }.take(25)
+        }.distinctBy { it.pageUrl }
+        MusicOnlyFilter.filterTracks(tracks, strict = false).take(25)
     }
 
     override suspend fun resolve(pageUrl: String): ResolvedAudio = withInstance { base ->
@@ -317,9 +335,9 @@ private object PipedMusicProvider : MusicProvider {
 }
 
 /**
- * Search spans YouTube, SoundCloud and Bandcamp. If YouTube's local extractor
- * fails, Piped is tried automatically. Playback routes to the provider that
- * owns the selected result; YouTube alone gets the Piped stream fallback.
+ * Search spans YouTube, SoundCloud and Bandcamp with balanced music-only filtering.
+ * Playback resolves streams directly for ExoPlayer's progressive HTTP / HLS streaming
+ * without blocking on extra `bytes=0-0` probe round-trips.
  */
 object MusicProviderManager {
     private val soundCloud = NewPipeCatalogProvider(
@@ -335,9 +353,19 @@ object MusicProviderManager {
         service = ServiceList.Bandcamp
     )
 
+    // Short-lived cache for recently resolved audio URLs (helps rapid replay / skip-back).
+    private val resolvedCache = LruTtlCache<String, ResolvedAudio>(
+        maxEntries = 24,
+        ttlMs = 15 * 60 * 1000L
+    )
+
     @Volatile
     var lastProviderId: String = "newpipe-youtube"
         private set
+
+    fun invalidateResolved(pageUrl: String) {
+        resolvedCache.remove(pageUrl)
+    }
 
     suspend fun search(query: String): List<OnlineTrack> = coroutineScope {
         val youtube = async { runCatching { searchYouTubeWithFallback(query) }.getOrDefault(emptyList()) }
@@ -349,10 +377,10 @@ object MusicProviderManager {
         }
         val all = listOf(youtube, soundCloudResults, bandcampResults).awaitAll().flatten()
         if (all.isEmpty()) throw IllegalStateException("No music providers returned results.")
-        all.distinctBy { "${it.serviceId}:${it.pageUrl}" }.take(60)
+        all.distinctBy { "${it.serviceId}:${it.pageUrl}" }.take(50)
     }
 
-    suspend fun relatedYouTubeTracks(pageUrl: String, limit: Int = 18): List<OnlineTrack> =
+    suspend fun relatedYouTubeTracks(pageUrl: String, limit: Int = QueueReducer.MAX_RECOMMENDATIONS): List<OnlineTrack> =
         NewPipeSource.relatedYouTubeTracks(pageUrl, limit)
 
     suspend fun resolveYouTubeAlternative(title: String, artist: String): ResolvedAudio {
@@ -391,72 +419,71 @@ object MusicProviderManager {
         return fallback
     }
 
-
     /**
-     * Resolve success is not enough on VPNs: a provider can return a signed
-     * media URL whose CDN is blocked or rejects the current exit IP. Probe a
-     * single byte before handing the URL to Media3 so the next provider can
-     * be tried instead of failing later inside the player.
+     * Resolves a YouTube audio stream across providers without doing an extra
+     * blocking `bytes=0-0` Range probe. ExoPlayer connects directly with proper
+     * progressive byte-range requests and falls back via [MusicService] only if
+     * the actual stream fails to play.
      */
-    private suspend fun verifyYouTubeStream(audio: ResolvedAudio): ResolvedAudio =
-        withContext(Dispatchers.IO) {
-            val connection = (URL(audio.audioUrl).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 7000
-                readTimeout = 7000
-                requestMethod = "GET"
-                instanceFollowRedirects = true
-                setRequestProperty("User-Agent", NewPipeSource.USER_AGENT)
-                setRequestProperty("Referer", "https://www.youtube.com/")
-                audio.requestHeaders.forEach { (name, value) -> setRequestProperty(name, value) }
-                setRequestProperty("Range", "bytes=0-0")
-            }
-            try {
-                val status = connection.responseCode
-                if (status !in 200..299) {
-                    throw IllegalStateException("Audio CDN returned HTTP $status")
-                }
-                connection.inputStream.use { it.read() }
-                PlaybackRequestHeaders.store(audio.audioUrl, audio.requestHeaders)
-                audio
-            } finally {
-                connection.disconnect()
+    suspend fun resolveFallback(pageUrl: String, excludedProviders: Set<String>): ResolvedAudio {
+        if (excludedProviders.isEmpty()) {
+            resolvedCache.get(pageUrl)?.let { cached ->
+                if (cached.audioUrl.isNotBlank()) return cached
             }
         }
-
-    suspend fun resolveFallback(pageUrl: String, excludedProviders: Set<String>): ResolvedAudio {
         var lastError: Exception? = null
         if ("newpipe-youtube" !in excludedProviders) {
             try {
-                val result = verifyYouTubeStream(NewPipeYouTubeProvider.resolve(pageUrl))
+                val result = NewPipeYouTubeProvider.resolve(pageUrl)
+                PlaybackRequestHeaders.store(result.audioUrl, result.requestHeaders)
+                resolvedCache.put(pageUrl, result)
                 lastProviderId = NewPipeYouTubeProvider.id
                 return result
-            } catch (error: Exception) { lastError = error }
+            } catch (error: Exception) {
+                lastError = error
+            }
         }
         if ("innertubex" !in excludedProviders) {
             try {
-                val result = verifyYouTubeStream(InnerTubePlaybackSource.resolve(pageUrl))
+                val result = InnerTubePlaybackSource.resolve(pageUrl)
+                PlaybackRequestHeaders.store(result.audioUrl, result.requestHeaders)
+                resolvedCache.put(pageUrl, result)
                 lastProviderId = "innertubex"
                 return result
-            } catch (error: Exception) { lastError = error }
+            } catch (error: Exception) {
+                lastError = error
+            }
         }
         if ("piped" !in excludedProviders) {
             try {
-                val result = verifyYouTubeStream(PipedMusicProvider.resolve(pageUrl))
+                val result = PipedMusicProvider.resolve(pageUrl)
+                PlaybackRequestHeaders.store(result.audioUrl, result.requestHeaders)
+                resolvedCache.put(pageUrl, result)
                 lastProviderId = PipedMusicProvider.id
                 return result
-            } catch (error: Exception) { lastError = error }
+            } catch (error: Exception) {
+                lastError = error
+            }
         }
-        throw IllegalStateException("No remaining YouTube playback source succeeded: " + (lastError?.message ?: "all sources exhausted"), lastError)
+        throw IllegalStateException(
+            "No remaining YouTube playback source succeeded: " + (lastError?.message ?: "all sources exhausted"),
+            lastError
+        )
     }
 
     suspend fun resolve(pageUrl: String, serviceId: Int = 0): ResolvedAudio {
         if (serviceId == 0) return resolveFallback(pageUrl, emptySet())
+        resolvedCache.get(pageUrl)?.let { cached ->
+            if (cached.audioUrl.isNotBlank()) return cached
+        }
         val provider = when (serviceId) {
             soundCloud.serviceId -> soundCloud
             bandcamp.serviceId -> bandcamp
             else -> throw IllegalArgumentException("This music source is not supported.")
         }
         val result = provider.resolve(pageUrl)
+        PlaybackRequestHeaders.store(result.audioUrl, result.requestHeaders)
+        resolvedCache.put(pageUrl, result)
         lastProviderId = provider.id
         return result
     }

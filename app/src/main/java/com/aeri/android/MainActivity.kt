@@ -1,73 +1,79 @@
 package com.aeri.android
 
 import android.app.ActivityManager
-import android.graphics.BitmapFactory
 import android.app.DownloadManager
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.graphics.BitmapFactory
 import android.media.AudioManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.provider.OpenableColumns
 import android.text.Html
-import android.app.PendingIntent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.OptIn as AndroidxOptIn
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
-import androidx.palette.graphics.Palette
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.viewinterop.AndroidView
-import androidx.media3.ui.PlayerView
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.media3.common.MediaItem
-import androidx.media3.common.MediaMetadata
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
+import androidx.media3.ui.PlayerView
+import androidx.palette.graphics.Palette
 import coil.compose.AsyncImage
 import coil.request.CachePolicy
 import coil.request.ImageRequest
@@ -77,49 +83,35 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.withContext
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.net.URLConnection
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.util.Locale
-import kotlin.random.Random
 
 private const val PREFS_NAME = "aeri_player"
 private const val KEY_LOCAL_TRACKS = "local_tracks"
 private const val KEY_DOWNLOADS = "downloads"
 private const val KEY_FAVORITES = "favorites"
+private const val HOME_CACHE_TTL_MS = 15 * 60 * 1000L
 
-private data class TimedLyric(val timeMs: Long, val text: String)
+private val artworkAccentCache = LruTtlCache<String, Color>(
+    maxEntries = 48,
+    ttlMs = 60 * 60 * 1000L
+)
 
 private fun lyricText(json: JSONObject, key: String): String? =
     json.optString(key).takeIf { it.isNotBlank() && it != "null" && it != "undefined" }
 
-private fun parseSyncedLyrics(raw: String): List<TimedLyric> {
-    val timestamp = Regex("\\[(\\d{1,2}):(\\d{2})(?:[.:](\\d{1,3}))?\\]")
-    return raw.lineSequence().flatMap { line ->
-        val matches = timestamp.findAll(line).toList()
-        if (matches.isEmpty()) return@flatMap emptySequence()
-        val text = line.substring(matches.last().range.last + 1).trim()
-        if (text.isBlank()) return@flatMap emptySequence()
-        matches.asSequence().map { match ->
-            val mins = match.groupValues[1].toLongOrNull() ?: 0L
-            val secs = match.groupValues[2].toLongOrNull() ?: 0L
-            val fraction = match.groupValues[3].padEnd(3, '0').take(3).toLongOrNull() ?: 0L
-            TimedLyric((mins * 60L + secs) * 1000L + fraction, text)
-        }
-    }.sortedBy { it.timeMs }.toList()
-}
-
 private fun lyricsFromRecord(json: JSONObject): Pair<List<TimedLyric>, String>? {
     val synced = lyricText(json, "syncedLyrics")
     if (synced != null) {
-        val parsed = parseSyncedLyrics(synced)
+        val parsed = LyricParser.parseSyncedLyrics(synced)
         if (parsed.isNotEmpty()) return parsed to "Synced lyrics · LRCLIB"
     }
     val plain = lyricText(json, "plainLyrics")
@@ -135,12 +127,12 @@ private suspend fun fetchTrackLyrics(title: String, artist: String, durationSeco
         .trim()
     val cleanArtist = artist.substringBefore(" • ").substringBefore(" | ").trim()
     val base = "https://lrclib.net/api"
-    val clientAgent = "Auralis/0.3.1 (https://github.com/vansh12125/Auralis-Android)"
-    
+    val clientAgent = "Auralis/0.3.3 (https://github.com/vansh12125/Auralis-Android)"
+
     suspend fun requestJson(url: String): String? = withContext(Dispatchers.IO) {
         val connection = (URL(url).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 7000
-            readTimeout = 10000
+            connectTimeout = 6_000
+            readTimeout = 8_000
             instanceFollowRedirects = true
             setRequestProperty("User-Agent", clientAgent)
             setRequestProperty("Accept", "application/json")
@@ -148,14 +140,15 @@ private suspend fun fetchTrackLyrics(title: String, artist: String, durationSeco
         try {
             if (connection.responseCode !in 200..299) return@withContext null
             connection.inputStream.bufferedReader().use { it.readText() }
-        } finally { connection.disconnect() }
+        } finally {
+            connection.disconnect()
+        }
     }
 
     fun enc(value: String) = URLEncoder.encode(value, "UTF-8")
     val titleCandidates = linkedSetOf(cleanTitle, title.trim()).filter { it.isNotBlank() }
     val artistCandidates = linkedSetOf(cleanArtist, artist.trim()).filter { it.isNotBlank() }
 
-    // Exact lookup with duration can fail when YouTube reports a different cut/intro length.
     for (candidateTitle in titleCandidates) {
         for (candidateArtist in artistCandidates) {
             if (durationSeconds > 0L) {
@@ -167,8 +160,6 @@ private suspend fun fetchTrackLyrics(title: String, artist: String, durationSeco
         }
     }
 
-    // Search is deliberately used as a fallback: YouTube titles often contain film names,
-    // "From ..." suffixes, or uploader metadata that do not match lyric database signatures.
     val queries = linkedSetOf(
         listOf(cleanTitle, cleanArtist).filter { it.isNotBlank() }.joinToString(" "),
         cleanTitle,
@@ -211,23 +202,25 @@ private suspend fun fetchTrackLyrics(title: String, artist: String, durationSeco
 
 private suspend fun extractArtworkAccent(imageUrl: String): Color? = withContext(Dispatchers.IO) {
     if (imageUrl.isBlank()) return@withContext null
+    artworkAccentCache.get(imageUrl)?.let { return@withContext it }
     runCatching {
         val connection = (URL(imageUrl).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 7000
-            readTimeout = 9000
+            connectTimeout = 5_000
+            readTimeout = 7_000
             instanceFollowRedirects = true
-            setRequestProperty("User-Agent", "Auralis/0.3.1")
+            setRequestProperty("User-Agent", "Auralis/0.3.3")
         }
         try {
+            if (connection.responseCode !in 200..299) return@withContext null
             val options = BitmapFactory.Options().apply { inSampleSize = 8 }
             val bitmap = connection.inputStream.use { BitmapFactory.decodeStream(it, null, options) }
                 ?: return@withContext null
             try {
-                val palette = Palette.from(bitmap).clearFilters().generate()
+                val palette = Palette.from(bitmap).maximumColorCount(12).clearFilters().generate()
                 val rgb = palette.vibrantSwatch?.rgb
                     ?: palette.mutedSwatch?.rgb
                     ?: palette.dominantSwatch?.rgb
-                rgb?.let { Color(it) }
+                rgb?.let { Color(it) }?.also { artworkAccentCache.put(imageUrl, it) }
             } finally {
                 bitmap.recycle()
             }
@@ -236,25 +229,6 @@ private suspend fun extractArtworkAccent(imageUrl: String): Color? = withContext
         }
     }.getOrNull()
 }
-
-private data class AeriTrack(
-    val title: String,
-    val artist: String,
-    val uri: String,
-    val thumbnailUrl: String = "",
-    val durationSeconds: Long = 0L,
-    val viewCount: Long = -1L,
-    val likeCount: Long = -1L,
-    val uploadDate: String = "",
-    val description: String = "",
-    val uploaderUrl: String = "",
-    val uploaderVerified: Boolean = false,
-    val sourceLabel: String = "YouTube",
-    val streamUrl: String = "",
-    val videoUrl: String = "",
-    val streamProvider: String = "",
-    val audioMimeType: String = ""
-)
 
 private data class AeriTheme(
     val name: String,
@@ -392,6 +366,7 @@ private fun saveFavoriteTracks(context: Context, tracks: List<AeriTrack>) {
         )
     }
     prefs(context).edit().putString(KEY_FAVORITES, json.toString()).apply()
+    FavoritesCache.update(tracks.map { it.uri })
 }
 
 private fun queryDownload(context: Context, id: Long): Triple<Int, Long, Long> {
@@ -399,9 +374,12 @@ private fun queryDownload(context: Context, id: Long): Triple<Int, Long, Long> {
     val cursor = manager.query(DownloadManager.Query().setFilterById(id)) ?: return Triple(-1, 0L, -1L)
     cursor.use {
         if (!it.moveToFirst()) return Triple(-1, 0L, -1L)
-        val status = it.getInt(it.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))
-        val downloaded = it.getLong(it.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR))
-        val total = it.getLong(it.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES))
+        val statusIdx = it.getColumnIndex(DownloadManager.COLUMN_STATUS)
+        val dlIdx = it.getColumnIndex(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR)
+        val totalIdx = it.getColumnIndex(DownloadManager.COLUMN_TOTAL_SIZE_BYTES)
+        val status = if (statusIdx >= 0) it.getInt(statusIdx) else -1
+        val downloaded = if (dlIdx >= 0) it.getLong(dlIdx) else 0L
+        val total = if (totalIdx >= 0) it.getLong(totalIdx) else -1L
         return Triple(status, downloaded, total)
     }
 }
@@ -499,28 +477,6 @@ private fun onlineTrackUri(track: OnlineTrack): String =
     if (track.serviceId == 0) "youtube:${track.pageUrl}"
     else "online:${track.serviceId}:${track.pageUrl}"
 
-private fun mergeResolved(track: AeriTrack, resolved: ResolvedAudio): AeriTrack = track.copy(
-    title = resolved.title.ifBlank { track.title },
-    artist = resolved.artist.ifBlank { track.artist },
-    thumbnailUrl = resolved.thumbnailUrl.ifBlank { track.thumbnailUrl },
-    durationSeconds = resolved.durationSeconds.takeIf { it > 0L } ?: track.durationSeconds,
-    viewCount = resolved.viewCount,
-    likeCount = resolved.likeCount,
-    uploadDate = resolved.uploadDate,
-    description = resolved.description,
-    uploaderUrl = resolved.uploaderUrl,
-    uploaderVerified = resolved.uploaderVerified,
-    streamUrl = resolved.audioUrl,
-    videoUrl = resolved.videoUrl,
-    sourceLabel = when (resolved.providerName) {
-        "NewPipe" -> track.sourceLabel
-        "Piped" -> "YouTube · Piped"
-        else -> resolved.providerName
-    },
-    streamProvider = resolved.providerName,
-    audioMimeType = resolved.audioMimeType
-)
-
 private fun toAeriTrack(item: OnlineTrack): AeriTrack = AeriTrack(
     title = item.title,
     artist = item.artist,
@@ -571,32 +527,42 @@ private fun downloadStatusLabel(status: Int): String = when (status) {
     else -> "Checking download"
 }
 
+@AndroidxOptIn(UnstableApi::class)
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AeriApp() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val openPlayerRequest by MainActivity.openPlayerRequests.collectAsState()
+
+    // Single authoritative queue & playback metadata state from MusicService
+    val queueState by QueueCoordinator.queueState.collectAsState()
+    val statusMessage by QueueCoordinator.statusMessage.collectAsState()
+    val isResolving by QueueCoordinator.isResolving.collectAsState()
+    val coordinatorNotice by QueueCoordinator.notice.collectAsState()
+
+    val currentTrack = queueState.currentTrack
+
     val activityManager = remember(context) {
         context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
     }
     var liteMode by remember {
-        mutableStateOf(
-            prefs(context).getBoolean("lite_mode", activityManager.isLowRamDevice)
-        )
+        mutableStateOf(prefs(context).getBoolean("lite_mode", activityManager.isLowRamDevice))
     }
 
     var controller by remember { mutableStateOf<MediaController?>(null) }
-    var fallbackInProgress by remember { mutableStateOf(false) }
-    val failedProvidersByTrack = remember { mutableStateMapOf<String, Set<String>>() }
-    var currentTrack by remember { mutableStateOf<AeriTrack?>(null) }
     var searchResults by remember { mutableStateOf(emptyList<AeriTrack>()) }
     var homeSections by remember { mutableStateOf(emptyList<Pair<String, List<AeriTrack>>>()) }
     var homeLoaded by remember { mutableStateOf(false) }
-    var localTracks by remember { mutableStateOf(readLocalTracks(context)) }
+    var homeLoadedAtMs by remember { mutableLongStateOf(0L) }
+    var homeRefreshTrigger by remember { mutableIntStateOf(0) }
+
+    var localTracks by remember { mutableStateOf(emptyList<AeriTrack>()) }
     var downloads by remember { mutableStateOf(emptyList<DownloadRecord>()) }
-    var favoriteTracks by remember { mutableStateOf(readFavoriteTracks(context)) }
-    val favorites = remember(favoriteTracks) { favoriteTracks.map { it.uri }.toSet() }
+    var favoriteTracks by remember { mutableStateOf(emptyList<AeriTrack>()) }
+    val favoriteKeys by remember {
+        derivedStateOf { favoriteTracks.map { canonicalTrackKey(it.uri) }.toSet() }
+    }
 
     var query by remember { mutableStateOf("") }
     var suggestionTracks by remember { mutableStateOf(emptyList<AeriTrack>()) }
@@ -604,32 +570,40 @@ fun AeriApp() {
     var isSuggesting by remember { mutableStateOf(false) }
     var hasSubmittedSearch by remember { mutableStateOf(false) }
     var isSearching by remember { mutableStateOf(false) }
-    var statusMessage by remember { mutableStateOf("Discover something worth replaying.") }
-    var isLoading by remember { mutableStateOf(false) }
+    var isDownloadingTrack by remember { mutableStateOf(false) }
+    var searchStatus by remember { mutableStateOf("Search songs, artists, albums and mixes.") }
     var isPlaying by remember { mutableStateOf(false) }
     var isVideoMode by remember { mutableStateOf(false) }
-    var tab by remember { mutableIntStateOf(0) }
+
+    // Clean, unambiguous navigation state (no unreachable tab branches)
+    var tab by remember { mutableIntStateOf(0) } // 0 Home, 1 Search, 2 Library
     var showAbout by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
-    var settingsPage by remember { mutableStateOf("main") }
+    var settingsPage by remember { mutableStateOf("main") } // main, themes, offline, lyrics
+    var showFullPlayer by remember { mutableStateOf(false) }
+    var showLyricsOverlay by remember { mutableStateOf(false) }
+    var showDescription by remember { mutableStateOf(false) }
+    var showQueue by remember { mutableStateOf(false) }
+    var showSpeedDialog by remember { mutableStateOf(false) }
+
     var autoUpdate by remember { mutableStateOf(prefs(context).getBoolean("auto_update", true)) }
     var updateStatus by remember { mutableStateOf("Updates are checked using GitHub Releases.") }
     var availableUpdate by remember { mutableStateOf<ReleaseInfo?>(null) }
     var isCheckingUpdate by remember { mutableStateOf(false) }
     var isDownloadingUpdate by remember { mutableStateOf(false) }
-    var showFullPlayer by remember { mutableStateOf(false) }
-    var showDescription by remember { mutableStateOf(false) }
-    var showQueue by remember { mutableStateOf(false) }
-    var showSpeedDialog by remember { mutableStateOf(false) }
+
     var showStats by remember { mutableStateOf(prefs(context).getBoolean("stats", true)) }
     var compactRows by remember { mutableStateOf(prefs(context).getBoolean("compact", false)) }
     var useLargeArtwork by remember { mutableStateOf(prefs(context).getBoolean("artwork", true)) }
     var lyrics by remember { mutableStateOf(prefs(context).getString("lyrics", "") ?: "") }
     var timedLyrics by remember { mutableStateOf(emptyList<TimedLyric>()) }
     var lyricsStatus by remember { mutableStateOf("Lyrics will appear here when available.") }
+
     val audioManager = remember(context) { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
     val maxDeviceVolume = remember(audioManager) { audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1) }
-    var deviceVolume by remember(audioManager) { mutableFloatStateOf(audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / maxDeviceVolume) }
+    var deviceVolume by remember(audioManager) {
+        mutableFloatStateOf(audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / maxDeviceVolume)
+    }
     var songVolume by remember { mutableFloatStateOf(1f) }
     var libraryFilter by remember { mutableIntStateOf(0) }
     var themeIndex by remember {
@@ -641,67 +615,80 @@ fun AeriApp() {
     var shuffleEnabled by remember { mutableStateOf(false) }
     var repeatMode by remember { mutableIntStateOf(0) } // 0 off, 1 all, 2 one
     var playbackSpeed by remember { mutableFloatStateOf(1f) }
-    var queue by remember { mutableStateOf(emptyList<AeriTrack>()) }
-    var queueIndex by remember { mutableIntStateOf(-1) }
-    var similarSeedUri by remember { mutableStateOf("") }
-    var loadingSimilar by remember { mutableStateOf(false) }
+
+    // Leaf-scoped progress state — never read directly inside AeriApp's body!
     val positionMsState = remember { mutableLongStateOf(0L) }
     val durationMsState = remember { mutableLongStateOf(0L) }
     var isScrubbing by remember { mutableStateOf(false) }
     val scrubPositionState = remember { mutableFloatStateOf(0f) }
-    var notice by remember { mutableStateOf("") }
+    var localNotice by remember { mutableStateOf("") }
+
+    // Load persisted local tracks and favourites off the main thread on startup.
+    LaunchedEffect(context) {
+        val loadedLocal = withContext(Dispatchers.IO) { readLocalTracks(context) }
+        val loadedFavorites = withContext(Dispatchers.IO) { readFavoriteTracks(context) }
+        val loadedDownloads = withContext(Dispatchers.IO) { loadDownloadRecords(context) }
+        localTracks = loadedLocal
+        favoriteTracks = loadedFavorites
+        FavoritesCache.update(loadedFavorites.map { it.uri })
+        downloads = loadedDownloads
+    }
 
     val selectedTheme = aeriThemes[themeIndex]
     val accent = Color(accentPalette[accentIndex])
-    var artworkAccent by remember { mutableStateOf(accent) }
+    var artworkAccent by remember(accentIndex) { mutableStateOf(accent) }
     val ambientAccent by animateColorAsState(
         targetValue = artworkAccent,
-        animationSpec = tween(durationMillis = if (liteMode) 250 else 850),
+        animationSpec = tween(durationMillis = if (liteMode) 220 else 750),
         label = "Auralis ambient accent"
     )
-    LaunchedEffect(currentTrack?.thumbnailUrl, themeIndex, accentIndex) {
-        val fallback = accent
-        artworkAccent = fallback
-        val url = currentTrack?.thumbnailUrl.orEmpty()
-        if (url.isNotBlank()) {
-            val extracted = extractArtworkAccent(url)
-            if (currentTrack?.thumbnailUrl == url && extracted != null) {
+
+    val currentThumbUrl = currentTrack?.thumbnailUrl.orEmpty()
+    LaunchedEffect(currentThumbUrl, accentIndex) {
+        artworkAccent = accent
+        if (currentThumbUrl.isNotBlank()) {
+            val extracted = extractArtworkAccent(currentThumbUrl)
+            if (currentTrack?.thumbnailUrl == currentThumbUrl && extracted != null) {
                 artworkAccent = extracted
             }
         }
     }
-    val themedBackground = androidx.compose.ui.graphics.lerp(
+
+    val themedBackground = lerp(
         Color(selectedTheme.background), ambientAccent, if (currentTrack == null) 0f else 0.055f
     )
-    val themedSurface = androidx.compose.ui.graphics.lerp(
+    val themedSurface = lerp(
         Color(selectedTheme.surface), ambientAccent, if (currentTrack == null) 0f else 0.075f
     )
-    val colorScheme = if (selectedTheme.light) {
-        lightColorScheme(
-            primary = ambientAccent,
-            secondary = Color(selectedTheme.secondary),
-            background = themedBackground,
-            surface = themedSurface,
-            surfaceVariant = Color(0xFFECE8F4),
-            onPrimary = Color(0xFF171320),
-            onBackground = Color(0xFF211D29),
-            onSurface = Color(0xFF211D29),
-            onSurfaceVariant = Color(0xFF625B6C)
-        )
-    } else {
-        darkColorScheme(
-            primary = ambientAccent,
-            secondary = Color(selectedTheme.secondary),
-            background = themedBackground,
-            surface = themedSurface,
-            surfaceVariant = themedSurface.copy(alpha = 0.82f),
-            onPrimary = Color(0xFF14121A),
-            onBackground = Color(0xFFF2EFF8),
-            onSurface = Color(0xFFF2EFF8),
-            onSurfaceVariant = Color(0xFFB3AFBD)
-        )
+    val colorScheme = remember(selectedTheme, ambientAccent, themedBackground, themedSurface) {
+        if (selectedTheme.light) {
+            lightColorScheme(
+                primary = ambientAccent,
+                secondary = Color(selectedTheme.secondary),
+                background = themedBackground,
+                surface = themedSurface,
+                surfaceVariant = Color(0xFFECE8F4),
+                onPrimary = Color(0xFF171320),
+                onBackground = Color(0xFF211D29),
+                onSurface = Color(0xFF211D29),
+                onSurfaceVariant = Color(0xFF625B6C)
+            )
+        } else {
+            darkColorScheme(
+                primary = ambientAccent,
+                secondary = Color(selectedTheme.secondary),
+                background = themedBackground,
+                surface = themedSurface,
+                surfaceVariant = themedSurface.copy(alpha = 0.82f),
+                onPrimary = Color(0xFF14121A),
+                onBackground = Color(0xFFF2EFF8),
+                onSurface = Color(0xFFF2EFF8),
+                onSurfaceVariant = Color(0xFFB3AFBD)
+            )
+        }
     }
 
+    // Connect lightweight MediaController (QueueCoordinator remains the single source of truth).
     DisposableEffect(context) {
         val token = SessionToken(context, ComponentName(context, MusicService::class.java))
         val future = MediaController.Builder(context, token).buildAsync()
@@ -716,36 +703,10 @@ fun AeriApp() {
                         else -> 0
                     }
                     shuffleEnabled = mediaController.shuffleModeEnabled
-                    if (mediaController.mediaItemCount > 0) {
-                        queue = (0 until mediaController.mediaItemCount).map { index ->
-                            val queuedItem = mediaController.getMediaItemAt(index)
-                            val metadata = queuedItem.mediaMetadata
-                            AeriTrack(
-                                title = metadata.title?.toString().orEmpty().ifBlank { "Now playing" },
-                                artist = metadata.artist?.toString().orEmpty(),
-                                uri = queuedItem.mediaId,
-                                thumbnailUrl = metadata.artworkUri?.toString().orEmpty(),
-                                streamUrl = queuedItem.localConfiguration?.uri?.toString().orEmpty(),
-                                sourceLabel = metadata.albumTitle?.toString().orEmpty().ifBlank { "YouTube" }
-                            )
-                        }
-                        queueIndex = mediaController.currentMediaItemIndex
-                    }
-                    val item = mediaController.currentMediaItem
-                    if (item != null && currentTrack == null) {
-                        val metadata = item.mediaMetadata
-                        currentTrack = AeriTrack(
-                            title = metadata.title?.toString().orEmpty().ifBlank { "Now playing" },
-                            artist = metadata.artist?.toString().orEmpty(),
-                            uri = item.mediaId,
-                            thumbnailUrl = metadata.artworkUri?.toString().orEmpty(),
-                            streamUrl = item.localConfiguration?.uri?.toString().orEmpty(),
-                            sourceLabel = metadata.albumTitle?.toString().orEmpty().ifBlank { "YouTube" }
-                        )
-                        isPlaying = mediaController.isPlaying
-                        positionMsState.longValue = mediaController.currentPosition.coerceAtLeast(0L)
-                        durationMsState.longValue = mediaController.duration.coerceAtLeast(0L)
-                    }
+                    isPlaying = mediaController.isPlaying
+                    positionMsState.longValue = mediaController.currentPosition.coerceAtLeast(0L)
+                        .takeIf { it > 0L } ?: QueueCoordinator.restoredPositionMs.value
+                    durationMsState.longValue = mediaController.duration.coerceAtLeast(0L)
                 }
             },
             MoreExecutors.directExecutor()
@@ -753,21 +714,81 @@ fun AeriApp() {
         onDispose { MediaController.releaseFuture(future) }
     }
 
-    LaunchedEffect(openPlayerRequest, controller) {
-        if (openPlayerRequest > 0) {
-            val item = controller?.currentMediaItem
-            if (item != null) {
-                val metadata = item.mediaMetadata
-                currentTrack = AeriTrack(
-                    title = metadata.title?.toString().orEmpty().ifBlank { "Now playing" },
-                    artist = metadata.artist?.toString().orEmpty(),
-                    uri = item.mediaId,
-                    thumbnailUrl = metadata.artworkUri?.toString().orEmpty(),
-                    streamUrl = item.localConfiguration?.uri?.toString().orEmpty(),
-                    sourceLabel = metadata.albumTitle?.toString().orEmpty().ifBlank { "YouTube" }
-                )
-                showFullPlayer = true
+    // Sync basic playback flags only (error recovery & queue transitions live exclusively in MusicService).
+    DisposableEffect(controller) {
+        val mediaController = controller ?: return@DisposableEffect onDispose {}
+        val listener = object : Player.Listener {
+            override fun onIsPlayingChanged(isPlayingNow: Boolean) {
+                isPlaying = isPlayingNow
             }
+            override fun onRepeatModeChanged(mode: Int) {
+                repeatMode = when (mode) {
+                    Player.REPEAT_MODE_ONE -> 2
+                    Player.REPEAT_MODE_ALL -> 1
+                    else -> 0
+                }
+            }
+            override fun onShuffleModeEnabledChanged(enabled: Boolean) {
+                shuffleEnabled = enabled
+            }
+            override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) {
+                isVideoMode = false
+                positionMsState.longValue = mediaController.currentPosition.coerceAtLeast(0L)
+                val realDur = mediaController.duration
+                if (realDur > 0L) durationMsState.longValue = realDur
+            }
+        }
+        mediaController.addListener(listener)
+        onDispose { mediaController.removeListener(listener) }
+    }
+
+    // React to hardware volume changes only while Full Player is visible (zero 100ms polling!).
+    DisposableEffect(context, showFullPlayer) {
+        if (!showFullPlayer) return@DisposableEffect onDispose {}
+        deviceVolume = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / maxDeviceVolume
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                val updated = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / maxDeviceVolume
+                if (kotlin.math.abs(updated - deviceVolume) > 0.01f) deviceVolume = updated
+            }
+        }
+        val filter = IntentFilter("android.media.VOLUME_CHANGED_ACTION")
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            context.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            context.registerReceiver(receiver, filter)
+        }
+        onDispose { runCatching { context.unregisterReceiver(receiver) } }
+    }
+
+    // Poll playback position ONLY while actively playing and not scrubbing.
+    LaunchedEffect(controller, isPlaying, isScrubbing, liteMode) {
+        val mediaController = controller ?: return@LaunchedEffect
+        if (!isPlaying || isScrubbing) {
+            val dur = mediaController.duration
+            durationMsState.longValue = if (dur > 0L) dur else (currentTrack?.durationSeconds ?: 0L) * 1000L
+            return@LaunchedEffect
+        }
+        while (true) {
+            val pos = mediaController.currentPosition.coerceAtLeast(0L)
+            if (pos != positionMsState.longValue) positionMsState.longValue = pos
+            val realDur = mediaController.duration
+            val nextDur = if (realDur > 0L) realDur else (currentTrack?.durationSeconds ?: 0L) * 1000L
+            if (nextDur != durationMsState.longValue) durationMsState.longValue = nextDur
+            delay(if (liteMode) 450L else 220L)
+        }
+    }
+
+    // Sync duration immediately whenever the active track changes.
+    LaunchedEffect(currentTrack?.uri, currentTrack?.durationSeconds) {
+        val trackDur = (currentTrack?.durationSeconds ?: 0L) * 1000L
+        val realDur = controller?.duration ?: 0L
+        durationMsState.longValue = if (realDur > 0L) realDur else trackDur
+    }
+
+    LaunchedEffect(openPlayerRequest) {
+        if (openPlayerRequest > 0 && currentTrack != null) {
+            showFullPlayer = true
         }
     }
 
@@ -782,469 +803,32 @@ fun AeriApp() {
         }
     }
 
-    fun playableDownloads(): List<AeriTrack> = downloads.mapNotNull { item ->
-        if (item.status != DownloadManager.STATUS_SUCCESSFUL) return@mapNotNull null
-        val base = context.getExternalFilesDir(Environment.DIRECTORY_MUSIC) ?: return@mapNotNull null
-        val file = File(base, item.fileName)
-        if (!file.exists()) return@mapNotNull null
-        AeriTrack(
-            title = item.title,
-            artist = item.artist,
-            uri = Uri.fromFile(file).toString(),
-            thumbnailUrl = item.thumbnailUrl,
-            durationSeconds = item.durationSeconds,
-            sourceLabel = "Downloaded · offline"
-        )
-    }
-
-    suspend fun resolveForPlayback(track: AeriTrack): AeriTrack {
-        val onlineReference = onlineTrackReference(track.uri)
-        if (onlineReference != null) {
-            val resolved = if (onlineReference.first == 1) {
-                runCatching {
-                    MusicProviderManager.resolve(onlineReference.second, onlineReference.first)
-                }.getOrElse { soundCloudError ->
-                    runCatching {
-                        MusicProviderManager.resolveYouTubeAlternative(track.title, track.artist)
-                    }.getOrElse {
-                        throw IllegalStateException(
-                            "This SoundCloud track is restricted or has no playable stream, and no YouTube alternative was found.",
-                            soundCloudError
-                        )
-                    }
-                }
-            } else {
-                MusicProviderManager.resolve(onlineReference.second, onlineReference.first)
-            }
-            return mergeResolved(track, resolved)
-        }
-        return track.copy(streamUrl = track.streamUrl.ifBlank { track.uri })
-    }
-
-    fun mediaItem(track: AeriTrack, useVideo: Boolean = false): MediaItem {
-        val metadata = MediaMetadata.Builder()
-            .setTitle(track.title)
-            .setDisplayTitle(track.title)
-            .setArtist(track.artist)
-            .setAlbumTitle(track.sourceLabel)
-            .setSubtitle(track.artist)
-            .apply {
-                if (track.thumbnailUrl.isNotBlank()) setArtworkUri(Uri.parse(track.thumbnailUrl))
-            }
-            .build()
-        return MediaItem.Builder()
-            .setMediaId(track.uri)
-            .setUri(Uri.parse(if (useVideo && track.videoUrl.isNotBlank()) track.videoUrl else track.streamUrl))
-            .setMimeType(
-                track.audioMimeType.takeIf { it.isNotBlank() }
-                    ?: if (track.streamUrl.substringBefore('?').endsWith(".m3u8", ignoreCase = true)) {
-                        androidx.media3.common.MimeTypes.APPLICATION_M3U8
-                    } else null
-            )
-            .setMediaMetadata(metadata)
-            .build()
-    }
-
-    fun loadSimilarTracks(seed: AeriTrack) {
-        if (!seed.uri.startsWith("youtube:")) return
-        if (similarSeedUri == seed.uri) return
-        similarSeedUri = seed.uri
-        loadingSimilar = true
-        // Preserve the active playlist/queue. Related tracks are appended after
-        // existing items instead of replacing the user's current Up Next list.
-        loadingSimilar = true
-        scope.launch {
-            try {
-                val pageUrl = seed.uri.removePrefix("youtube:")
-                val related = MusicProviderManager.relatedYouTubeTracks(pageUrl, 30)
-                val knownUris = queue.map { it.uri }.toMutableSet()
-                knownUris.add(seed.uri)
-                val suggestions = related
-                    .map(::toAeriTrack)
-                    .filter { it.uri.startsWith("youtube:") && knownUris.add(it.uri) }
-                if (similarSeedUri == seed.uri && suggestions.isNotEmpty()) {
-                    val alreadyQueued = queue.map { it.uri }.toSet()
-                    val newSuggestions = suggestions.filterNot { it.uri in alreadyQueued }
-                    queue = queue + newSuggestions
-                    val activeController = controller
-                    if (newSuggestions.isNotEmpty() && activeController != null) {
-                        scope.launch {
-                            val resolvedItems = mutableListOf<MediaItem>()
-                            val resolvedTracks = mutableMapOf<String, AeriTrack>()
-                            for (candidate in newSuggestions) {
-                                if (controller !== activeController ||
-                                    activeController.currentMediaItem?.mediaId != seed.uri
-                                ) break
-                                val resolved = runCatching { resolveForPlayback(candidate) }.getOrNull() ?: continue
-                                if (resolved.streamUrl.isBlank()) continue
-                                resolvedItems += mediaItem(resolved)
-                                resolvedTracks[resolved.uri] = resolved
-                            }
-                            if (resolvedItems.isNotEmpty() &&
-                                controller === activeController &&
-                                activeController.currentMediaItem?.mediaId == seed.uri
-                            ) {
-                                val existingIds = (0 until activeController.mediaItemCount)
-                                    .map { activeController.getMediaItemAt(it).mediaId }.toSet()
-                                val toAppend = resolvedItems.filterNot { it.mediaId in existingIds }
-                                if (toAppend.isNotEmpty()) activeController.addMediaItems(toAppend)
-                                if (resolvedTracks.isNotEmpty()) {
-                                    queue = queue.map { resolvedTracks[it.uri] ?: it }
-                                }
-                            }
-                        }
-                    }
-                }
-            } catch (_: Exception) {
-                // Keep the existing queue intact if YouTube has no related results.
-            } finally {
-                if (similarSeedUri == seed.uri) loadingSimilar = false
+    // Smart download polling: runs ONLY when Downloads screen is open OR active downloads exist.
+    val hasActiveDownloads by remember {
+        derivedStateOf {
+            downloads.any {
+                it.status == DownloadManager.STATUS_PENDING ||
+                    it.status == DownloadManager.STATUS_RUNNING ||
+                    it.status == DownloadManager.STATUS_PAUSED
             }
         }
     }
-
-    fun playCurrentQueueItem() {
-        val selected = queue.getOrNull(queueIndex) ?: return
-        scope.launch {
-            isLoading = true
-            statusMessage = "Preparing " + selected.title
-            try {
-                val resolved = resolveForPlayback(selected)
-                val mediaController = controller
-                if (mediaController == null) {
-                    statusMessage = "The player is still connecting. Tap play again."
-                } else {
-                    val activeTrack = resolved
-                    currentTrack = activeTrack
-                    failedProvidersByTrack.remove(activeTrack.uri)
-                    if (queueIndex in queue.indices) {
-                        queue = queue.toMutableList().apply { this[queueIndex] = activeTrack }
-                    }
-                    isVideoMode = false
-                    mediaController.setMediaItem(mediaItem(activeTrack))
-                    mediaController.prepare()
-                    mediaController.play()
-                    isPlaying = true
-                    val selectedQueueIndex = queueIndex
-                    val queueSnapshot = queue.toList()
-                    scope.launch {
-                        val upcoming = mutableListOf<MediaItem>()
-                        val resolvedUpcoming = mutableMapOf<Int, AeriTrack>()
-                        for (index in (selectedQueueIndex + 1) until queueSnapshot.size) {
-                            if (controller !== mediaController ||
-                                mediaController.currentMediaItem?.mediaId != activeTrack.uri
-                            ) break
-                            val candidate = queueSnapshot[index]
-                            if (candidate.uri == activeTrack.uri) continue
-                            val nextTrack = runCatching { resolveForPlayback(candidate) }.getOrNull() ?: continue
-                            if (nextTrack.streamUrl.isBlank()) continue
-                            upcoming += mediaItem(nextTrack)
-                            resolvedUpcoming[index] = nextTrack
-                        }
-                        if (upcoming.isNotEmpty() &&
-                            controller === mediaController &&
-                            mediaController.currentMediaItem?.mediaId == activeTrack.uri
-                        ) {
-                            mediaController.addMediaItems(upcoming)
-                            if (resolvedUpcoming.isNotEmpty()) {
-                                queue = queue.mapIndexed { index, item -> resolvedUpcoming[index] ?: item }
-                            }
-                        }
-                    }
-                    positionMsState.longValue = 0L
-                    durationMsState.longValue = resolved.durationSeconds * 1000L
-                    statusMessage = "Playing from " + resolved.sourceLabel
-                    showFullPlayer = true
-                    loadSimilarTracks(activeTrack)
-                }
-            } catch (error: Exception) {
-                statusMessage = error.message?.take(140) ?: "Could not load this track. Try again."
-                notice = statusMessage
-            } finally {
-                isLoading = false
-            }
+    val viewingDownloads = showSettings && settingsPage == "offline"
+    LaunchedEffect(hasActiveDownloads, viewingDownloads, liteMode) {
+        if (!hasActiveDownloads && !viewingDownloads) return@LaunchedEffect
+        while (true) {
+            refreshDownloads()
+            delay(if (liteMode) 4_500L else 2_500L)
         }
     }
 
-    fun playFromList(tracks: List<AeriTrack>, index: Int) {
-        if (tracks.isEmpty() || index !in tracks.indices) return
-        queue = tracks
-        queueIndex = index
-        similarSeedUri = ""
-        playCurrentQueueItem()
-    }
-
-    fun addToQueue(track: AeriTrack, playNext: Boolean = false) {
-        val safeTrack = track.copy(streamUrl = "")
-        val activeQueue = queue.toMutableList()
-        if (activeQueue.isEmpty() || queueIndex !in activeQueue.indices) {
-            activeQueue.clear()
-            currentTrack?.let { activeQueue.add(it.copy(streamUrl = "")) }
-            activeQueue.add(safeTrack)
-        } else {
-            val insertAt = if (playNext) queueIndex + 1 else activeQueue.size
-            activeQueue.add(insertAt.coerceIn(0, activeQueue.size), safeTrack)
-        }
-        queue = activeQueue
-        notice = if (playNext) "Added to play next" else "Added to queue"
-        val activeController = controller
-        val expectedCurrentId = currentTrack?.uri
-        if (activeController != null && expectedCurrentId != null && activeController.currentMediaItem != null) {
-            scope.launch {
-                val resolved = runCatching { resolveForPlayback(safeTrack) }.getOrNull() ?: return@launch
-                if (resolved.streamUrl.isBlank() ||
-                    controller !== activeController ||
-                    activeController.currentMediaItem?.mediaId != expectedCurrentId
-                ) return@launch
-                val insertAt = if (playNext) {
-                    (activeController.currentMediaItemIndex + 1).coerceAtLeast(0)
-                } else {
-                    activeController.mediaItemCount
-                }
-                activeController.addMediaItem(insertAt.coerceAtMost(activeController.mediaItemCount), mediaItem(resolved))
-                queue = queue.map { if (it.uri == safeTrack.uri) resolved else it }
-            }
-        }
-    }
-
-    fun toggleVideoPlayback() {
-        val track = currentTrack ?: return
-        val mediaController = controller ?: return
-        if (track.videoUrl.isBlank()) {
-            notice = "A video stream is not available for this track."
-            return
-        }
-        val resumeAt = mediaController.currentPosition.coerceAtLeast(0L)
-        val wasPlaying = mediaController.isPlaying
-        isVideoMode = !isVideoMode
-        mediaController.setMediaItem(mediaItem(track, isVideoMode), resumeAt)
-        mediaController.prepare()
-        if (wasPlaying) mediaController.play()
-    }
-
-    fun skipNext() {
-        val activeController = controller
-        if (activeController != null && activeController.hasNextMediaItem()) {
-            activeController.seekToNextMediaItem()
-            return
-        }
-        if (queue.isEmpty()) return
-        val nextIndex = when {
-            shuffleEnabled && queue.size > 1 -> {
-                var candidate = queueIndex
-                while (candidate == queueIndex) candidate = Random.nextInt(queue.size)
-                candidate
-            }
-            queueIndex < queue.lastIndex -> queueIndex + 1
-            repeatMode == 1 -> 0
-            else -> -1
-        }
-        if (nextIndex >= 0) {
-            queueIndex = nextIndex
-            playCurrentQueueItem()
-        } else {
-            isPlaying = false
-        }
-    }
-
-    fun skipPrevious() {
-        val mediaController = controller ?: return
-        if (mediaController.currentPosition > 5000L) {
-            mediaController.seekTo(0L)
-            return
-        }
-        if (mediaController.hasPreviousMediaItem()) {
-            mediaController.seekToPreviousMediaItem()
-        } else if (queueIndex > 0) {
-            queueIndex -= 1
-            playCurrentQueueItem()
-        } else {
-            mediaController.seekTo(0L)
-        }
-    }
-
-    fun toggleFavorite(track: AeriTrack) {
-        favoriteTracks = if (favorites.contains(track.uri)) {
-            favoriteTracks.filterNot { it.uri == track.uri }
-        } else {
-            favoriteTracks + track.copy(streamUrl = "")
-        }
-        saveFavoriteTracks(context, favoriteTracks)
-    }
-
-    fun seekBy(deltaMs: Long) {
-        val mediaController = controller ?: return
-        val upperBound = durationMsState.longValue.takeIf { it > 0L } ?: Long.MAX_VALUE
-        mediaController.seekTo((mediaController.currentPosition + deltaMs).coerceIn(0L, upperBound))
-    }
-
-    fun enqueueDownload(track: AeriTrack) {
-        if (track.sourceLabel.startsWith("Downloaded")) {
-            notice = "This track is already saved offline."
-            return
-        }
-        scope.launch {
-            isLoading = true
-            try {
-                val resolved = resolveForPlayback(track)
-                val record = enqueueAudioDownload(context, resolved)
-                downloads = downloads + record
-                saveDownloadRecords(context, downloads)
-                notice = "Download added to the queue. Android will show its progress."
-            } catch (error: Exception) {
-                notice = error.message?.take(140) ?: "Could not start the download."
-            } finally {
-                isLoading = false
-            }
-        }
-    }
-
-    fun removeDownload(item: DownloadRecord) {
-        runCatching {
-            val manager = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-            manager.remove(item.id)
-            val folder = context.getExternalFilesDir(Environment.DIRECTORY_MUSIC)
-            if (folder != null) File(folder, item.fileName).delete()
-        }
-        downloads = downloads.filterNot { it.id == item.id }
-        saveDownloadRecords(context, downloads)
-    }
-
-    val handleEnded = rememberUpdatedState(newValue = {
-        when {
-            repeatMode == 2 -> {
-                controller?.seekTo(0L)
-                controller?.play()
-            }
-            else -> skipNext()
-        }
-    })
-
-    DisposableEffect(controller, currentTrack?.uri, currentTrack?.streamProvider, fallbackInProgress) {
-        val listener = object : Player.Listener {
-            override fun onIsPlayingChanged(isPlayingNow: Boolean) {
-                isPlaying = isPlayingNow
-                if (isPlayingNow) statusMessage = "Playing"
-            }
-            override fun onRepeatModeChanged(mode: Int) {
-                repeatMode = when (mode) {
-                    Player.REPEAT_MODE_ONE -> 2
-                    Player.REPEAT_MODE_ALL -> 1
-                    else -> 0
-                }
-            }
-            override fun onShuffleModeEnabledChanged(enabled: Boolean) {
-                shuffleEnabled = enabled
-            }
-            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-                mediaItem ?: return
-                val index = queue.indexOfFirst { it.uri == mediaItem.mediaId }
-                val metadata = mediaItem.mediaMetadata
-                val transitionedTrack = queue.getOrNull(index) ?: AeriTrack(
-                    title = metadata.title?.toString().orEmpty().ifBlank { "Now playing" },
-                    artist = metadata.artist?.toString().orEmpty(),
-                    uri = mediaItem.mediaId,
-                    thumbnailUrl = metadata.artworkUri?.toString().orEmpty(),
-                    streamUrl = mediaItem.localConfiguration?.uri?.toString().orEmpty(),
-                    sourceLabel = metadata.albumTitle?.toString().orEmpty().ifBlank { "YouTube" }
-                )
-                if (index >= 0) queueIndex = index
-                currentTrack = transitionedTrack
-                isVideoMode = false
-                loadSimilarTracks(transitionedTrack)
-            }
-            override fun onPlaybackStateChanged(playbackState: Int) {
-                if (playbackState == Player.STATE_ENDED && (controller?.mediaItemCount ?: 0) <= 1) handleEnded.value()
-                if (playbackState == Player.STATE_BUFFERING && !fallbackInProgress) statusMessage = "Buffering audio…"
-            }
-            override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
-                isPlaying = false
-                val failedTrack = currentTrack ?: run {
-                    statusMessage = "Playback failed (" + error.errorCodeName + ")."
-                    notice = statusMessage
-                    return
-                }
-                val onlineReference = onlineTrackReference(failedTrack.uri)
-                if (onlineReference == null || fallbackInProgress) {
-                    statusMessage = "Playback failed (" + error.errorCodeName + "). Try another track or network."
-                    notice = statusMessage
-                    return
-                }
-                if (onlineReference.first == 1 && failedTrack.streamProvider != "YouTube alternative") {
-                    fallbackInProgress = true
-                    statusMessage = "SoundCloud stream failed; finding a playable YouTube version…"
-                    scope.launch {
-                        try {
-                            val alternative = MusicProviderManager.resolveYouTubeAlternative(
-                                failedTrack.title,
-                                failedTrack.artist
-                            )
-                            val replacement = mergeResolved(failedTrack, alternative)
-                            currentTrack = replacement
-                            if (queueIndex in queue.indices) {
-                                queue = queue.toMutableList().apply { this[queueIndex] = replacement }
-                            }
-                            val activeController = controller ?: throw IllegalStateException("The media player disconnected.")
-                            activeController.replaceMediaItem(activeController.currentMediaItemIndex, mediaItem(replacement))
-                            activeController.prepare()
-                            activeController.play()
-                            statusMessage = "Playing YouTube alternative"
-                        } catch (fallbackError: Exception) {
-                            statusMessage = "SoundCloud playback failed: " +
-                                (fallbackError.message?.take(100) ?: error.errorCodeName)
-                            notice = statusMessage
-                        } finally {
-                            fallbackInProgress = false
-                        }
-                    }
-                    return
-                }
-                if (onlineReference.first != 0) {
-                    statusMessage = "Playback failed (" + error.errorCodeName + "). Try another track or network."
-                    notice = statusMessage
-                    return
-                }
-                val failedProvider = when (failedTrack.streamProvider) {
-                    "NewPipe" -> "newpipe-youtube"
-                    "YouTube · InnerTubeX" -> "innertubex"
-                    "Piped" -> "piped"
-                    else -> "unknown"
-                }
-                val excluded = failedProvidersByTrack[failedTrack.uri].orEmpty() + failedProvider
-                if (excluded.size >= 3) {
-                    statusMessage = "All YouTube playback sources failed (" + error.errorCodeName + ")."
-                    notice = statusMessage
-                    return
-                }
-                failedProvidersByTrack[failedTrack.uri] = excluded
-                fallbackInProgress = true
-                statusMessage = "Stream failed; trying another YouTube source…"
-                scope.launch {
-                    try {
-                        val next = MusicProviderManager.resolveFallback(onlineReference.second, excluded)
-                        val replacement = mergeResolved(failedTrack, next)
-                        currentTrack = replacement
-                        if (queueIndex in queue.indices) queue = queue.toMutableList().apply { this[queueIndex] = replacement }
-                        val activeController = controller ?: throw IllegalStateException("The media player disconnected.")
-                        activeController.setMediaItem(mediaItem(replacement))
-                        activeController.prepare()
-                        activeController.play()
-                        statusMessage = "Retrying with " + next.providerName
-                    } catch (fallbackError: Exception) {
-                        statusMessage = "Playback failed: " + (fallbackError.message?.take(110) ?: error.errorCodeName)
-                        notice = statusMessage
-                    } finally {
-                        fallbackInProgress = false
-                    }
-                }
-            }
-        }
-        controller?.addListener(listener)
-        onDispose { controller?.removeListener(listener) }
-    }
-
-    LaunchedEffect(currentTrack?.uri, currentTrack?.title, currentTrack?.artist, currentTrack?.durationSeconds) {
-        val track = currentTrack ?: run {
+    // Fetch synced lyrics once per active track change.
+    val activeTrackUri = currentTrack?.uri
+    val activeTrackTitle = currentTrack?.title.orEmpty()
+    val activeTrackArtist = currentTrack?.artist.orEmpty()
+    val activeTrackDuration = currentTrack?.durationSeconds ?: 0L
+    LaunchedEffect(activeTrackUri) {
+        if (activeTrackUri.isNullOrBlank()) {
             timedLyrics = emptyList()
             lyrics = ""
             lyricsStatus = "Lyrics will appear here when available."
@@ -1253,8 +837,8 @@ fun AeriApp() {
         timedLyrics = emptyList()
         lyrics = ""
         lyricsStatus = "Finding lyrics…"
-        val result = runCatching { fetchTrackLyrics(track.title, track.artist, track.durationSeconds) }
-        if (currentTrack?.uri == track.uri) {
+        val result = runCatching { fetchTrackLyrics(activeTrackTitle, activeTrackArtist, activeTrackDuration) }
+        if (QueueCoordinator.queueState.value.currentTrack?.uri == activeTrackUri) {
             timedLyrics = result.getOrNull()?.first.orEmpty()
             val fetchedStatus = result.getOrNull()?.second ?: "Lyrics could not be loaded. Check your connection."
             if (fetchedStatus.startsWith("PLAIN:")) {
@@ -1267,82 +851,69 @@ fun AeriApp() {
         }
     }
 
-    LaunchedEffect(controller, liteMode) {
-        while (true) {
-            val mediaController = controller
-            if (mediaController != null) {
-                val actualDeviceVolume = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / maxDeviceVolume
-                if (kotlin.math.abs(actualDeviceVolume - deviceVolume) > 0.01f) deviceVolume = actualDeviceVolume
-                if (!isScrubbing) {
-                    val nextPosition = mediaController.currentPosition.coerceAtLeast(0L)
-                    if (nextPosition != positionMsState.longValue) positionMsState.longValue = nextPosition
-                }
-                val realDuration = mediaController.duration
-                val nextDuration = if (realDuration > 0L) realDuration
-                else (currentTrack?.durationSeconds ?: 0L) * 1000L
-                if (nextDuration != durationMsState.longValue) durationMsState.longValue = nextDuration
-                val nextPlaying = mediaController.isPlaying
-                if (nextPlaying != isPlaying) isPlaying = nextPlaying
-            }
-            delay(
-                when {
-                    mediaController?.isPlaying == true && liteMode -> 250L
-                    mediaController?.isPlaying == true -> 100L
-                    liteMode -> 1800L
-                    else -> 1300L
-                }
-            )
+    // TTL-cached Home sections — never re-fetches on favourite toggles or every track skip!
+    LaunchedEffect(homeRefreshTrigger) {
+        val now = System.currentTimeMillis()
+        if (homeSections.isNotEmpty() && now - homeLoadedAtMs < HOME_CACHE_TTL_MS && homeRefreshTrigger == 0) {
+            homeLoaded = true
+            return@LaunchedEffect
         }
-    }
-
-    LaunchedEffect(tab, liteMode) {
-        while (true) {
-            refreshDownloads()
-            delay(
-                when {
-                    tab == 2 && liteMode -> 4200L
-                    tab == 2 -> 2200L
-                    liteMode -> 12000L
-                    else -> 8000L
-                }
-            )
-        }
-    }
-
-    LaunchedEffect(currentTrack?.uri, favoriteTracks.map { it.uri }) {
         homeLoaded = false
-        val seeds = (listOfNotNull(currentTrack) + favoriteTracks.asReversed()).distinctBy { it.uri }.take(4)
+        val seeds = (listOfNotNull(currentTrack) + favoriteTracks.asReversed()).distinctBy { canonicalTrackKey(it.uri) }.take(3)
         val loaded = mutableListOf<Pair<String, List<AeriTrack>>>()
         try {
             if (seeds.isNotEmpty()) {
                 val lead = seeds.first()
                 val related = onlineTrackReference(lead.uri)?.let { ref ->
-                    if (ref.first == 0) MusicProviderManager.relatedYouTubeTracks(ref.second, 24).map(::toAeriTrack) else emptyList()
+                    if (ref.first == 0) {
+                        runCatching {
+                            MusicProviderManager.relatedYouTubeTracks(ref.second, 18).map(::toAeriTrack)
+                        }.getOrDefault(emptyList())
+                    } else emptyList()
                 }.orEmpty()
-                if (related.isNotEmpty()) loaded += ("Inspired by ${lead.title}" to related.distinctBy { it.uri }.take(18))
-                val artists = seeds.map { it.artist.trim() }.filter { it.isNotBlank() }.distinct().take(3)
-                loaded += coroutineScope {
-                    artists.map { artist -> async { "More from $artist" to MusicProviderManager.search("$artist songs").map(::toAeriTrack).take(12) } }.awaitAll()
+                if (related.isNotEmpty()) {
+                    loaded += ("Inspired by ${lead.title}" to related.distinctBy { canonicalTrackKey(it.uri) }.take(15))
                 }
-                if (related.isEmpty() && loaded.isEmpty()) loaded += ("Picked for your next listen" to MusicProviderManager.search("${lead.title} similar songs").map(::toAeriTrack).take(18))
+                val artists = seeds.map { it.artist.trim() }.filter { it.isNotBlank() }.distinct().take(2)
+                loaded += coroutineScope {
+                    artists.map { artist ->
+                        async {
+                            val tracks = runCatching {
+                                MusicProviderManager.search("$artist songs").map(::toAeriTrack)
+                            }.getOrDefault(emptyList())
+                            "More from $artist" to tracks.take(12)
+                        }
+                    }.awaitAll()
+                }
+                if (loaded.all { it.second.isEmpty() }) {
+                    loaded += ("Picked for your next listen" to runCatching {
+                        MusicProviderManager.search("${lead.title} similar songs").map(::toAeriTrack).take(15)
+                    }.getOrDefault(emptyList()))
+                }
             } else {
-                loaded += ("Start with something popular" to MusicProviderManager.search("popular Hindi songs").map(::toAeriTrack).take(18))
-                loaded += ("Fresh music to explore" to MusicProviderManager.search("latest Hindi music").map(::toAeriTrack).take(18))
+                val (popular, fresh) = coroutineScope {
+                    val p = async { runCatching { MusicProviderManager.search("popular Hindi songs").map(::toAeriTrack).take(15) }.getOrDefault(emptyList()) }
+                    val f = async { runCatching { MusicProviderManager.search("latest Hindi music").map(::toAeriTrack).take(15) }.getOrDefault(emptyList()) }
+                    p.await() to f.await()
+                }
+                loaded += ("Start with something popular" to popular)
+                loaded += ("Fresh music to explore" to fresh)
             }
-        } catch (_: Exception) { }
+        } catch (_: Exception) {
+        }
         homeSections = loaded.filter { it.second.isNotEmpty() }.distinctBy { it.first }
+        homeLoadedAtMs = System.currentTimeMillis()
         homeLoaded = true
     }
 
+    // Debounced quick search suggestions (strictly when on Search tab and typing).
     LaunchedEffect(query, tab, showFullPlayer, hasSubmittedSearch, liteMode) {
         val normalized = query.trim()
         if (tab != 1 || showFullPlayer || hasSubmittedSearch || normalized.length < 2) {
             isSuggesting = false
             return@LaunchedEffect
         }
-        suggestionTracks = emptyList()
-        suggestionQuery = ""
-        delay(if (liteMode) 480L else 340L)
+        delay(if (liteMode) 520L else 380L)
         isSuggesting = true
         try {
             val found = MusicProviderManager.search(normalized).map(::toAeriTrack)
@@ -1358,126 +929,221 @@ fun AeriApp() {
         }
     }
 
+    // Check GitHub Releases safely when autoUpdate is enabled (does NOT silently install APKs on launch).
+    LaunchedEffect(autoUpdate) {
+        if (autoUpdate) {
+            isCheckingUpdate = true
+            updateStatus = "Checking for updates…"
+            val release = runCatching { checkLatestAuralisRelease(context) }.getOrNull()
+            isCheckingUpdate = false
+            availableUpdate = release?.takeIf { it.isNewerThanInstalled }
+            updateStatus = when {
+                release == null -> "Could not check for updates. Try again later."
+                release.isNewerThanInstalled -> "Auralis ${release.versionName} is available. Open About to install."
+                else -> "You're using the latest version."
+            }
+        }
+    }
+
+    // Playback helpers routing strictly through QueueCoordinator.
+    fun playSeedFromDiscovery(track: AeriTrack) {
+        QueueCoordinator.replaceWithSeedAndPlay(track)
+        showFullPlayer = true
+    }
+
+    fun playCollection(tracks: List<AeriTrack>, index: Int) {
+        if (tracks.isEmpty() || index !in tracks.indices) return
+        QueueCoordinator.replaceQueueAndPlay(tracks, index)
+        showFullPlayer = true
+    }
+
+    fun toggleFavorite(track: AeriTrack) {
+        val key = canonicalTrackKey(track.uri)
+        val updated = if (favoriteKeys.contains(key)) {
+            favoriteTracks.filterNot { canonicalTrackKey(it.uri) == key }
+        } else {
+            favoriteTracks + track.copy(streamUrl = "")
+        }
+        favoriteTracks = updated
+        FavoritesCache.update(updated.map { it.uri })
+        QueueCoordinator.notifyFavoritesChanged()
+        scope.launch(Dispatchers.IO) { saveFavoriteTracks(context, updated) }
+    }
+
+    fun seekBy(deltaMs: Long) {
+        val mediaController = controller ?: return
+        val upperBound = durationMsState.longValue.takeIf { it > 0L } ?: Long.MAX_VALUE
+        val target = (mediaController.currentPosition + deltaMs).coerceIn(0L, upperBound)
+        mediaController.seekTo(target)
+        positionMsState.longValue = target
+    }
+
+    fun enqueueDownload(track: AeriTrack) {
+        if (track.sourceLabel.startsWith("Downloaded")) {
+            localNotice = "This track is already saved offline."
+            return
+        }
+        scope.launch {
+            isDownloadingTrack = true
+            try {
+                val ref = onlineTrackReference(track.uri)
+                val resolved = if (ref != null) {
+                    val audio = MusicProviderManager.resolve(ref.second, ref.first)
+                    track.copy(
+                        streamUrl = audio.audioUrl,
+                        title = audio.title.ifBlank { track.title },
+                        artist = audio.artist.ifBlank { track.artist },
+                        thumbnailUrl = audio.thumbnailUrl.ifBlank { track.thumbnailUrl },
+                        durationSeconds = audio.durationSeconds.takeIf { it > 0L } ?: track.durationSeconds
+                    )
+                } else track
+                val record = withContext(Dispatchers.IO) { enqueueAudioDownload(context, resolved) }
+                val updated = downloads + record
+                downloads = updated
+                withContext(Dispatchers.IO) { saveDownloadRecords(context, updated) }
+                localNotice = "Download added to the queue. Android will show its progress."
+            } catch (error: Exception) {
+                localNotice = error.message?.take(140) ?: "Could not start the download."
+            } finally {
+                isDownloadingTrack = false
+            }
+        }
+    }
+
+    fun removeDownload(item: DownloadRecord) {
+        val updated = downloads.filterNot { it.id == item.id }
+        downloads = updated
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                val manager = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+                manager.remove(item.id)
+                val folder = context.getExternalFilesDir(Environment.DIRECTORY_MUSIC)
+                if (folder != null) File(folder, item.fileName).delete()
+            }
+            saveDownloadRecords(context, updated)
+        }
+    }
+
+    // Off-main-thread metadata query for imported device audio files (prevents ANR).
     val importPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
-        uris.forEach { uri ->
-            runCatching {
-                context.contentResolver.takePersistableUriPermission(
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        scope.launch(Dispatchers.IO) {
+            val existingUris = localTracks.map { it.uri }.toMutableSet()
+            val added = mutableListOf<AeriTrack>()
+            for (uri in uris) {
+                val uriStr = uri.toString()
+                if (!existingUris.add(uriStr)) continue
+                runCatching {
+                    context.contentResolver.takePersistableUriPermission(
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
+                }
+                val displayName = context.contentResolver.query(
                     uri,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION
-                )
-            }
-            val displayName = context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
-                val nameColumn = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                if (cursor.moveToFirst() && nameColumn >= 0) cursor.getString(nameColumn) else "Audio"
-            } ?: "Audio"
-            if (localTracks.none { it.uri == uri.toString() }) {
-                localTracks = localTracks + AeriTrack(
+                    arrayOf(OpenableColumns.DISPLAY_NAME),
+                    null,
+                    null,
+                    null
+                )?.use { cursor ->
+                    val nameCol = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (nameCol >= 0 && cursor.moveToFirst()) cursor.getString(nameCol) else "Audio"
+                } ?: "Audio"
+                added += AeriTrack(
                     title = displayName,
                     artist = "On this device",
-                    uri = uri.toString(),
+                    uri = uriStr,
                     sourceLabel = "On this device"
                 )
             }
+            if (added.isNotEmpty()) {
+                val merged = localTracks + added
+                saveLocalTracks(context, merged)
+                withContext(Dispatchers.Main) { localTracks = merged }
+            }
         }
-        saveLocalTracks(context, localTracks)
     }
 
     MaterialTheme(colorScheme = colorScheme) {
-        BackHandler(enabled = showSettings || showAbout || showFullPlayer) {
+        BackHandler(enabled = showLyricsOverlay || showSettings || showAbout || showFullPlayer) {
             when {
+                showLyricsOverlay -> showLyricsOverlay = false
                 showAbout -> { showAbout = false; showSettings = true }
                 showFullPlayer -> showFullPlayer = false
                 settingsPage != "main" -> settingsPage = "main"
                 else -> showSettings = false
             }
         }
-        LaunchedEffect(autoUpdate) {
-            if (autoUpdate) {
-                isCheckingUpdate = true
-                updateStatus = "Checking for updates..."
-                val release = runCatching { checkLatestAuralisRelease(context) }.getOrNull()
-                isCheckingUpdate = false
-                availableUpdate = release?.takeIf { it.isNewerThanInstalled }
-                updateStatus = when {
-                    release == null -> "Could not check for updates. Try again later."
-                    release.isNewerThanInstalled -> "Auralis ${release.versionName} is available."
-                    else -> "You're using the latest version."
-                }
-                if (release != null && release.isNewerThanInstalled &&
-                    prefs(context).getString("auto_update_attempted_tag", "") != release.tagName
-                ) {
-                    prefs(context).edit().putString("auto_update_attempted_tag", release.tagName).apply()
-                    isDownloadingUpdate = true
-                    val result = runCatching { downloadAndInstallAuralisRelease(context, release) }
-                    isDownloadingUpdate = false
-                    updateStatus = result.fold(
-                        { "Downloaded Auralis ${release.versionName}. Android installer opened." },
-                        { "Update ready: ${it.message ?: "open About to retry"}" }
-                    )
-                }
-            }
-        }
+
         Scaffold(
             containerColor = MaterialTheme.colorScheme.background,
             topBar = {
-                if (!showFullPlayer) TopAppBar(
-                    navigationIcon = {
-                        if (showAbout || showSettings) IconButton(onClick = {
-                            if (showAbout) { showAbout = false; showSettings = true }
-                            else if (settingsPage != "main") settingsPage = "main" else showSettings = false
-                        }) { Icon(Icons.Default.ArrowBack, "Back") }
-                    },
-                    title = {
-                        when {
-                            showAbout -> Text("About")
-                            showSettings -> Text(when (settingsPage) { "themes" -> "Appearance"; "offline" -> "Downloads"; "lyrics" -> "Lyrics"; else -> "Settings" })
-                            tab == 0 -> Text("Home", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-                            tab == 1 -> Text("Search", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-                            else -> Text("Library", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-                        }
-                    },
-                    actions = {
-                        if (!showAbout && !showSettings) {
-                            if (tab != 1) IconButton(onClick = { tab = 1; hasSubmittedSearch = false }) { Icon(Icons.Default.Search, "Search") }
-                            IconButton(onClick = { showSettings = true; settingsPage = "main" }) { Icon(Icons.Default.Settings, "Settings") }
-                            IconButton(enabled = currentTrack != null, onClick = { showFullPlayer = true }) { Icon(Icons.Default.GraphicEq, "Open player") }
-                        }
-                    },
-                    colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background)
-                )
+                if (!showFullPlayer && !showLyricsOverlay) {
+                    TopAppBar(
+                        navigationIcon = {
+                            if (showAbout || showSettings) {
+                                IconButton(onClick = {
+                                    if (showAbout) { showAbout = false; showSettings = true }
+                                    else if (settingsPage != "main") settingsPage = "main"
+                                    else showSettings = false
+                                }) { Icon(Icons.Default.ArrowBack, "Back") }
+                            }
+                        },
+                        title = {
+                            when {
+                                showAbout -> Text("About")
+                                showSettings -> Text(
+                                    when (settingsPage) {
+                                        "themes" -> "Appearance"
+                                        "offline" -> "Downloads"
+                                        "lyrics" -> "Lyrics"
+                                        else -> "Settings"
+                                    }
+                                )
+                                tab == 0 -> Text("Home", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                                tab == 1 -> Text("Search", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                                else -> Text("Library", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                            }
+                        },
+                        actions = {
+                            if (!showAbout && !showSettings) {
+                                if (tab == 0) {
+                                    IconButton(onClick = { homeRefreshTrigger++ }) {
+                                        Icon(Icons.Default.Refresh, "Refresh recommendations")
+                                    }
+                                }
+                                if (tab != 1) {
+                                    IconButton(onClick = { tab = 1; hasSubmittedSearch = false }) {
+                                        Icon(Icons.Default.Search, "Search")
+                                    }
+                                }
+                                IconButton(onClick = { showSettings = true; settingsPage = "main" }) {
+                                    Icon(Icons.Default.Settings, "Settings")
+                                }
+                                IconButton(enabled = currentTrack != null, onClick = { showFullPlayer = true }) {
+                                    Icon(Icons.Default.GraphicEq, "Open player")
+                                }
+                            }
+                        },
+                        colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background)
+                    )
+                }
             },
             bottomBar = {
-                if (!showFullPlayer && !showAbout && !showSettings) {
+                if (!showFullPlayer && !showLyricsOverlay && !showAbout && !showSettings) {
                     Column {
                         currentTrack?.let { track ->
                             MiniPlayerBar(
                                 track = track,
                                 playing = isPlaying,
-                                isFavorite = favorites.contains(track.uri),
-                                repeatMode = repeatMode,
                                 positionState = positionMsState,
                                 durationState = durationMsState,
                                 lowMemory = liteMode,
                                 onOpen = { showFullPlayer = true },
-                                onFavorite = { toggleFavorite(track) },
-                                onReplay = { seekBy(-10_000L) },
-                                onNext = { skipNext() },
-                                onRepeat = {
-                                    val next = (repeatMode + 1) % 3
-                                    repeatMode = next
-                                    controller?.repeatMode = when (next) {
-                                        1 -> Player.REPEAT_MODE_ALL
-                                        2 -> Player.REPEAT_MODE_ONE
-                                        else -> Player.REPEAT_MODE_OFF
-                                    }
-                                },
-                                onPlayPause = {
-                                    controller?.let {
-                                        if (it.isPlaying) it.pause() else it.play()
-                                    }
-                                }
+                                onNext = { QueueCoordinator.skipNext() },
+                                onPlayPause = { QueueCoordinator.togglePlayPause() }
                             )
                         }
                         NavigationBar(containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp) {
@@ -1486,7 +1152,8 @@ fun AeriApp() {
                                 NavigationBarItem(
                                     selected = tab == index,
                                     onClick = { tab = index; if (index == 1) hasSubmittedSearch = false },
-                                    icon = { Icon(icon, label) }, label = { Text(label) },
+                                    icon = { Icon(icon, label) },
+                                    label = { Text(label) },
                                     colors = NavigationBarItemDefaults.colors(
                                         selectedIconColor = MaterialTheme.colorScheme.onPrimary,
                                         selectedTextColor = MaterialTheme.colorScheme.primary,
@@ -1501,8 +1168,41 @@ fun AeriApp() {
             }
         ) { padding ->
             Box(Modifier.fillMaxSize().padding(padding)) {
-                if (showAbout) {
-                    AboutScreen(
+                when {
+                    showLyricsOverlay -> Column(Modifier.fillMaxSize()) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            IconButton(onClick = { showLyricsOverlay = false }) {
+                                Icon(Icons.Default.ArrowBack, "Back to player")
+                            }
+                            Text(
+                                currentTrack?.title ?: "Lyrics",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        LyricsScreen(
+                            lyrics = lyrics,
+                            timedLyrics = timedLyrics,
+                            lyricsStatus = lyricsStatus,
+                            positionState = positionMsState,
+                            onSeekTo = { targetMs ->
+                                controller?.seekTo(targetMs)
+                                positionMsState.longValue = targetMs
+                            },
+                            onLyricsChange = {
+                                lyrics = it
+                                prefs(context).edit().putString("lyrics", it).apply()
+                            }
+                        )
+                    }
+
+                    showAbout -> AboutScreen(
                         autoUpdate = autoUpdate,
                         updateStatus = updateStatus,
                         checking = isCheckingUpdate,
@@ -1515,7 +1215,7 @@ fun AeriApp() {
                         onCheckUpdates = {
                             scope.launch {
                                 isCheckingUpdate = true
-                                updateStatus = "Checking for updates..."
+                                updateStatus = "Checking for updates…"
                                 val release = runCatching { checkLatestAuralisRelease(context) }.getOrNull()
                                 isCheckingUpdate = false
                                 availableUpdate = release?.takeIf { it.isNewerThanInstalled }
@@ -1530,7 +1230,7 @@ fun AeriApp() {
                             availableUpdate?.let { release ->
                                 scope.launch {
                                     isDownloadingUpdate = true
-                                    updateStatus = "Downloading Auralis ${release.versionName}..."
+                                    updateStatus = "Downloading Auralis ${release.versionName}…"
                                     val result = runCatching { downloadAndInstallAuralisRelease(context, release) }
                                     isDownloadingUpdate = false
                                     updateStatus = result.fold(
@@ -1541,37 +1241,77 @@ fun AeriApp() {
                             }
                         }
                     )
-                } else if (showSettings) {
-                    when (settingsPage) {
+
+                    showSettings -> when (settingsPage) {
                         "main" -> SettingsHub(
-                            onAppearance = { settingsPage = "themes" }, onDownloads = { settingsPage = "offline" },
-                            onLyrics = { settingsPage = "lyrics" }, onAbout = { showSettings = false; showAbout = true }
+                            onAppearance = { settingsPage = "themes" },
+                            onDownloads = { settingsPage = "offline" },
+                            onLyrics = { settingsPage = "lyrics" },
+                            onAbout = { showSettings = false; showAbout = true }
                         )
                         "themes" -> ThemesScreen(
-                            themeIndex, accentIndex, aeriThemes, accentPalette, compactRows, showStats, useLargeArtwork, liteMode,
+                            themeIndex = themeIndex,
+                            accentIndex = accentIndex,
+                            themes = aeriThemes,
+                            accents = accentPalette,
+                            compactRows = compactRows,
+                            showStats = showStats,
+                            largeArtwork = useLargeArtwork,
+                            liteMode = liteMode,
                             onLiteMode = { liteMode = it; prefs(context).edit().putBoolean("lite_mode", it).apply() },
-                            onTheme = { themeIndex = it; persistTheme() }, onAccent = { accentIndex = it; persistTheme() },
+                            onTheme = { themeIndex = it; persistTheme() },
+                            onAccent = { accentIndex = it; persistTheme() },
                             onCompactRows = { compactRows = it; prefs(context).edit().putBoolean("compact", it).apply() },
                             onShowStats = { showStats = it; prefs(context).edit().putBoolean("stats", it).apply() },
                             onLargeArtwork = { useLargeArtwork = it; prefs(context).edit().putBoolean("artwork", it).apply() }
                         )
-                        "offline" -> DownloadsScreen(downloads, onPlay = { item ->
-                            val base = context.getExternalFilesDir(Environment.DIRECTORY_MUSIC)
-                            val file = base?.let { File(it, item.fileName) }
-                            if (file != null && file.exists()) playFromList(listOf(AeriTrack(
-                                title = item.title, artist = item.artist, uri = Uri.fromFile(file).toString(),
-                                thumbnailUrl = item.thumbnailUrl, durationSeconds = item.durationSeconds, sourceLabel = "Downloaded · offline"
-                            )), 0) else notice = "This download is not finished yet."
-                        }, onDelete = { removeDownload(it) }, onRefresh = { refreshDownloads() })
-                        "lyrics" -> LyricsScreen(lyrics, timedLyrics, lyricsStatus, positionMsState.longValue,
-                            onLyricsChange = { lyrics = it; prefs(context).edit().putString("lyrics", it).apply() })
+                        "offline" -> DownloadsScreen(
+                            downloads = downloads,
+                            onPlay = { item ->
+                                val base = context.getExternalFilesDir(Environment.DIRECTORY_MUSIC)
+                                val file = base?.let { File(it, item.fileName) }
+                                if (file != null && file.exists()) {
+                                    playCollection(
+                                        listOf(
+                                            AeriTrack(
+                                                title = item.title,
+                                                artist = item.artist,
+                                                uri = Uri.fromFile(file).toString(),
+                                                thumbnailUrl = item.thumbnailUrl,
+                                                durationSeconds = item.durationSeconds,
+                                                sourceLabel = "Downloaded · offline"
+                                            )
+                                        ),
+                                        0
+                                    )
+                                } else {
+                                    localNotice = "This download is not finished yet."
+                                }
+                            },
+                            onDelete = { removeDownload(it) },
+                            onRefresh = { refreshDownloads() }
+                        )
+                        else -> LyricsScreen(
+                            lyrics = lyrics,
+                            timedLyrics = timedLyrics,
+                            lyricsStatus = lyricsStatus,
+                            positionState = positionMsState,
+                            onSeekTo = { targetMs ->
+                                controller?.seekTo(targetMs)
+                                positionMsState.longValue = targetMs
+                            },
+                            onLyricsChange = {
+                                lyrics = it
+                                prefs(context).edit().putString("lyrics", it).apply()
+                            }
+                        )
                     }
-                } else if (showFullPlayer && currentTrack != null) {
-                    val track = currentTrack!!
-                    FullPlayerScreen(
-                        track = track,
+
+                    showFullPlayer && currentTrack != null -> FullPlayerScreen(
+                        track = currentTrack,
                         playing = isPlaying,
-                        loading = isLoading,
+                        loading = isResolving || isDownloadingTrack,
+                        statusLine = statusMessage,
                         positionState = positionMsState,
                         durationState = durationMsState,
                         scrubbing = isScrubbing,
@@ -1579,7 +1319,7 @@ fun AeriApp() {
                         shuffleEnabled = shuffleEnabled,
                         repeatMode = repeatMode,
                         playbackSpeed = playbackSpeed,
-                        isFavorite = favorites.contains(track.uri),
+                        isFavorite = favoriteKeys.contains(canonicalTrackKey(currentTrack.uri)),
                         showStats = showStats,
                         largeArtwork = useLargeArtwork,
                         expandedDescription = showDescription,
@@ -1595,21 +1335,20 @@ fun AeriApp() {
                             songVolume = value.coerceIn(0f, 1f)
                             controller?.volume = songVolume
                         },
-                        queue = queue,
-                        queueIndex = queueIndex,
+                        upcomingCount = queueState.upcomingCount,
                         onBack = { showFullPlayer = false },
-                        onPlayPause = {
-                            controller?.let { if (it.isPlaying) it.pause() else it.play() }
-                        },
-                        onNext = { skipNext() },
-                        onPrevious = { skipPrevious() },
+                        onPlayPause = { QueueCoordinator.togglePlayPause() },
+                        onNext = { QueueCoordinator.skipNext() },
+                        onPrevious = { QueueCoordinator.skipPrevious() },
                         onSeekBack = { seekBy(-10_000L) },
                         onSeekForward = { seekBy(10_000L) },
-                        onLyrics = { showFullPlayer = false; tab = 3 },
+                        onLyrics = { showLyricsOverlay = true },
                         onSeekStart = { isScrubbing = true },
                         onSeekChange = { scrubPositionState.floatValue = it },
-                        onSeekFinish = {
-                            controller?.seekTo((it * durationMsState.longValue).toLong())
+                        onSeekFinish = { progress ->
+                            val targetMs = (progress * durationMsState.longValue).toLong().coerceAtLeast(0L)
+                            controller?.seekTo(targetMs)
+                            positionMsState.longValue = targetMs
                             isScrubbing = false
                         },
                         onShuffle = {
@@ -1627,237 +1366,127 @@ fun AeriApp() {
                             }
                         },
                         onSpeed = { showSpeedDialog = true },
-                        onFavorite = { toggleFavorite(track) },
-                        onDownload = { enqueueDownload(track) },
+                        onFavorite = { toggleFavorite(currentTrack) },
+                        onDownload = { enqueueDownload(currentTrack) },
                         onQueue = { showQueue = true },
-                        onVideo = { toggleVideoPlayback() },
+                        onVideo = { isVideoMode = QueueCoordinator.toggleVideoMode() },
                         onDescription = { showDescription = !showDescription },
-                        onPlayQueueItem = { index -> queueIndex = index; playCurrentQueueItem() },
                         onShare = {
                             val send = Intent(Intent.ACTION_SEND).apply {
                                 type = "text/plain"
-                                putExtra(Intent.EXTRA_TEXT, onlineTrackReference(track.uri)?.second ?: track.uri)
+                                putExtra(Intent.EXTRA_TEXT, onlineTrackReference(currentTrack.uri)?.second ?: currentTrack.uri)
                             }
                             context.startActivity(Intent.createChooser(send, "Share track"))
                         }
                     )
-                } else {
-                    when (tab) {
-                        0 -> HomeScreen(
-                            sections = homeSections, loading = !homeLoaded, lowMemory = liteMode,
-                            onSearch = { tab = 1 },
-                            onPlay = { tracks, index -> playFromList(tracks, index) },
-                            onPlayNext = { addToQueue(it, playNext = true) }, onAddQueue = { addToQueue(it) }
-                        )
-                        1 -> DiscoverScreen(
-                            query = query,
-                            results = searchResults,
-                            status = statusMessage,
-                            loading = isSearching || isLoading,
-                            compactRows = compactRows,
-                            showStats = showStats,
-                            suggestions = suggestionTracks,
-                            homeSections = homeSections,
-                            homeLoading = !homeLoaded,
-                            suggestionLoading = isSuggesting,
-                            showSuggestions = !hasSubmittedSearch,
-                            liteMode = liteMode,
-                            onSearch = { submittedQuery ->
-                                val normalized = submittedQuery.trim()
-                                if (normalized.isNotBlank()) {
-                                    hasSubmittedSearch = true
-                                    searchResults = emptyList()
-                                    scope.launch {
-                                        isSearching = true
-                                        statusMessage = "Searching YouTube…"
-                                        try {
-                                            searchResults = if (
-                                                suggestionQuery.equals(normalized, ignoreCase = true) &&
-                                                suggestionTracks.isNotEmpty()
-                                            ) {
-                                                suggestionTracks
-                                            } else {
-                                                MusicProviderManager.search(normalized).map(::toAeriTrack)
-                                            }
-                                            statusMessage = if (searchResults.isEmpty()) {
-                                                "No results found. Try another search."
-                                            } else {
-                                                searchResults.size.toString() + " tracks found · tap one to listen"
-                                            }
-                                        } catch (error: Exception) {
-                                            statusMessage = error.message?.take(150) ?: "Search failed. Check your connection."
-                                        } finally {
-                                            isSearching = false
+
+                    tab == 0 -> HomeScreen(
+                        sections = homeSections,
+                        loading = !homeLoaded,
+                        lowMemory = liteMode,
+                        onSearch = { tab = 1 },
+                        onPlayTrack = { track -> playSeedFromDiscovery(track) },
+                        onPlayNext = { QueueCoordinator.addUserTrack(it, playNext = true) },
+                        onAddQueue = { QueueCoordinator.addUserTrack(it, playNext = false) }
+                    )
+
+                    tab == 1 -> DiscoverScreen(
+                        query = query,
+                        results = searchResults,
+                        status = if (isResolving) statusMessage else searchStatus,
+                        loading = isSearching || isResolving,
+                        compactRows = compactRows,
+                        showStats = showStats,
+                        suggestions = suggestionTracks,
+                        suggestionLoading = isSuggesting,
+                        showSuggestions = !hasSubmittedSearch,
+                        liteMode = liteMode,
+                        onSearch = { submittedQuery ->
+                            val normalized = submittedQuery.trim()
+                            if (normalized.isNotBlank()) {
+                                hasSubmittedSearch = true
+                                searchResults = emptyList()
+                                scope.launch {
+                                    isSearching = true
+                                    searchStatus = "Searching music…"
+                                    try {
+                                        searchResults = if (
+                                            suggestionQuery.equals(normalized, ignoreCase = true) &&
+                                            suggestionTracks.isNotEmpty()
+                                        ) {
+                                            suggestionTracks
+                                        } else {
+                                            MusicProviderManager.search(normalized).map(::toAeriTrack)
                                         }
+                                        searchStatus = if (searchResults.isEmpty()) {
+                                            "No music results found. Try another search."
+                                        } else {
+                                            "${searchResults.size} tracks found · tap one to listen"
+                                        }
+                                    } catch (error: Exception) {
+                                        searchStatus = error.message?.take(150) ?: "Search failed. Check your connection."
+                                    } finally {
+                                        isSearching = false
                                     }
                                 }
-                            },
-                            onSuggestionPlay = { index ->
-                                hasSubmittedSearch = true
-                                playFromList(suggestionTracks, index)
-                            },
-                            onQueryChange = {
-                                query = it
-                                hasSubmittedSearch = false
-                                searchResults = emptyList()
-                            },
-                            onPlay = { index -> playFromList(searchResults, index) },
-                            onDownload = { enqueueDownload(it) },
-                            onFavorite = { toggleFavorite(it) },
-                            onAddQueue = { addToQueue(it) },
-                            onPlayNext = { addToQueue(it, playNext = true) },
-                            onPlayHome = { tracks, index -> playFromList(tracks, index) },
-                            favorites = favorites
-                        )
-                        2 -> LibraryScreen(
-                            localTracks = localTracks,
-                            favorites = favorites,
-                            favoriteTracks = favoriteTracks,
-                            filter = libraryFilter,
-                            onFilterChange = { libraryFilter = it },
-                            onImport = { importPicker.launch(arrayOf("audio/*")) },
-                            onPlayLocal = { index -> playFromList(localTracks, index) },
-                            onPlayFavorite = { track ->
-                                playFromList(favoriteTracks, favoriteTracks.indexOf(track).coerceAtLeast(0))
-                            },
-                            onRemoveLocal = { track ->
-                                localTracks = localTracks.filterNot { it.uri == track.uri }
-                                saveLocalTracks(context, localTracks)
                             }
-                        )
-                        2 -> DownloadsScreen(
-                            downloads = downloads,
-                            onPlay = { item ->
-                                val base = context.getExternalFilesDir(Environment.DIRECTORY_MUSIC)
-                                val file = base?.let { File(it, item.fileName) }
-                                if (file != null && file.exists()) {
-                                    val track = AeriTrack(
-                                        title = item.title,
-                                        artist = item.artist,
-                                        uri = Uri.fromFile(file).toString(),
-                                        thumbnailUrl = item.thumbnailUrl,
-                                        durationSeconds = item.durationSeconds,
-                                        sourceLabel = "Downloaded · offline"
-                                    )
-                                    playFromList(listOf(track), 0)
-                                } else {
-                                    notice = "This download is not finished yet."
-                                }
-                            },
-                            onDelete = { removeDownload(it) },
-                            onRefresh = { refreshDownloads() }
-                        )
-                        3 -> LyricsScreen(
-                            lyrics = lyrics,
-                            timedLyrics = timedLyrics,
-                            lyricsStatus = lyricsStatus,
-                            positionMs = positionMsState.longValue,
-                            onLyricsChange = {
-                                lyrics = it
-                                prefs(context).edit().putString("lyrics", it).apply()
-                            }
-                        )
-                        else -> ThemesScreen(
-                            themeIndex = themeIndex,
-                            accentIndex = accentIndex,
-                            themes = aeriThemes,
-                            accents = accentPalette,
-                            compactRows = compactRows,
-                            showStats = showStats,
-                            largeArtwork = useLargeArtwork,
-                            liteMode = liteMode,
-                            onLiteMode = {
-                                liteMode = it
-                                prefs(context).edit().putBoolean("lite_mode", it).apply()
-                            },
-                            onTheme = {
-                                themeIndex = it
-                                persistTheme()
-                            },
-                            onAccent = {
-                                accentIndex = it
-                                persistTheme()
-                            },
-                            onCompactRows = { compactRows = it; prefs(context).edit().putBoolean("compact", it).apply() },
-                            onShowStats = { showStats = it; prefs(context).edit().putBoolean("stats", it).apply() },
-                            onLargeArtwork = { useLargeArtwork = it; prefs(context).edit().putBoolean("artwork", it).apply() }
-                        )
-                    }
+                        },
+                        onSuggestionPlay = { track ->
+                            hasSubmittedSearch = true
+                            playSeedFromDiscovery(track)
+                        },
+                        onQueryChange = {
+                            query = it
+                            hasSubmittedSearch = false
+                            searchResults = emptyList()
+                        },
+                        onPlayTrack = { track -> playSeedFromDiscovery(track) },
+                        onDownload = { enqueueDownload(it) },
+                        onFavorite = { toggleFavorite(it) },
+                        onAddQueue = { QueueCoordinator.addUserTrack(it, playNext = false) },
+                        onPlayNext = { QueueCoordinator.addUserTrack(it, playNext = true) },
+                        favoriteKeys = favoriteKeys
+                    )
+
+                    else -> LibraryScreen(
+                        localTracks = localTracks,
+                        favoritesCount = favoriteKeys.size,
+                        favoriteTracks = favoriteTracks,
+                        filter = libraryFilter,
+                        onFilterChange = { libraryFilter = it },
+                        onImport = { importPicker.launch(arrayOf("audio/*")) },
+                        onPlayLocal = { index -> playCollection(localTracks, index) },
+                        onPlayFavorite = { track ->
+                            val idx = favoriteTracks.indexOfFirst { canonicalTrackKey(it.uri) == canonicalTrackKey(track.uri) }
+                                .coerceAtLeast(0)
+                            playCollection(favoriteTracks, idx)
+                        },
+                        onRemoveLocal = { track ->
+                            val updated = localTracks.filterNot { it.uri == track.uri }
+                            localTracks = updated
+                            scope.launch(Dispatchers.IO) { saveLocalTracks(context, updated) }
+                        }
+                    )
                 }
             }
         }
 
         if (showQueue) {
-            AlertDialog(
-                onDismissRequest = { showQueue = false },
-                title = {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("Up next", fontWeight = FontWeight.Bold)
-                        Text(
-                            when {
-                                loadingSimilar -> "Finding songs similar to what's playing…"
-                                queue.size > 1 -> "${queue.size - 1} recommendations"
-                                else -> "YouTube recommendations"
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+            QueueBottomSheet(
+                queueState = queueState,
+                lowMemory = liteMode,
+                onDismiss = { showQueue = false },
+                onPlayItem = { queueItemId ->
+                    QueueCoordinator.playQueueItem(queueItemId)
                 },
-                text = {
-                    if (queue.isEmpty()) {
-                        Text(if (loadingSimilar) "Finding similar songs…" else "No YouTube recommendations available for this track.")
-                    } else {
-                        LazyColumn(
-                            modifier = Modifier.heightIn(max = 440.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            itemsIndexed(queue, key = { index, item -> item.uri + index }) { index, item ->
-                                Row(
-                                    Modifier.fillMaxWidth()
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .background(
-                                            if (index == queueIndex) MaterialTheme.colorScheme.primary.copy(alpha = 0.13f)
-                                            else MaterialTheme.colorScheme.surfaceVariant
-                                        )
-                                        .clickable {
-                                            queueIndex = index
-                                            playCurrentQueueItem()
-                                            showQueue = false
-                                        }
-                                        .padding(start = 8.dp, top = 7.dp, bottom = 7.dp, end = 3.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    ArtworkView(item.thumbnailUrl, Modifier.size(44.dp), 12.dp)
-                                    Spacer(Modifier.width(10.dp))
-                                    Column(Modifier.weight(1f)) {
-                                        Text(item.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
-                                        Text(
-                                            when {
-                                                index == queueIndex -> "Now playing"
-                                                else -> item.artist
-                                            },
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = if (index == queueIndex) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                    Text(
-                                        formatDuration(item.durationSeconds),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    if (index == queueIndex) {
-                                        Icon(Icons.Default.Equalizer, null, tint = MaterialTheme.colorScheme.primary)
-                                    }
-                                }
-                            }
-                        }
-                    }
+                onRemoveItem = { queueItemId ->
+                    QueueCoordinator.removeQueueItem(queueItemId)
                 },
-                confirmButton = {
-                    TextButton(onClick = { showQueue = false }) { Text("Done") }
+                onMoveItem = { fromIndex, toIndex ->
+                    QueueCoordinator.moveQueueItem(fromIndex, toIndex)
+                },
+                onClearUpcoming = { includeUserQueue ->
+                    QueueCoordinator.clearUpcoming(includeUserQueue)
                 }
             )
         }
@@ -1877,8 +1506,10 @@ fun AeriApp() {
                                 }.padding(vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(speed.toString() + "×", modifier = Modifier.weight(1f))
-                                if (playbackSpeed == speed) Icon(Icons.Default.Check, null, tint = MaterialTheme.colorScheme.primary)
+                                Text("${speed}×", modifier = Modifier.weight(1f))
+                                if (playbackSpeed == speed) {
+                                    Icon(Icons.Default.Check, null, tint = MaterialTheme.colorScheme.primary)
+                                }
                             }
                         }
                     }
@@ -1889,12 +1520,21 @@ fun AeriApp() {
             )
         }
 
-        if (notice.isNotBlank()) {
+        val activeNotice = localNotice.ifBlank { coordinatorNotice }
+        if (activeNotice.isNotBlank()) {
             AlertDialog(
-                onDismissRequest = { notice = "" },
+                onDismissRequest = {
+                    localNotice = ""
+                    QueueCoordinator.clearNotice()
+                },
                 title = { Text("Auralis") },
-                text = { Text(notice) },
-                confirmButton = { TextButton(onClick = { notice = "" }) { Text("Got it") } }
+                text = { Text(activeNotice) },
+                confirmButton = {
+                    TextButton(onClick = {
+                        localNotice = ""
+                        QueueCoordinator.clearNotice()
+                    }) { Text("Got it") }
+                }
             )
         }
     }
@@ -1904,7 +1544,7 @@ fun AeriApp() {
 private fun ArtworkView(
     url: String,
     modifier: Modifier = Modifier,
-    radius: androidx.compose.ui.unit.Dp = 18.dp,
+    radius: Dp = 18.dp,
     lowMemory: Boolean = false
 ) {
     Box(
@@ -1947,26 +1587,24 @@ private fun ArtworkView(
 private fun MiniPlayerBar(
     track: AeriTrack,
     playing: Boolean,
-    isFavorite: Boolean,
-    repeatMode: Int,
-    positionState: androidx.compose.runtime.LongState,
-    durationState: androidx.compose.runtime.LongState,
+    positionState: LongState,
+    durationState: LongState,
     lowMemory: Boolean = false,
     onOpen: () -> Unit,
-    onFavorite: () -> Unit,
-    onReplay: () -> Unit,
     onNext: () -> Unit,
-    onRepeat: () -> Unit,
     onPlayPause: () -> Unit
- ) {
-    val progress = if (durationState.longValue > 0L) {
-        (positionState.longValue.toFloat() / durationState.longValue).coerceIn(0f, 1f)
-    } else 0f
+) {
     Column(
         Modifier.fillMaxWidth()
             .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.96f))
             .animateContentSize(animationSpec = tween(if (lowMemory) 100 else 180))
     ) {
+        val progress by remember {
+            derivedStateOf {
+                val dur = durationState.longValue
+                if (dur > 0L) (positionState.longValue.toFloat() / dur).coerceIn(0f, 1f) else 0f
+            }
+        }
         LinearProgressIndicator(
             progress = { progress },
             modifier = Modifier.fillMaxWidth().height(2.dp),
@@ -1988,10 +1626,11 @@ private fun MiniPlayerBar(
             }
             MiniPlayerAction(
                 if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
-                "Play or pause", onPlayPause, MaterialTheme.colorScheme.onSurface
+                "Play or pause",
+                onPlayPause,
+                MaterialTheme.colorScheme.onSurface
             )
             MiniPlayerAction(Icons.Default.SkipNext, "Next track", onNext)
-
         }
     }
 }
@@ -2004,10 +1643,10 @@ private fun MiniPlayerAction(
     tint: Color = MaterialTheme.colorScheme.onSurface
 ) {
     Box(
-        Modifier.size(34.dp).clip(CircleShape).clickable(onClick = onClick),
+        Modifier.size(38.dp).clip(CircleShape).clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
-        Icon(icon, contentDescription = description, tint = tint, modifier = Modifier.size(20.dp))
+        Icon(icon, contentDescription = description, tint = tint, modifier = Modifier.size(22.dp))
     }
 }
 
@@ -2021,20 +1660,17 @@ private fun DiscoverScreen(
     compactRows: Boolean,
     showStats: Boolean,
     suggestions: List<AeriTrack>,
-    homeSections: List<Pair<String, List<AeriTrack>>>,
-    homeLoading: Boolean,
     suggestionLoading: Boolean,
     showSuggestions: Boolean,
     liteMode: Boolean,
     onSearch: (String) -> Unit,
-    onSuggestionPlay: (Int) -> Unit,
-    onPlay: (Int) -> Unit,
+    onSuggestionPlay: (AeriTrack) -> Unit,
+    onPlayTrack: (AeriTrack) -> Unit,
     onDownload: (AeriTrack) -> Unit,
     onFavorite: (AeriTrack) -> Unit,
     onAddQueue: (AeriTrack) -> Unit,
     onPlayNext: (AeriTrack) -> Unit,
-    onPlayHome: (List<AeriTrack>, Int) -> Unit,
-    favorites: Set<String>
+    favoriteKeys: Set<String>
 ) {
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -2061,7 +1697,7 @@ private fun DiscoverScreen(
             ) {
                 Icon(Icons.Default.Search, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(Modifier.width(10.dp))
-                androidx.compose.material3.TextField(
+                TextField(
                     value = query,
                     onValueChange = onQueryChange,
                     modifier = Modifier.weight(1f),
@@ -2077,24 +1713,25 @@ private fun DiscoverScreen(
                         unfocusedIndicatorColor = Color.Transparent
                     )
                 )
+                if (query.isNotEmpty()) {
+                    IconButton(onClick = { onQueryChange("") }) {
+                        Icon(Icons.Default.Close, contentDescription = "Clear search")
+                    }
+                }
                 IconButton(onClick = { submitSearch() }, enabled = query.isNotBlank() && !loading) {
                     Icon(Icons.Default.Search, contentDescription = "Search")
                 }
             }
         }
         AnimatedVisibility(
-            visible = showLiveSuggestions &&
-                (suggestionLoading || suggestions.isNotEmpty()),
-            enter = fadeIn(tween(if (liteMode) 90 else 170)) +
-                expandVertically(animationSpec = tween(if (liteMode) 90 else 170)),
-            exit = fadeOut(tween(100)) + shrinkVertically(animationSpec = tween(100))
+            visible = showLiveSuggestions && (suggestionLoading || suggestions.isNotEmpty()),
+            enter = fadeIn(tween(if (liteMode) 90 else 170)) + expandVertically(tween(if (liteMode) 90 else 170)),
+            exit = fadeOut(tween(100)) + shrinkVertically(tween(100))
         ) {
             Surface(
                 color = MaterialTheme.colorScheme.surface,
                 shape = RoundedCornerShape(18.dp),
-                modifier = Modifier.fillMaxWidth().animateContentSize(
-                    animationSpec = tween(if (liteMode) 90 else 170)
-                )
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp).animateContentSize(tween(if (liteMode) 90 else 170))
             ) {
                 Column(Modifier.padding(vertical = 6.dp)) {
                     Row(
@@ -2115,13 +1752,13 @@ private fun DiscoverScreen(
                             CircularProgressIndicator(modifier = Modifier.size(15.dp), strokeWidth = 1.8.dp)
                         }
                     }
-                    suggestions.take(5).forEachIndexed { index, track ->
+                    suggestions.take(5).forEach { track ->
                         Row(
                             Modifier.fillMaxWidth()
                                 .clickable {
                                     focusManager.clearFocus()
                                     keyboardController?.hide()
-                                    onSuggestionPlay(index)
+                                    onSuggestionPlay(track)
                                 }
                                 .padding(horizontal = 12.dp, vertical = 7.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -2154,9 +1791,9 @@ private fun DiscoverScreen(
                 }
                 Surface(shape = CircleShape, color = MaterialTheme.colorScheme.primary.copy(alpha = 0.13f)) {
                     Row(Modifier.padding(horizontal = 10.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.Public, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(15.dp))
+                        Icon(Icons.Default.MusicNote, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(15.dp))
                         Spacer(Modifier.width(5.dp))
-                        Text("NEWPIPE", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                        Text("MUSIC", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -2181,15 +1818,15 @@ private fun DiscoverScreen(
                 contentPadding = PaddingValues(bottom = 20.dp),
                 verticalArrangement = Arrangement.spacedBy(if (compactRows) 7.dp else 10.dp)
             ) {
-                itemsIndexed(results, key = { _, track -> track.uri }) { index, track ->
+                items(results, key = { canonicalTrackKey(it.uri) }) { track ->
                     TrackCard(
                         track = track,
                         compact = compactRows,
                         showStats = showStats,
-                        favorite = favorites.contains(track.uri),
+                        favorite = favoriteKeys.contains(canonicalTrackKey(track.uri)),
                         lowMemory = liteMode,
-                        onClick = { onPlay(index) },
-                        onPlay = { onPlay(index) },
+                        onClick = { onPlayTrack(track) },
+                        onPlay = { onPlayTrack(track) },
                         onDownload = { onDownload(track) },
                         onFavorite = { onFavorite(track) },
                         onAddQueue = { onAddQueue(track) },
@@ -2203,9 +1840,13 @@ private fun DiscoverScreen(
 
 @Composable
 private fun HomeScreen(
-    sections: List<Pair<String, List<AeriTrack>>>, loading: Boolean, lowMemory: Boolean,
-    onSearch: () -> Unit, onPlay: (List<AeriTrack>, Int) -> Unit,
-    onPlayNext: (AeriTrack) -> Unit, onAddQueue: (AeriTrack) -> Unit
+    sections: List<Pair<String, List<AeriTrack>>>,
+    loading: Boolean,
+    lowMemory: Boolean,
+    onSearch: () -> Unit,
+    onPlayTrack: (AeriTrack) -> Unit,
+    onPlayNext: (AeriTrack) -> Unit,
+    onAddQueue: (AeriTrack) -> Unit
 ) {
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -2215,7 +1856,7 @@ private fun HomeScreen(
             }
             IconButton(onClick = onSearch) { Icon(Icons.Default.Search, "Search music") }
         }
-        HomeDiscovery(sections, loading, lowMemory, onPlay, onAddQueue, onPlayNext)
+        HomeDiscovery(sections, loading, lowMemory, onPlayTrack, onAddQueue, onPlayNext)
     }
 }
 
@@ -2235,8 +1876,17 @@ private fun SettingsHub(onAppearance: () -> Unit, onDownloads: () -> Unit, onLyr
 
 @Composable
 private fun SettingsEntry(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, subtitle: String, onClick: () -> Unit) {
-    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).clickable(onClick = onClick).padding(vertical = 15.dp, horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(44.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) { Icon(icon, null, tint = MaterialTheme.colorScheme.primary) }
+    Row(
+        Modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 15.dp, horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            Modifier.size(44.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceVariant),
+            contentAlignment = Alignment.Center
+        ) { Icon(icon, null, tint = MaterialTheme.colorScheme.primary) }
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(title, fontWeight = FontWeight.SemiBold)
@@ -2249,12 +1899,17 @@ private fun SettingsEntry(icon: androidx.compose.ui.graphics.vector.ImageVector,
 
 @Composable
 private fun HomeDiscovery(
-    sections: List<Pair<String, List<AeriTrack>>>, loading: Boolean, lowMemory: Boolean,
-    onPlay: (List<AeriTrack>, Int) -> Unit, onAddQueue: (AeriTrack) -> Unit, onPlayNext: (AeriTrack) -> Unit
+    sections: List<Pair<String, List<AeriTrack>>>,
+    loading: Boolean,
+    lowMemory: Boolean,
+    onPlayTrack: (AeriTrack) -> Unit,
+    onAddQueue: (AeriTrack) -> Unit,
+    onPlayNext: (AeriTrack) -> Unit
 ) {
     if (loading) {
         Column(Modifier.fillMaxWidth().padding(top = 28.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            CircularProgressIndicator(); Spacer(Modifier.height(12.dp))
+            CircularProgressIndicator()
+            Spacer(Modifier.height(12.dp))
             Text("Building your music catalogue…", color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         return
@@ -2268,22 +1923,47 @@ private fun HomeDiscovery(
         }
         return
     }
-    val catalogue = sections.flatMap { it.second }.distinctBy { it.uri }.take(9)
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 22.dp), verticalArrangement = Arrangement.spacedBy(22.dp)) {
-        if (catalogue.isNotEmpty()) item {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Your catalogue", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                catalogue.chunked(3).forEach { rowTracks ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        rowTracks.forEach { track ->
-                            val idx = catalogue.indexOfFirst { it.uri == track.uri }
-                            Box(Modifier.weight(1f).aspectRatio(0.92f).clip(RoundedCornerShape(18.dp)).clickable { onPlay(catalogue, idx) }) {
-                                ArtworkView(track.thumbnailUrl, Modifier.fillMaxSize(), 18.dp, lowMemory)
-                                Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(54.dp).background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.82f)))))
-                                Text(track.title, Modifier.align(Alignment.BottomStart).padding(9.dp), color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+    val catalogue = remember(sections) {
+        sections.flatMap { it.second }.distinctBy { canonicalTrackKey(it.uri) }.take(9)
+    }
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 22.dp),
+        verticalArrangement = Arrangement.spacedBy(22.dp)
+    ) {
+        if (catalogue.isNotEmpty()) {
+            item(key = "catalogue_grid") {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Your catalogue", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    catalogue.chunked(3).forEach { rowTracks ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            rowTracks.forEach { track ->
+                                Box(
+                                    Modifier.weight(1f)
+                                        .aspectRatio(0.92f)
+                                        .clip(RoundedCornerShape(18.dp))
+                                        .clickable { onPlayTrack(track) }
+                                ) {
+                                    ArtworkView(track.thumbnailUrl, Modifier.fillMaxSize(), 18.dp, lowMemory)
+                                    Box(
+                                        Modifier.align(Alignment.BottomCenter)
+                                            .fillMaxWidth()
+                                            .height(54.dp)
+                                            .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.82f))))
+                                    )
+                                    Text(
+                                        track.title,
+                                        Modifier.align(Alignment.BottomStart).padding(9.dp),
+                                        color = Color.White,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
                             }
+                            repeat(3 - rowTracks.size) { Spacer(Modifier.weight(1f)) }
                         }
-                        repeat(3 - rowTracks.size) { Spacer(Modifier.weight(1f)) }
                     }
                 }
             }
@@ -2291,11 +1971,18 @@ private fun HomeDiscovery(
         items(sections, key = { it.first }) { (title, tracks) ->
             Column(verticalArrangement = Arrangement.spacedBy(11.dp)) {
                 Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(13.dp)) {
-                    itemsIndexed(tracks, key = { _, track -> track.uri }) { index, track ->
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(13.dp)) {
+                    items(tracks, key = { canonicalTrackKey(it.uri) }) { track ->
                         var menuExpanded by remember(track.uri) { mutableStateOf(false) }
-                        Row(Modifier.width(292.dp).clip(RoundedCornerShape(17.dp)).clickable { onPlay(tracks, index) }.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                            ArtworkView(track.thumbnailUrl, Modifier.size(68.dp), 13.dp, lowMemory); Spacer(Modifier.width(11.dp))
+                        Row(
+                            Modifier.width(292.dp)
+                                .clip(RoundedCornerShape(17.dp))
+                                .clickable { onPlayTrack(track) }
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            ArtworkView(track.thumbnailUrl, Modifier.size(68.dp), 13.dp, lowMemory)
+                            Spacer(Modifier.width(11.dp))
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                 Text(track.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
                                 Text(track.artist, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
@@ -2304,8 +1991,16 @@ private fun HomeDiscovery(
                             Box {
                                 IconButton(onClick = { menuExpanded = true }) { Icon(Icons.Default.MoreVert, "More options") }
                                 DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
-                                    DropdownMenuItem(text = { Text("Play next") }, leadingIcon = { Icon(Icons.Default.SkipNext, null) }, onClick = { menuExpanded = false; onPlayNext(track) })
-                                    DropdownMenuItem(text = { Text("Add to queue") }, leadingIcon = { Icon(Icons.Default.PlaylistAdd, null) }, onClick = { menuExpanded = false; onAddQueue(track) })
+                                    DropdownMenuItem(
+                                        text = { Text("Play next") },
+                                        leadingIcon = { Icon(Icons.Default.SkipNext, null) },
+                                        onClick = { menuExpanded = false; onPlayNext(track) }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Add to queue") },
+                                        leadingIcon = { Icon(Icons.Default.PlaylistAdd, null) },
+                                        onClick = { menuExpanded = false; onAddQueue(track) }
+                                    )
                                 }
                             }
                         }
@@ -2409,7 +2104,7 @@ private fun TrackCard(
 @Composable
 private fun LibraryScreen(
     localTracks: List<AeriTrack>,
-    favorites: Set<String>,
+    favoritesCount: Int,
     favoriteTracks: List<AeriTrack>,
     filter: Int,
     onFilterChange: (Int) -> Unit,
@@ -2425,10 +2120,21 @@ private fun LibraryScreen(
         Text("Your library", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(12.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(selected = filter == 0, onClick = { onFilterChange(0) }, label = { Text("On device") }, leadingIcon = { Icon(Icons.Default.FolderOpen, null) })
-            FilterChip(selected = filter == 1, onClick = { onFilterChange(1) }, label = { Text("Favourites (" + favorites.size + ")") }, leadingIcon = { Icon(Icons.Default.Favorite, null) })
+            FilterChip(
+                selected = filter == 0,
+                onClick = { onFilterChange(0) },
+                label = { Text("On device") },
+                leadingIcon = { Icon(Icons.Default.FolderOpen, null) }
+            )
+            FilterChip(
+                selected = filter == 1,
+                onClick = { onFilterChange(1) },
+                label = { Text("Favourites ($favoritesCount)") },
+                leadingIcon = { Icon(Icons.Default.Favorite, null) }
+            )
         }
         if (filter == 0) {
+            Spacer(Modifier.height(8.dp))
             Button(onClick = onImport, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(17.dp)) {
                 Icon(Icons.Default.Add, null)
                 Spacer(Modifier.width(8.dp))
@@ -2448,17 +2154,17 @@ private fun LibraryScreen(
                 contentPadding = PaddingValues(vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(9.dp)
             ) {
-                items(tracks, key = { it.uri }) { track ->
+                itemsIndexed(tracks, key = { _, track -> canonicalTrackKey(track.uri) }) { index, track ->
                     Surface(color = MaterialTheme.colorScheme.surface, shape = RoundedCornerShape(20.dp)) {
                         Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
                             ArtworkView(track.thumbnailUrl, Modifier.size(58.dp), 14.dp)
                             Spacer(Modifier.width(11.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(track.title, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(track.artist, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                                Text(track.artist, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                             IconButton(onClick = {
-                                if (filter == 0) onPlayLocal(localTracks.indexOf(track)) else onPlayFavorite(track)
+                                if (filter == 0) onPlayLocal(index) else onPlayFavorite(track)
                             }) { Icon(Icons.Default.PlayArrow, "Play", tint = MaterialTheme.colorScheme.primary) }
                             if (filter == 0) {
                                 IconButton(onClick = { onRemoveLocal(track) }) {
@@ -2495,7 +2201,7 @@ private fun DownloadsScreen(
             EmptyStateCard(
                 icon = Icons.Default.Download,
                 title = "Take your music offline",
-                subtitle = "Use the download icon on a YouTube search result or on the player. Downloads continue through Android's download service."
+                subtitle = "Use the download icon on a search result or on the player. Downloads continue through Android's download service."
             )
         } else {
             LazyColumn(
@@ -2555,9 +2261,7 @@ private fun ThemesScreen(
     onShowStats: (Boolean) -> Unit,
     onLargeArtwork: (Boolean) -> Unit
 ) {
-    Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)
-    ) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
         Spacer(Modifier.height(8.dp))
         Text("MAKE IT YOURS", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, letterSpacing = 1.5.sp)
         Text("Tune your Auralis", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
@@ -2612,16 +2316,8 @@ private fun ThemesScreen(
 }
 
 @Composable
-private fun PreferenceSwitch(
-    title: String,
-    subtitle: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit
-) {
-    Row(
-        Modifier.fillMaxWidth().padding(vertical = 9.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
+private fun PreferenceSwitch(title: String, subtitle: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(title, fontWeight = FontWeight.Medium)
             Text(subtitle, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
@@ -2631,11 +2327,7 @@ private fun PreferenceSwitch(
 }
 
 @Composable
-private fun EmptyStateCard(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    title: String,
-    subtitle: String
-) {
+private fun EmptyStateCard(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, subtitle: String) {
     Surface(color = MaterialTheme.colorScheme.surface, shape = RoundedCornerShape(25.dp), modifier = Modifier.fillMaxWidth()) {
         Column(
             Modifier.padding(24.dp),
@@ -2659,10 +2351,11 @@ private fun FullPlayerScreen(
     track: AeriTrack,
     playing: Boolean,
     loading: Boolean,
-    positionState: androidx.compose.runtime.LongState,
-    durationState: androidx.compose.runtime.LongState,
+    statusLine: String,
+    positionState: LongState,
+    durationState: LongState,
     scrubbing: Boolean,
-    scrubPositionState: androidx.compose.runtime.FloatState,
+    scrubPositionState: FloatState,
     shuffleEnabled: Boolean,
     repeatMode: Int,
     playbackSpeed: Float,
@@ -2676,8 +2369,7 @@ private fun FullPlayerScreen(
     songVolume: Float,
     onDeviceVolume: (Float) -> Unit,
     onSongVolume: (Float) -> Unit,
-    queue: List<AeriTrack>,
-    queueIndex: Int,
+    upcomingCount: Int,
     onBack: () -> Unit,
     onPlayPause: () -> Unit,
     onNext: () -> Unit,
@@ -2696,9 +2388,8 @@ private fun FullPlayerScreen(
     onQueue: () -> Unit,
     onVideo: () -> Unit,
     onDescription: () -> Unit,
-    onPlayQueueItem: (Int) -> Unit,
     onShare: () -> Unit
- ) {
+) {
     Box(Modifier.fillMaxSize()) {
         if (track.thumbnailUrl.isNotBlank() && !videoMode) {
             AsyncImage(
@@ -2725,186 +2416,186 @@ private fun FullPlayerScreen(
                 .padding(horizontal = 22.dp, vertical = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onBack) { Icon(Icons.Default.KeyboardArrowDown, "Close player") }
-            Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("NOW PLAYING", style = MaterialTheme.typography.labelMedium, letterSpacing = 1.7.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
-                Text(track.sourceLabel.uppercase(Locale.ROOT), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            IconButton(onClick = onShare) { Icon(Icons.Default.Share, "Share track") }
-        }
-        Spacer(Modifier.height(14.dp))
-        if (videoMode && track.videoUrl.isNotBlank()) {
-            AndroidView(
-                factory = { viewContext ->
-                    PlayerView(viewContext).apply {
-                        useController = false
-                        this.player = player
-                    }
-                },
-                update = { it.player = player },
-                modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(22.dp))
-            )
-        } else {
-            ArtworkView(
-                track.thumbnailUrl,
-                Modifier.fillMaxWidth()
-                    .then(if (largeArtwork) Modifier.aspectRatio(1f) else Modifier.height(210.dp)),
-                28.dp
-            )
-        }
-        Spacer(Modifier.height(22.dp))
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                Text(track.title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(track.artist, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (track.uploaderVerified) {
-                        Spacer(Modifier.width(5.dp))
-                        Icon(Icons.Default.Verified, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
-                    }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onBack) { Icon(Icons.Default.KeyboardArrowDown, "Close player") }
+                Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("NOW PLAYING", style = MaterialTheme.typography.labelMedium, letterSpacing = 1.7.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                    Text(
+                        if (loading) statusLine else track.sourceLabel.uppercase(Locale.ROOT),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
+                IconButton(onClick = onShare) { Icon(Icons.Default.Share, "Share track") }
             }
-            IconButton(onClick = onFavorite) {
-                Icon(
-                    if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                    contentDescription = "Add to favourites",
-                    tint = if (isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(27.dp)
+            Spacer(Modifier.height(14.dp))
+            if (videoMode && track.videoUrl.isNotBlank()) {
+                AndroidView(
+                    factory = { viewContext ->
+                        PlayerView(viewContext).apply {
+                            useController = false
+                            this.player = player
+                        }
+                    },
+                    update = { it.player = player },
+                    modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(22.dp))
+                )
+            } else {
+                ArtworkView(
+                    track.thumbnailUrl,
+                    Modifier.fillMaxWidth()
+                        .then(if (largeArtwork) Modifier.aspectRatio(1f) else Modifier.height(210.dp)),
+                    28.dp
                 )
             }
-        }
-        Spacer(Modifier.height(15.dp))
-        PlayerTimeline(
-            positionState = positionState,
-            durationState = durationState,
-            scrubbing = scrubbing,
-            scrubPositionState = scrubPositionState,
-            onSeekStart = onSeekStart,
-            onSeekChange = onSeekChange,
-            onSeekFinish = onSeekFinish
-        )
-        Spacer(Modifier.height(10.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
-            TextButton(onClick = onSeekBack) {
-                Icon(Icons.Default.Replay10, null)
-                Spacer(Modifier.width(4.dp))
-                Text("10s")
-            }
-            Spacer(Modifier.width(30.dp))
-            TextButton(onClick = onSeekForward) {
-                Text("10s")
-                Spacer(Modifier.width(4.dp))
-                Icon(Icons.Default.Forward10, null)
-            }
-        }
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            IconButton(onClick = onShuffle) {
-                Icon(Icons.Default.Shuffle, "Shuffle", tint = if (shuffleEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            IconButton(onClick = onPrevious) { Icon(Icons.Default.SkipPrevious, "Previous", modifier = Modifier.size(34.dp)) }
-            FilledIconButton(
-                onClick = onPlayPause,
-                enabled = !loading,
-                modifier = Modifier.size(72.dp),
-                shape = CircleShape
-            ) {
-                if (loading) {
-                    CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 2.dp)
-                } else {
-                    Icon(if (playing) Icons.Default.Pause else Icons.Default.PlayArrow, "Play or pause", modifier = Modifier.size(38.dp))
-                }
-            }
-            IconButton(onClick = onNext) { Icon(Icons.Default.SkipNext, "Next", modifier = Modifier.size(34.dp)) }
-            IconButton(onClick = onRepeat) {
-                Icon(
-                    if (repeatMode == 2) Icons.Default.RepeatOne else Icons.Default.Repeat,
-                    "Repeat",
-                    tint = if (repeatMode > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
-        Spacer(Modifier.height(10.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            PlayerActionButton(Icons.Default.QueueMusic, "Queue", onQueue, Modifier.weight(1f), queue.size)
-            PlayerActionButton(Icons.Default.Download, "Download", onDownload, Modifier.weight(1f))
-            PlayerActionButton(Icons.Default.MusicNote, "Lyrics", onLyrics, Modifier.weight(1f))
-            if (track.videoUrl.isNotBlank()) {
-                PlayerActionButton(Icons.Default.OndemandVideo, if (videoMode) "Audio" else "Video", onVideo, Modifier.weight(1f))
-            }
-        }
-        Spacer(Modifier.height(12.dp))
-        Surface(color = MaterialTheme.colorScheme.surface, shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.VolumeUp, null, tint = MaterialTheme.colorScheme.primary)
-                    Text("Device volume", modifier = Modifier.weight(1f), fontWeight = FontWeight.Medium)
-                    Text("${(deviceVolume * 100).toInt()}%", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                Slider(value = deviceVolume, onValueChange = onDeviceVolume, modifier = Modifier.fillMaxWidth())
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.GraphicEq, null, tint = MaterialTheme.colorScheme.primary)
-                    Text("Song volume", modifier = Modifier.weight(1f), fontWeight = FontWeight.Medium)
-                    Text("${(songVolume * 100).toInt()}%", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                Slider(value = songVolume, onValueChange = onSongVolume, modifier = Modifier.fillMaxWidth())
-            }
-        }
-        Spacer(Modifier.height(8.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
-            TextButton(onClick = onSpeed) {
-                Icon(Icons.Default.Speed, null)
-                Spacer(Modifier.width(5.dp))
-                Text(playbackSpeed.toString() + "× speed")
-            }
-        }
-        if (showStats) {
-            Surface(
-                color = MaterialTheme.colorScheme.surface,
-                shape = RoundedCornerShape(20.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                    Text("TRACK DETAILS", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold, letterSpacing = 1.1.sp)
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        DetailMetric("Views", formatCount(track.viewCount))
-                        DetailMetric("Likes", formatCount(track.likeCount))
-                        DetailMetric("Length", formatDuration(track.durationSeconds))
-                    }
-                    if (track.uploadDate.isNotBlank()) {
-                        Text("Uploaded  " + track.uploadDate, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+            Spacer(Modifier.height(22.dp))
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Text(track.title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(track.artist, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (track.uploaderVerified) {
+                            Spacer(Modifier.width(5.dp))
+                            Icon(Icons.Default.Verified, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
+                        }
                     }
                 }
+                IconButton(onClick = onFavorite) {
+                    Icon(
+                        if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                        contentDescription = "Add to favourites",
+                        tint = if (isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(27.dp)
+                    )
+                }
             }
-        }
-        if (track.description.isNotBlank()) {
+            Spacer(Modifier.height(15.dp))
+            PlayerTimeline(
+                positionState = positionState,
+                durationState = durationState,
+                scrubbing = scrubbing,
+                scrubPositionState = scrubPositionState,
+                onSeekStart = onSeekStart,
+                onSeekChange = onSeekChange,
+                onSeekFinish = onSeekFinish
+            )
             Spacer(Modifier.height(10.dp))
-            Surface(
-                color = MaterialTheme.colorScheme.surface,
-                shape = RoundedCornerShape(20.dp),
-                modifier = Modifier.fillMaxWidth()
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+                TextButton(onClick = onSeekBack) {
+                    Icon(Icons.Default.Replay10, null)
+                    Spacer(Modifier.width(4.dp))
+                    Text("10s")
+                }
+                Spacer(Modifier.width(30.dp))
+                TextButton(onClick = onSeekForward) {
+                    Text("10s")
+                    Spacer(Modifier.width(4.dp))
+                    Icon(Icons.Default.Forward10, null)
+                }
+            }
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(Modifier.padding(16.dp)) {
-                    Row(Modifier.fillMaxWidth().clickable(onClick = onDescription), verticalAlignment = Alignment.CenterVertically) {
-                        Text("About this track", modifier = Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
-                        Icon(if (expandedDescription) Icons.Default.ExpandLess else Icons.Default.ExpandMore, null)
+                IconButton(onClick = onShuffle) {
+                    Icon(Icons.Default.Shuffle, "Shuffle", tint = if (shuffleEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                IconButton(onClick = onPrevious) { Icon(Icons.Default.SkipPrevious, "Previous", modifier = Modifier.size(34.dp)) }
+                FilledIconButton(
+                    onClick = onPlayPause,
+                    enabled = !loading,
+                    modifier = Modifier.size(72.dp),
+                    shape = CircleShape
+                ) {
+                    if (loading) {
+                        CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 2.dp)
+                    } else {
+                        Icon(if (playing) Icons.Default.Pause else Icons.Default.PlayArrow, "Play or pause", modifier = Modifier.size(38.dp))
                     }
-                    if (expandedDescription) {
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            Html.fromHtml(track.description, Html.FROM_HTML_MODE_COMPACT).toString().trim(),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodySmall
-                        )
+                }
+                IconButton(onClick = onNext) { Icon(Icons.Default.SkipNext, "Next", modifier = Modifier.size(34.dp)) }
+                IconButton(onClick = onRepeat) {
+                    Icon(
+                        if (repeatMode == 2) Icons.Default.RepeatOne else Icons.Default.Repeat,
+                        "Repeat",
+                        tint = if (repeatMode > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                PlayerActionButton(Icons.Default.QueueMusic, "Queue", onQueue, Modifier.weight(1f), upcomingCount)
+                PlayerActionButton(Icons.Default.Download, "Download", onDownload, Modifier.weight(1f))
+                PlayerActionButton(Icons.Default.MusicNote, "Lyrics", onLyrics, Modifier.weight(1f))
+                if (track.videoUrl.isNotBlank()) {
+                    PlayerActionButton(Icons.Default.OndemandVideo, if (videoMode) "Audio" else "Video", onVideo, Modifier.weight(1f))
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            Surface(color = MaterialTheme.colorScheme.surface, shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.VolumeUp, null, tint = MaterialTheme.colorScheme.primary)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Device volume", modifier = Modifier.weight(1f), fontWeight = FontWeight.Medium)
+                        Text("${(deviceVolume * 100).toInt()}%", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Slider(value = deviceVolume, onValueChange = onDeviceVolume, modifier = Modifier.fillMaxWidth())
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.GraphicEq, null, tint = MaterialTheme.colorScheme.primary)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Song volume", modifier = Modifier.weight(1f), fontWeight = FontWeight.Medium)
+                        Text("${(songVolume * 100).toInt()}%", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Slider(value = songVolume, onValueChange = onSongVolume, modifier = Modifier.fillMaxWidth())
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+                TextButton(onClick = onSpeed) {
+                    Icon(Icons.Default.Speed, null)
+                    Spacer(Modifier.width(5.dp))
+                    Text("${playbackSpeed}× speed")
+                }
+            }
+            if (showStats) {
+                Surface(color = MaterialTheme.colorScheme.surface, shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                        Text("TRACK DETAILS", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold, letterSpacing = 1.1.sp)
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            DetailMetric("Views", formatCount(track.viewCount))
+                            DetailMetric("Likes", formatCount(track.likeCount))
+                            DetailMetric("Length", formatDuration(track.durationSeconds))
+                        }
+                        if (track.uploadDate.isNotBlank()) {
+                            Text("Uploaded  " + track.uploadDate, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                        }
                     }
                 }
             }
-        }
-        Spacer(Modifier.height(24.dp))
+            if (track.description.isNotBlank()) {
+                Spacer(Modifier.height(10.dp))
+                Surface(color = MaterialTheme.colorScheme.surface, shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(16.dp)) {
+                        Row(Modifier.fillMaxWidth().clickable(onClick = onDescription), verticalAlignment = Alignment.CenterVertically) {
+                            Text("About this track", modifier = Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
+                            Icon(if (expandedDescription) Icons.Default.ExpandLess else Icons.Default.ExpandMore, null)
+                        }
+                        if (expandedDescription) {
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                Html.fromHtml(track.description, Html.FROM_HTML_MODE_COMPACT).toString().trim(),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(24.dp))
         }
     }
 }
@@ -2939,10 +2630,10 @@ private fun PlayerActionButton(
 
 @Composable
 private fun PlayerTimeline(
-    positionState: androidx.compose.runtime.LongState,
-    durationState: androidx.compose.runtime.LongState,
+    positionState: LongState,
+    durationState: LongState,
     scrubbing: Boolean,
-    scrubPositionState: androidx.compose.runtime.FloatState,
+    scrubPositionState: FloatState,
     onSeekStart: () -> Unit,
     onSeekChange: (Float) -> Unit,
     onSeekFinish: (Float) -> Unit
@@ -2950,9 +2641,7 @@ private fun PlayerTimeline(
     val positionMs = positionState.longValue
     val durationMs = durationState.longValue
     val scrubPosition = scrubPositionState.floatValue
-    val progress = if (durationMs > 0L) {
-        (positionMs.toFloat() / durationMs).coerceIn(0f, 1f)
-    } else 0f
+    val progress = if (durationMs > 0L) (positionMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f
     var latestSeekProgress by remember { mutableFloatStateOf(progress) }
     LaunchedEffect(progress, scrubbing) {
         if (!scrubbing) latestSeekProgress = progress
@@ -2993,19 +2682,29 @@ private fun DetailMetric(label: String, value: String) {
     }
 }
 
-
 @Composable
 private fun LyricsScreen(
     lyrics: String,
     timedLyrics: List<TimedLyric>,
     lyricsStatus: String,
-    positionMs: Long,
+    positionState: LongState,
+    onSeekTo: (Long) -> Unit,
     onLyricsChange: (String) -> Unit
 ) {
-    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
-    val activeIndex = timedLyrics.indexOfLast { it.timeMs <= positionMs }.coerceAtLeast(0)
-    LaunchedEffect(activeIndex, timedLyrics.size) {
-        if (timedLyrics.isNotEmpty()) listState.animateScrollToItem(activeIndex.coerceAtMost(timedLyrics.lastIndex))
+    val listState = rememberLazyListState()
+    val parsedFallback = remember(lyrics) {
+        if (timedLyrics.isEmpty() && lyrics.contains('[')) LyricParser.parseSyncedLyrics(lyrics) else emptyList()
+    }
+    val displayTimed = if (timedLyrics.isNotEmpty()) timedLyrics else parsedFallback
+    val activeIndex by remember(displayTimed) {
+        derivedStateOf {
+            LyricParser.activeIndex(displayTimed, positionState.longValue).coerceAtLeast(0)
+        }
+    }
+    LaunchedEffect(activeIndex, displayTimed.size) {
+        if (displayTimed.isNotEmpty()) {
+            listState.animateScrollToItem(activeIndex.coerceAtMost(displayTimed.lastIndex))
+        }
     }
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         Spacer(Modifier.height(8.dp))
@@ -3013,24 +2712,47 @@ private fun LyricsScreen(
         Text("Live lyrics", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
         Text(lyricsStatus, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
         Spacer(Modifier.height(12.dp))
-        if (timedLyrics.isNotEmpty()) {
-            LazyColumn(state = listState, modifier = Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(vertical = 32.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
-                itemsIndexed(timedLyrics) { index, line ->
-                    Text(line.text, modifier = Modifier.fillMaxWidth().clickable { }.padding(vertical = 4.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+        if (displayTimed.isNotEmpty()) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                contentPadding = PaddingValues(vertical = 32.dp),
+                verticalArrangement = Arrangement.spacedBy(18.dp)
+            ) {
+                itemsIndexed(displayTimed, key = { index, line -> "${line.timeMs}_$index" }) { index, line ->
+                    Text(
+                        line.text,
+                        modifier = Modifier.fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { onSeekTo(line.timeMs) }
+                            .padding(vertical = 4.dp, horizontal = 6.dp),
+                        textAlign = TextAlign.Center,
                         style = if (index == activeIndex) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleMedium,
                         fontWeight = if (index == activeIndex) FontWeight.Bold else FontWeight.Medium,
-                        color = if (index == activeIndex) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f))
+                        color = if (index == activeIndex) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
+                    )
                 }
             }
         } else if (lyrics.isNotBlank()) {
-            Text(lyrics, modifier = Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(12.dp), style = MaterialTheme.typography.bodyLarge)
+            Text(
+                lyrics,
+                modifier = Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(12.dp),
+                style = MaterialTheme.typography.bodyLarge
+            )
         } else {
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 Text("Lyrics aren't available for this track yet.", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
-        OutlinedTextField(value = lyrics, onValueChange = onLyricsChange, modifier = Modifier.fillMaxWidth(), minLines = 2, maxLines = 4,
-            placeholder = { Text("Paste lyrics or LRC timestamps as a fallback…") }, shape = RoundedCornerShape(18.dp))
+        OutlinedTextField(
+            value = lyrics,
+            onValueChange = onLyricsChange,
+            modifier = Modifier.fillMaxWidth(),
+            minLines = 2,
+            maxLines = 4,
+            placeholder = { Text("Paste lyrics or LRC timestamps as a fallback…") },
+            shape = RoundedCornerShape(18.dp)
+        )
         Spacer(Modifier.height(10.dp))
     }
 }

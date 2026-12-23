@@ -2,20 +2,21 @@ package com.aeri.android
 
 import android.app.PendingIntent
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.ForwardingPlayer
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.datasource.cache.CacheDataSource
-import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
-import androidx.media3.datasource.cache.SimpleCache
-import androidx.media3.database.StandaloneDatabaseProvider
-import java.io.File
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.CommandButton
@@ -26,55 +27,319 @@ import androidx.media3.session.SessionResult
 import com.google.common.util.concurrent.Futures
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.lang.ref.WeakReference
 
 private const val ACTION_REPEAT = "com.auralis.action.CYCLE_REPEAT"
 private const val ACTION_FAVORITE = "com.auralis.action.TOGGLE_FAVORITE"
 private const val FAVORITES_KEY = "favorites"
 private const val PLAYER_STATE_KEY = "player_state"
+private const val PREFS_NAME_SERVICE = "aeri_player"
+
+/**
+ * Shared in-process bridge giving Compose a single authoritative queue snapshot
+ * and routing every queue/playback mutation directly to [MusicService].
+ * Eliminates dual-ownership desynchronization between Activity and Service.
+ */
+@UnstableApi
+object QueueCoordinator {
+    private val _queueState = MutableStateFlow(QueueState())
+    val queueState: StateFlow<QueueState> = _queueState.asStateFlow()
+
+    private val _statusMessage = MutableStateFlow("Discover something worth replaying.")
+    val statusMessage: StateFlow<String> = _statusMessage.asStateFlow()
+
+    private val _notice = MutableStateFlow("")
+    val notice: StateFlow<String> = _notice.asStateFlow()
+
+    private val _isResolving = MutableStateFlow(false)
+    val isResolving: StateFlow<Boolean> = _isResolving.asStateFlow()
+
+    private val _restoredPositionMs = MutableStateFlow(0L)
+    val restoredPositionMs: StateFlow<Long> = _restoredPositionMs.asStateFlow()
+
+    @Volatile
+    private var serviceRef: WeakReference<MusicService>? = null
+
+    fun attach(service: MusicService) {
+        serviceRef = WeakReference(service)
+    }
+
+    fun detach(service: MusicService) {
+        if (serviceRef?.get() === service) {
+            serviceRef = null
+        }
+    }
+
+    internal fun publishState(state: QueueState) {
+        _queueState.value = state
+    }
+
+    internal fun publishStatus(message: String) {
+        _statusMessage.value = message
+    }
+
+    internal fun publishResolving(resolving: Boolean) {
+        _isResolving.value = resolving
+    }
+
+    internal fun publishRestoredPosition(positionMs: Long) {
+        _restoredPositionMs.value = positionMs.coerceAtLeast(0L)
+    }
+
+    fun emitNotice(message: String) {
+        _notice.value = message
+    }
+
+    fun clearNotice() {
+        _notice.value = ""
+    }
+
+    fun replaceWithSeedAndPlay(track: AeriTrack): Boolean {
+        val service = serviceRef?.get()
+        if (service != null) {
+            service.replaceWithSeedAndPlay(track)
+            return true
+        }
+        // Fallback when controller is still connecting: stage queue state immediately.
+        _queueState.value = QueueReducer.replaceWithSeed(_queueState.value, track)
+        return false
+    }
+
+    fun replaceQueueAndPlay(tracks: List<AeriTrack>, startIndex: Int): Boolean {
+        val service = serviceRef?.get()
+        if (service != null) {
+            service.replaceQueueAndPlay(tracks, startIndex)
+            return true
+        }
+        _queueState.value = QueueReducer.replaceQueue(_queueState.value, tracks, startIndex)
+        return false
+    }
+
+    fun addUserTrack(track: AeriTrack, playNext: Boolean) {
+        val service = serviceRef?.get()
+        if (service != null) {
+            service.addUserTrack(track, playNext)
+        } else {
+            val (next, idx) = QueueReducer.insertUserTrack(_queueState.value, track, playNext)
+            if (idx >= 0) {
+                _queueState.value = next
+                emitNotice(if (playNext) "Added to play next" else "Added to queue")
+            } else {
+                emitNotice("This track is already playing.")
+            }
+        }
+    }
+
+    fun playQueueItem(queueItemId: String) {
+        val service = serviceRef?.get()
+        if (service != null) {
+            service.playQueueItem(queueItemId)
+        } else {
+            _queueState.value = QueueReducer.setActiveById(_queueState.value, queueItemId)
+        }
+    }
+
+    fun removeQueueItem(queueItemId: String) {
+        val service = serviceRef?.get()
+        if (service != null) {
+            service.removeQueueItem(queueItemId)
+        } else {
+            _queueState.value = QueueReducer.removeItem(_queueState.value, queueItemId).state
+        }
+    }
+
+    fun moveQueueItem(fromIndex: Int, toIndex: Int) {
+        val service = serviceRef?.get()
+        if (service != null) {
+            service.moveQueueItem(fromIndex, toIndex)
+        } else {
+            _queueState.value = QueueReducer.moveItem(_queueState.value, fromIndex, toIndex)
+        }
+    }
+
+    fun clearUpcoming(includeUserQueue: Boolean = true) {
+        val service = serviceRef?.get()
+        if (service != null) {
+            service.clearUpcoming(includeUserQueue)
+        } else {
+            _queueState.value = QueueReducer.clearUpcoming(_queueState.value, includeUserQueue)
+        }
+    }
+
+    fun skipNext() {
+        serviceRef?.get()?.skipNext()
+    }
+
+    fun skipPrevious() {
+        serviceRef?.get()?.skipPrevious()
+    }
+
+    fun togglePlayPause() {
+        serviceRef?.get()?.togglePlayPause()
+    }
+
+    fun retryActiveTrack(excludedProviders: Set<String> = emptySet()) {
+        serviceRef?.get()?.resolveAndPlayActive(excludedProviders)
+    }
+
+    fun notifyFavoritesChanged() {
+        serviceRef?.get()?.refreshNotificationLayout()
+    }
+
+    fun toggleVideoMode(): Boolean = serviceRef?.get()?.toggleVideoMode() ?: false
+}
 
 @UnstableApi
 class MusicService : MediaSessionService() {
+    private var exoPlayer: ExoPlayer? = null
     private var mediaSession: MediaSession? = null
-    private var audioCache: SimpleCache? = null
-    private val stateHandler = Handler(Looper.getMainLooper())
-    private var persistTask: Runnable? = null
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val relatedLoads = mutableSetOf<String>()
-    private val streamRetries = mutableSetOf<String>()
+
+    private var activeResolveJob: Job? = null
+    private var preloadNextJob: Job? = null
+    private var recommendationsJob: Job? = null
+    private var persistDebounceJob: Job? = null
+    private var periodicSaveJob: Job? = null
+
+    private var currentVideoMode = false
+    private val failedProvidersByItemId = LruTtlCache<String, Set<String>>(32, 30 * 60 * 1000L)
+    private val recommendedSeedCooldown = LruTtlCache<String, Boolean>(24, 20 * 60 * 1000L)
+    private var preloadedNextItemId: String? = null
+    private var lastPersistedSignature: String = ""
 
     private val customActions = listOf(ACTION_FAVORITE, ACTION_REPEAT)
 
     private fun command(action: String) = SessionCommand(action, Bundle.EMPTY)
 
+    private val state: QueueState
+        get() = QueueCoordinator.queueState.value
+
+    private fun updateQueue(next: QueueState) {
+        QueueCoordinator.publishState(next)
+        schedulePersistState(immediate = false)
+    }
+
+    private fun onlineTrackReference(uri: String): Pair<Int, String>? {
+        if (uri.startsWith("youtube:")) return 0 to uri.removePrefix("youtube:")
+        if (!uri.startsWith("online:")) return null
+        val value = uri.removePrefix("online:")
+        val separator = value.indexOf(':')
+        if (separator <= 0 || separator == value.lastIndex) return null
+        val serviceId = value.substring(0, separator).toIntOrNull() ?: return null
+        return serviceId to value.substring(separator + 1)
+    }
+
+    private fun mergeResolved(track: AeriTrack, resolved: ResolvedAudio): AeriTrack = track.copy(
+        title = resolved.title.ifBlank { track.title },
+        artist = resolved.artist.ifBlank { track.artist },
+        thumbnailUrl = resolved.thumbnailUrl.ifBlank { track.thumbnailUrl },
+        durationSeconds = resolved.durationSeconds.takeIf { it > 0L } ?: track.durationSeconds,
+        viewCount = resolved.viewCount,
+        likeCount = resolved.likeCount,
+        uploadDate = resolved.uploadDate,
+        description = resolved.description,
+        uploaderUrl = resolved.uploaderUrl,
+        uploaderVerified = resolved.uploaderVerified,
+        streamUrl = resolved.audioUrl,
+        videoUrl = resolved.videoUrl,
+        sourceLabel = when (resolved.providerName) {
+            "NewPipe" -> track.sourceLabel
+            "Piped" -> "YouTube · Piped"
+            else -> resolved.providerName
+        },
+        streamProvider = resolved.providerName,
+        audioMimeType = resolved.audioMimeType
+    )
+
+    private fun onlineTrackToAeri(item: OnlineTrack): AeriTrack {
+        val uri = if (item.serviceId == 0) "youtube:${item.pageUrl}"
+        else "online:${item.serviceId}:${item.pageUrl}"
+        return AeriTrack(
+            title = item.title,
+            artist = item.artist,
+            uri = uri,
+            thumbnailUrl = item.thumbnailUrl,
+            durationSeconds = item.durationSeconds,
+            viewCount = item.viewCount,
+            uploadDate = item.uploadDate,
+            description = item.shortDescription,
+            uploaderUrl = item.uploaderUrl,
+            uploaderVerified = item.uploaderVerified,
+            sourceLabel = item.sourceLabel
+        )
+    }
+
+    private fun buildMediaItem(item: QueueItem, useVideo: Boolean = false): MediaItem {
+        val track = item.track
+        val chosenUri = if (useVideo && track.videoUrl.isNotBlank()) track.videoUrl else track.streamUrl
+        val extras = Bundle().apply {
+            putString("track_uri", track.uri)
+            putString("queue_item_id", item.queueItemId)
+        }
+        val metadata = MediaMetadata.Builder()
+            .setTitle(track.title)
+            .setDisplayTitle(track.title)
+            .setArtist(track.artist)
+            .setAlbumTitle(track.sourceLabel)
+            .setSubtitle(track.artist)
+            .setExtras(extras)
+            .apply {
+                if (track.thumbnailUrl.startsWith("http")) {
+                    setArtworkUri(Uri.parse(track.thumbnailUrl))
+                }
+            }
+            .build()
+        val mime = if (useVideo && track.videoUrl.isNotBlank()) {
+            null
+        } else {
+            track.audioMimeType.takeIf { it.isNotBlank() }
+                ?: if (chosenUri.substringBefore('?').endsWith(".m3u8", ignoreCase = true)) {
+                    MimeTypes.APPLICATION_M3U8
+                } else null
+        }
+        return MediaItem.Builder()
+            .setMediaId(item.queueItemId)
+            .setUri(Uri.parse(chosenUri))
+            .setMimeType(mime)
+            .setMediaMetadata(metadata)
+            .build()
+    }
+
     private fun notificationButtons(player: Player): List<CommandButton> {
-        val favorite = isFavorite(player.currentMediaItem)
+        val activeTrack = state.currentTrack
+        val favorite = FavoritesCache.isFavorite(this, activeTrack?.uri)
         val repeatIcon = when (player.repeatMode) {
             Player.REPEAT_MODE_ONE -> CommandButton.ICON_REPEAT_ONE
             Player.REPEAT_MODE_ALL -> CommandButton.ICON_REPEAT_ALL
-            else -> CommandButton.ICON_REPEAT_ALL
+            else -> CommandButton.ICON_REPEAT_OFF
         }
         val repeatLabel = when (player.repeatMode) {
             Player.REPEAT_MODE_ONE -> "Repeat one"
             Player.REPEAT_MODE_ALL -> "Repeat all"
             else -> "Repeat off"
         }
+        val isPlayingOrPreparing = player.isPlaying || player.playWhenReady
 
-        // Bind the standard transport buttons to real Player commands. This lets
-        // Media3/system controls own Previous, Play/Pause and Next without adding
-        // duplicate custom session actions.
         return listOf(
             CommandButton.Builder(CommandButton.ICON_PREVIOUS)
                 .setDisplayName("Previous")
                 .setPlayerCommand(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
                 .setSlots(CommandButton.SLOT_BACK)
                 .build(),
-            CommandButton.Builder(if (player.isPlaying || player.playWhenReady) CommandButton.ICON_PAUSE else CommandButton.ICON_PLAY)
-                .setDisplayName(if (player.isPlaying || player.playWhenReady) "Pause" else "Play")
+            CommandButton.Builder(if (isPlayingOrPreparing) CommandButton.ICON_PAUSE else CommandButton.ICON_PLAY)
+                .setDisplayName(if (isPlayingOrPreparing) "Pause" else "Play")
                 .setPlayerCommand(Player.COMMAND_PLAY_PAUSE)
                 .setSlots(CommandButton.SLOT_CENTRAL)
                 .build(),
@@ -96,121 +361,633 @@ class MusicService : MediaSessionService() {
         )
     }
 
-    private fun isFavorite(item: androidx.media3.common.MediaItem?): Boolean {
-        item ?: return false
-        val uri = item.mediaId.ifBlank { item.localConfiguration?.uri?.toString().orEmpty() }
-        if (uri.isBlank()) return false
-        val favorites = runCatching {
-            JSONArray(getSharedPreferences("aeri_player", MODE_PRIVATE).getString(FAVORITES_KEY, "[]") ?: "[]")
-        }.getOrDefault(JSONArray())
-        return (0 until favorites.length()).any { favorites.optJSONObject(it)?.optString("uri") == uri }
+    internal fun refreshNotificationLayout() {
+        val player = exoPlayer ?: return
+        mediaSession?.setMediaButtonPreferences(notificationButtons(player))
     }
 
-    private fun refreshNotificationLayout() {
-        mediaSession?.setMediaButtonPreferences(notificationButtons(mediaSession?.player ?: return))
-    }
-
-    private fun mediaItemFromResolved(track: OnlineTrack, resolved: ResolvedAudio): androidx.media3.common.MediaItem {
-        PlaybackRequestHeaders.store(resolved.audioUrl, resolved.requestHeaders)
-        val metadata = androidx.media3.common.MediaMetadata.Builder()
-            .setTitle(resolved.title.ifBlank { track.title })
-            .setDisplayTitle(resolved.title.ifBlank { track.title })
-            .setArtist(resolved.artist.ifBlank { track.artist })
-            .setAlbumTitle(if (resolved.providerName == "Piped") "YouTube · Piped" else track.sourceLabel)
-            .setSubtitle(resolved.artist.ifBlank { track.artist })
-            .apply {
-                val artwork = resolved.thumbnailUrl.ifBlank { track.thumbnailUrl }
-                if (artwork.startsWith("http")) setArtworkUri(android.net.Uri.parse(artwork))
+    private suspend fun resolveTrackStream(
+        track: AeriTrack,
+        excludedProviders: Set<String> = emptySet()
+    ): AeriTrack {
+        val ref = onlineTrackReference(track.uri)
+        if (ref != null) {
+            val resolved = if (ref.first == 1) {
+                runCatching {
+                    MusicProviderManager.resolve(ref.second, ref.first)
+                }.getOrElse { soundCloudError ->
+                    runCatching {
+                        MusicProviderManager.resolveYouTubeAlternative(track.title, track.artist)
+                    }.getOrElse {
+                        throw IllegalStateException(
+                            "This SoundCloud track is restricted or has no playable stream, and no YouTube alternative was found.",
+                            soundCloudError
+                        )
+                    }
+                }
+            } else if (ref.first == 0) {
+                MusicProviderManager.resolveFallback(ref.second, excludedProviders)
+            } else {
+                MusicProviderManager.resolve(ref.second, ref.first)
             }
-            .build()
-        val mime = resolved.audioMimeType.takeIf { it.isNotBlank() }
-            ?: if (resolved.audioUrl.substringBefore('?').endsWith(".m3u8", true))
-                androidx.media3.common.MimeTypes.APPLICATION_M3U8 else null
-        val mediaId = if (track.serviceId == 0) "youtube:${track.pageUrl}"
-            else "online:${track.serviceId}:${track.pageUrl}"
-        return androidx.media3.common.MediaItem.Builder()
-            .setMediaId(mediaId)
-            .setUri(resolved.audioUrl)
-            .setMimeType(mime)
-            .setMediaMetadata(metadata)
-            .build()
+            return mergeResolved(track, resolved)
+        }
+        return track.copy(streamUrl = track.streamUrl.ifBlank { track.uri })
+    }
+
+    internal fun replaceWithSeedAndPlay(track: AeriTrack) {
+        cancelBackgroundJobs()
+        val next = QueueReducer.replaceWithSeed(state, track)
+        updateQueue(next)
+        resolveAndPlayActive(emptySet(), startPositionMs = 0L, shouldFetchRecommendations = true)
+    }
+
+    internal fun replaceQueueAndPlay(tracks: List<AeriTrack>, startIndex: Int) {
+        cancelBackgroundJobs()
+        val next = QueueReducer.replaceQueue(state, tracks, startIndex)
+        updateQueue(next)
+        val shouldAutoplay = tracks.size == 1
+        resolveAndPlayActive(emptySet(), startPositionMs = 0L, shouldFetchRecommendations = shouldAutoplay)
+    }
+
+    internal fun addUserTrack(track: AeriTrack, playNext: Boolean) {
+        val wasEmpty = state.items.isEmpty()
+        val (updated, insertIndex) = QueueReducer.insertUserTrack(state, track, playNext)
+        if (insertIndex < 0) {
+            QueueCoordinator.emitNotice("This track is already playing.")
+            return
+        }
+        updateQueue(updated)
+        if (wasEmpty) {
+            resolveAndPlayActive(emptySet(), startPositionMs = 0L, shouldFetchRecommendations = true)
+            return
+        }
+        val activeIdx = updated.activeIndex
+        if (insertIndex == activeIdx + 1) {
+            reconcilePreloadedNext(forceRefresh = true)
+        }
+        QueueCoordinator.emitNotice(if (playNext) "Added to play next" else "Added to queue")
+    }
+
+    internal fun playQueueItem(queueItemId: String) {
+        val target = state.items.firstOrNull { it.queueItemId == queueItemId } ?: return
+        if (target.queueItemId == state.activeItemId && exoPlayer?.currentMediaItem?.mediaId == queueItemId) {
+            val player = exoPlayer ?: return
+            player.seekTo(0L)
+            player.play()
+            return
+        }
+        activeResolveJob?.cancel()
+        preloadNextJob?.cancel()
+        updateQueue(QueueReducer.setActiveById(state, queueItemId))
+        resolveAndPlayActive(emptySet(), startPositionMs = 0L, shouldFetchRecommendations = false)
+    }
+
+    internal fun removeQueueItem(queueItemId: String) {
+        val result = QueueReducer.removeItem(state, queueItemId)
+        if (result.removedIndex < 0) return
+        updateQueue(result.state)
+
+        val player = exoPlayer
+        if (result.removedActive) {
+            activeResolveJob?.cancel()
+            preloadNextJob?.cancel()
+            preloadedNextItemId = null
+            if (result.state.items.isEmpty()) {
+                player?.stop()
+                player?.clearMediaItems()
+                QueueCoordinator.publishStatus("Queue cleared.")
+            } else {
+                resolveAndPlayActive(emptySet(), startPositionMs = 0L, shouldFetchRecommendations = false)
+            }
+        } else if (queueItemId == preloadedNextItemId) {
+            removePreloadedNextFromPlayer()
+            reconcilePreloadedNext(forceRefresh = true)
+        } else {
+            reconcilePreloadedNext(forceRefresh = false)
+        }
+    }
+
+    internal fun moveQueueItem(fromIndex: Int, toIndex: Int) {
+        val previousNextId = state.items.getOrNull(state.activeIndex + 1)?.queueItemId
+        val moved = QueueReducer.moveItem(state, fromIndex, toIndex)
+        if (moved === state) return
+        updateQueue(moved)
+        val newNextId = moved.items.getOrNull(moved.activeIndex + 1)?.queueItemId
+        if (previousNextId != newNextId) {
+            reconcilePreloadedNext(forceRefresh = true)
+        }
+    }
+
+    internal fun clearUpcoming(includeUserQueue: Boolean) {
+        val cleared = QueueReducer.clearUpcoming(state, includeUserQueue)
+        if (cleared === state) return
+        updateQueue(cleared)
+        if (includeUserQueue) {
+            preloadNextJob?.cancel()
+            removePreloadedNextFromPlayer()
+            QueueCoordinator.emitNotice("Upcoming queue cleared.")
+        } else {
+            reconcilePreloadedNext(forceRefresh = true)
+            QueueCoordinator.emitNotice("Recommendations cleared.")
+        }
+    }
+
+    internal fun togglePlayPause() {
+        val player = exoPlayer ?: return
+        if (player.currentMediaItem == null && state.activeItem != null) {
+            resolveAndPlayActive(emptySet(), startPositionMs = QueueCoordinator.restoredPositionMs.value)
+            return
+        }
+        if (player.isPlaying) player.pause() else player.play()
+    }
+
+    internal fun toggleVideoMode(): Boolean {
+        val player = exoPlayer ?: return false
+        val active = state.activeItem ?: return false
+        if (active.track.videoUrl.isBlank()) {
+            QueueCoordinator.emitNotice("A video stream is not available for this track.")
+            return false
+        }
+        val resumeAt = player.currentPosition.coerceAtLeast(0L)
+        val wasPlaying = player.isPlaying
+        currentVideoMode = !currentVideoMode
+        player.replaceMediaItem(player.currentMediaItemIndex.coerceAtLeast(0), buildMediaItem(active, currentVideoMode))
+        player.seekTo(resumeAt)
+        player.prepare()
+        if (wasPlaying) player.play()
+        return currentVideoMode
+    }
+
+    internal fun skipNext() {
+        val player = exoPlayer ?: return
+        val currentState = state
+        if (currentState.items.isEmpty()) return
+
+        val nextIndex = QueueReducer.computeNextIndex(
+            state = currentState,
+            shuffleEnabled = player.shuffleModeEnabled,
+            repeatMode = when (player.repeatMode) {
+                Player.REPEAT_MODE_ONE -> 2
+                Player.REPEAT_MODE_ALL -> 1
+                else -> 0
+            }
+        )
+        if (nextIndex < 0) {
+            player.pause()
+            return
+        }
+        val nextItem = currentState.items[nextIndex]
+        // Fast path: if ExoPlayer already has the exact target item preloaded as index 1, advance immediately.
+        if (player.mediaItemCount > 1 &&
+            player.currentMediaItemIndex == 0 &&
+            player.getMediaItemAt(1).mediaId == nextItem.queueItemId
+        ) {
+            player.seekToNextMediaItem()
+            return
+        }
+        playQueueItem(nextItem.queueItemId)
+    }
+
+    internal fun skipPrevious() {
+        val player = exoPlayer ?: return
+        if (player.currentPosition > 5_000L) {
+            player.seekTo(0L)
+            return
+        }
+        val currentIdx = state.activeIndex
+        if (currentIdx > 0) {
+            val prev = state.items[currentIdx - 1]
+            playQueueItem(prev.queueItemId)
+        } else {
+            player.seekTo(0L)
+        }
+    }
+
+    private fun cancelBackgroundJobs() {
+        activeResolveJob?.cancel()
+        preloadNextJob?.cancel()
+        recommendationsJob?.cancel()
+        preloadedNextItemId = null
+    }
+
+    internal fun resolveAndPlayActive(
+        excludedProviders: Set<String> = emptySet(),
+        startPositionMs: Long = 0L,
+        shouldFetchRecommendations: Boolean = false
+    ) {
+        val player = exoPlayer ?: return
+        val activeItem = state.activeItem ?: return
+
+        activeResolveJob?.cancel()
+        preloadNextJob?.cancel()
+        preloadedNextItemId = null
+        currentVideoMode = false
+
+        activeResolveJob = serviceScope.launch {
+            QueueCoordinator.publishResolving(true)
+            QueueCoordinator.publishStatus("Preparing ${activeItem.track.title}")
+            try {
+                val resolvedTrack = resolveTrackStream(activeItem.track, excludedProviders)
+                // Abort if the user selected another track while resolving.
+                if (state.activeItemId != activeItem.queueItemId) return@launch
+
+                val updatedItem = activeItem.copy(track = resolvedTrack)
+                updateQueue(QueueReducer.updateTrack(state, activeItem.queueItemId, resolvedTrack))
+
+                player.setMediaItem(buildMediaItem(updatedItem, useVideo = false), startPositionMs.coerceAtLeast(0L))
+                player.prepare()
+                player.play()
+                QueueCoordinator.publishRestoredPosition(0L)
+                QueueCoordinator.publishStatus("Playing from ${resolvedTrack.sourceLabel}")
+
+                // Only fetch fresh recommendations when replacing the seed or running low.
+                if (shouldFetchRecommendations) {
+                    fetchRecommendationsForSeed(updatedItem, replaceStale = true)
+                } else {
+                    replenishRecommendationsIfNeeded()
+                }
+                // Lazily prepare at most ONE upcoming track for smooth transitions.
+                reconcilePreloadedNext(forceRefresh = true)
+            } catch (error: Exception) {
+                if (state.activeItemId == activeItem.queueItemId) {
+                    val message = error.message?.take(140) ?: "Could not load this track. Try again."
+                    QueueCoordinator.publishStatus(message)
+                    QueueCoordinator.emitNotice(message)
+                }
+            } finally {
+                if (state.activeItemId == activeItem.queueItemId) {
+                    QueueCoordinator.publishResolving(false)
+                }
+            }
+        }
     }
 
     /**
-     * Keep a small runway of resolved media items inside the service-owned
-     * ExoPlayer playlist. This work survives MainActivity/composition teardown.
+     * Resolves AT MOST ONE upcoming track (the immediate next track in the queue)
+     * so transitions are smooth without hammering providers or draining mobile data.
      */
-    private fun replenishQueue(player: ExoPlayer, current: androidx.media3.common.MediaItem?) {
-        current ?: return
-        if (player.mediaItemCount - player.currentMediaItemIndex > 2) return
-        val mediaId = current.mediaId
-        // Related-track lookup is YouTube-specific. Do not pass SoundCloud,
-        // Bandcamp, or other provider URLs into the YouTube related endpoint.
-        val pageUrl = when {
-            mediaId.startsWith("youtube:") -> mediaId.removePrefix("youtube:")
-            mediaId.startsWith("online:0:") -> mediaId.removePrefix("online:0:")
-            else -> return
+    private fun reconcilePreloadedNext(forceRefresh: Boolean) {
+        val player = exoPlayer ?: return
+        if (player.currentMediaItem == null) return
+        val currentState = state
+        val activeIdx = currentState.activeIndex
+        if (activeIdx < 0) return
+
+        val nextItem = currentState.items.getOrNull(activeIdx + 1)
+        if (nextItem == null) {
+            preloadNextJob?.cancel()
+            removePreloadedNextFromPlayer()
+            return
         }
-        if (!pageUrl.startsWith("http") || !relatedLoads.add(pageUrl)) return
-        serviceScope.launch {
-            try {
-                val suggestions = MusicProviderManager.relatedYouTubeTracks(pageUrl, 20)
-                val existing = (0 until player.mediaItemCount)
-                    .map { player.getMediaItemAt(it).mediaId }.toMutableSet()
-                for (track in suggestions) {
-                    if (track.serviceId != 0) continue
-                    val id = "youtube:${track.pageUrl}"
-                    if (!existing.add(id)) continue
-                    val resolved = runCatching {
-                        MusicProviderManager.resolve(track.pageUrl, track.serviceId)
-                    }.getOrNull() ?: continue
-                    if (player.currentMediaItem == null) break
-                    // MainActivity may still be connected and resolving the same recommendations.
-                    val alreadyInserted = (0 until player.mediaItemCount)
-                        .any { player.getMediaItemAt(it).mediaId == id }
-                    if (alreadyInserted) continue
-                    player.addMediaItem(mediaItemFromResolved(track, resolved))
-                    if (player.mediaItemCount - player.currentMediaItemIndex >= 7) break
-                }
-            } catch (_: Exception) {
-                // A failed recommendation lookup must not interrupt the current playlist.
-                relatedLoads.remove(pageUrl)
+        if (!forceRefresh && preloadedNextItemId == nextItem.queueItemId && player.mediaItemCount > 1) {
+            return
+        }
+
+        preloadNextJob?.cancel()
+        removePreloadedNextFromPlayer()
+        val expectedActiveId = currentState.activeItemId
+        val targetItemId = nextItem.queueItemId
+
+        preloadNextJob = serviceScope.launch {
+            // Brief settle delay avoids wasting requests when users skip rapidly.
+            delay(800L)
+            if (state.activeItemId != expectedActiveId) return@launch
+            val currentNext = state.items.getOrNull(state.activeIndex + 1) ?: return@launch
+            if (currentNext.queueItemId != targetItemId) return@launch
+
+            val resolved = runCatching { resolveTrackStream(currentNext.track) }.getOrNull() ?: return@launch
+            if (resolved.streamUrl.isBlank()) return@launch
+            if (state.activeItemId != expectedActiveId) return@launch
+            val verifyNext = state.items.getOrNull(state.activeIndex + 1) ?: return@launch
+            if (verifyNext.queueItemId != targetItemId) return@launch
+
+            val updatedNext = verifyNext.copy(track = resolved)
+            updateQueue(QueueReducer.updateTrack(state, targetItemId, resolved))
+            if (player.currentMediaItem?.mediaId == expectedActiveId) {
+                removePreloadedNextFromPlayer()
+                player.addMediaItem(1.coerceAtMost(player.mediaItemCount), buildMediaItem(updatedNext))
+                preloadedNextItemId = targetItemId
             }
         }
     }
 
-    private fun retryFailedStream(player: ExoPlayer, error: androidx.media3.common.PlaybackException) {
-        val failed = player.currentMediaItem ?: return
-        val mediaId = failed.mediaId
-        if (!streamRetries.add(mediaId)) {
-            if (player.hasNextMediaItem()) player.seekToNextMediaItem()
-            return
+    private fun removePreloadedNextFromPlayer() {
+        val player = exoPlayer ?: return
+        preloadedNextItemId = null
+        while (player.mediaItemCount > 1) {
+            val removeIdx = if (player.currentMediaItemIndex == 0) player.mediaItemCount - 1 else 0
+            player.removeMediaItem(removeIdx)
         }
-        val pageUrl = when {
-            mediaId.startsWith("youtube:") -> mediaId.removePrefix("youtube:")
-            mediaId.startsWith("online:0:") -> mediaId.removePrefix("online:0:")
-            else -> return
-        }
-        if (!pageUrl.startsWith("http")) return
-        serviceScope.launch {
-            val replacement = runCatching {
-                val resolved = MusicProviderManager.resolveFallback(pageUrl, emptySet())
-                val track = OnlineTrack(
-                    title = failed.mediaMetadata.title?.toString().orEmpty(),
-                    artist = failed.mediaMetadata.artist?.toString().orEmpty(),
-                    pageUrl = pageUrl,
-                    thumbnailUrl = failed.mediaMetadata.artworkUri?.toString().orEmpty()
-                )
-                mediaItemFromResolved(track, resolved)
-            }.getOrNull()
-            if (replacement != null && player.currentMediaItem?.mediaId == mediaId) {
-                player.replaceMediaItem(player.currentMediaItemIndex, replacement)
-                player.prepare()
-                player.play()
-            } else if (player.currentMediaItem?.mediaId == mediaId && player.hasNextMediaItem()) {
-                player.seekToNextMediaItem()
+    }
+
+    private fun replenishRecommendationsIfNeeded() {
+        val currentState = state
+        val active = currentState.activeItem ?: return
+        // Only top up when 2 or fewer upcoming autoplay recommendations remain.
+        if (currentState.recommendationCount > 2) return
+        fetchRecommendationsForSeed(active, replaceStale = false)
+    }
+
+    private fun fetchRecommendationsForSeed(seedItem: QueueItem, replaceStale: Boolean) {
+        val seedKey = canonicalTrackKey(seedItem.track.uri)
+        val ref = onlineTrackReference(seedKey) ?: return
+        if (ref.first != 0 || !ref.second.startsWith("http")) return
+        if (!replaceStale && recommendedSeedCooldown.get(seedKey) != null) return
+
+        recommendationsJob?.cancel()
+        recommendedSeedCooldown.put(seedKey, true)
+        val alignedSeed = if (replaceStale) seedKey else state.seedUri.ifBlank { seedKey }
+        updateQueue(state.copy(seedUri = alignedSeed, loadingRecommendations = true))
+
+        recommendationsJob = serviceScope.launch {
+            try {
+                val related = MusicProviderManager.relatedYouTubeTracks(
+                    ref.second,
+                    QueueReducer.MAX_RECOMMENDATIONS
+                ).map(::onlineTrackToAeri)
+
+                if (state.seedUri != alignedSeed) return@launch
+                val updated = if (replaceStale) {
+                    QueueReducer.replaceRecommendations(
+                        state = state,
+                        seedUri = alignedSeed,
+                        candidates = related,
+                        maxRecommendations = QueueReducer.MAX_RECOMMENDATIONS
+                    )
+                } else {
+                    QueueReducer.appendRecommendations(
+                        state = state,
+                        seedUri = alignedSeed,
+                        candidates = related,
+                        maxRecommendations = QueueReducer.MAX_RECOMMENDATIONS
+                    )
+                }
+                updateQueue(updated)
+                reconcilePreloadedNext(forceRefresh = false)
+            } catch (_: Exception) {
+                recommendedSeedCooldown.remove(seedKey)
+                if (state.seedUri == alignedSeed) {
+                    updateQueue(state.copy(loadingRecommendations = false))
+                }
             }
         }
+    }
+
+    private fun handlePlaybackError(player: ExoPlayer, error: PlaybackException) {
+        val activeItem = state.activeItem ?: return
+        val ref = onlineTrackReference(activeItem.track.uri)
+        if (ref == null) {
+            QueueCoordinator.publishStatus("Playback failed (${error.errorCodeName}).")
+            QueueCoordinator.emitNotice("Playback failed (${error.errorCodeName}). Try another track.")
+            return
+        }
+
+        // Invalidate stale cached URL so retries request a fresh signed URL.
+        MusicProviderManager.invalidateResolved(ref.second)
+
+        if (ref.first == 1 && activeItem.track.streamProvider != "YouTube alternative") {
+            activeResolveJob?.cancel()
+            activeResolveJob = serviceScope.launch {
+                QueueCoordinator.publishStatus("SoundCloud stream failed; finding a YouTube alternative…")
+                try {
+                    val alt = MusicProviderManager.resolveYouTubeAlternative(
+                        activeItem.track.title,
+                        activeItem.track.artist
+                    )
+                    if (state.activeItemId != activeItem.queueItemId) return@launch
+                    val replacement = mergeResolved(activeItem.track, alt)
+                    val updatedItem = activeItem.copy(track = replacement)
+                    updateQueue(QueueReducer.updateTrack(state, activeItem.queueItemId, replacement))
+                    player.replaceMediaItem(player.currentMediaItemIndex.coerceAtLeast(0), buildMediaItem(updatedItem))
+                    player.prepare()
+                    player.play()
+                    QueueCoordinator.publishStatus("Playing YouTube alternative")
+                } catch (fallbackError: Exception) {
+                    val msg = "SoundCloud playback failed: ${fallbackError.message?.take(100) ?: error.errorCodeName}"
+                    QueueCoordinator.publishStatus(msg)
+                    QueueCoordinator.emitNotice(msg)
+                }
+            }
+            return
+        }
+
+        if (ref.first != 0) {
+            QueueCoordinator.publishStatus("Playback failed (${error.errorCodeName}).")
+            QueueCoordinator.emitNotice("Playback failed (${error.errorCodeName}). Try another track.")
+            return
+        }
+
+        val failedProvider = when (activeItem.track.streamProvider) {
+            "NewPipe" -> "newpipe-youtube"
+            "YouTube · InnerTubeX" -> "innertubex"
+            "Piped" -> "piped"
+            else -> "unknown"
+        }
+        val excluded = failedProvidersByItemId.get(activeItem.queueItemId).orEmpty() + failedProvider
+        if (excluded.size >= 3) {
+            QueueCoordinator.publishStatus("All YouTube playback sources failed (${error.errorCodeName}).")
+            QueueCoordinator.emitNotice("All YouTube playback sources failed. Skipping to next track.")
+            if (state.activeIndex < state.items.lastIndex) skipNext()
+            return
+        }
+        failedProvidersByItemId.put(activeItem.queueItemId, excluded)
+        QueueCoordinator.publishStatus("Stream failed; trying another source…")
+        // Replace ONLY the failed track — never wipe the rest of the queue.
+        resolveAndPlayActive(excludedProviders = excluded, startPositionMs = player.currentPosition.coerceAtLeast(0L))
+    }
+
+    private fun toggleFavoriteCurrent() {
+        val track = state.currentTrack ?: return
+        val key = canonicalTrackKey(track.uri)
+        if (key.isBlank()) return
+        serviceScope.launch(Dispatchers.IO) {
+            val prefs = getSharedPreferences(PREFS_NAME_SERVICE, MODE_PRIVATE)
+            val existing = runCatching {
+                JSONArray(prefs.getString(FAVORITES_KEY, "[]") ?: "[]")
+            }.getOrDefault(JSONArray())
+            val updated = JSONArray()
+            val uris = mutableListOf<String>()
+            var removed = false
+            for (index in 0 until existing.length()) {
+                val entry = existing.optJSONObject(index) ?: continue
+                val entryUri = entry.optString("uri")
+                if (canonicalTrackKey(entryUri) == key && !removed) {
+                    removed = true
+                } else {
+                    updated.put(entry)
+                    if (entryUri.isNotBlank()) uris += entryUri
+                }
+            }
+            if (!removed) {
+                updated.put(
+                    JSONObject()
+                        .put("title", track.title.ifBlank { "Audio" })
+                        .put("artist", track.artist.ifBlank { "Unknown artist" })
+                        .put("uri", track.uri)
+                        .put("thumbnailUrl", track.thumbnailUrl)
+                        .put("durationSeconds", track.durationSeconds)
+                        .put("viewCount", track.viewCount)
+                        .put("likeCount", track.likeCount)
+                        .put("uploadDate", track.uploadDate)
+                        .put("description", track.description)
+                        .put("uploaderUrl", track.uploaderUrl)
+                        .put("uploaderVerified", track.uploaderVerified)
+                        .put("sourceLabel", track.sourceLabel.ifBlank { "YouTube" })
+                )
+                uris += track.uri
+            }
+            prefs.edit().putString(FAVORITES_KEY, updated.toString()).apply()
+            FavoritesCache.update(uris)
+            withContext(Dispatchers.Main.immediate) { refreshNotificationLayout() }
+        }
+    }
+
+    private fun schedulePersistState(immediate: Boolean) {
+        val player = exoPlayer ?: return
+        if (immediate) {
+            persistDebounceJob?.cancel()
+            val snapshot = captureStateSnapshot(player) ?: return
+            persistSnapshotAsync(snapshot)
+            return
+        }
+        persistDebounceJob?.cancel()
+        persistDebounceJob = serviceScope.launch {
+            delay(1_200L)
+            val currentPlayer = exoPlayer ?: return@launch
+            val snapshot = captureStateSnapshot(currentPlayer) ?: return@launch
+            persistSnapshotAsync(snapshot)
+        }
+    }
+
+    private data class PersistSnapshot(
+        val json: String,
+        val signature: String
+    )
+
+    /**
+     * Captures lightweight metadata on the main thread; JSON serialization happens on IO.
+     * Deliberately omits signed `streamUrl`s so restored sessions never replay expired URLs.
+     */
+    private fun captureStateSnapshot(player: ExoPlayer): PersistSnapshot? {
+        val currentState = state
+        if (currentState.items.isEmpty()) return null
+        val position = player.currentPosition.coerceAtLeast(0L)
+        val repeatMode = player.repeatMode
+        val shuffle = player.shuffleModeEnabled
+        val signature = "${currentState.version}|${currentState.activeItemId}|$repeatMode|$shuffle|${position / 5000L}"
+        if (signature == lastPersistedSignature) return null
+
+        val itemsArray = JSONArray()
+        for (item in currentState.items) {
+            val t = item.track
+            itemsArray.put(
+                JSONObject()
+                    .put("queueItemId", item.queueItemId)
+                    .put("origin", item.origin.name)
+                    .put("uri", t.uri)
+                    .put("title", t.title)
+                    .put("artist", t.artist)
+                    .put("thumbnailUrl", t.thumbnailUrl)
+                    .put("durationSeconds", t.durationSeconds)
+                    .put("sourceLabel", t.sourceLabel)
+            )
+        }
+        val root = JSONObject()
+            .put("items", itemsArray)
+            .put("activeItemId", currentState.activeItemId.orEmpty())
+            .put("seedUri", currentState.seedUri)
+            .put("position", position)
+            .put("repeatMode", repeatMode)
+            .put("shuffle", shuffle)
+        return PersistSnapshot(root.toString(), signature)
+    }
+
+    private fun persistSnapshotAsync(snapshot: PersistSnapshot) {
+        lastPersistedSignature = snapshot.signature
+        serviceScope.launch(Dispatchers.IO) {
+            getSharedPreferences(PREFS_NAME_SERVICE, MODE_PRIVATE)
+                .edit()
+                .putString(PLAYER_STATE_KEY, snapshot.json)
+                .apply()
+        }
+    }
+
+    private fun restoreMetadataOnlyState(player: ExoPlayer) {
+        serviceScope.launch(Dispatchers.IO) {
+            FavoritesCache.ensureLoaded(this@MusicService)
+            val raw = getSharedPreferences(PREFS_NAME_SERVICE, MODE_PRIVATE)
+                .getString(PLAYER_STATE_KEY, "{}") ?: "{}"
+            val saved = runCatching { JSONObject(raw) }.getOrDefault(JSONObject())
+            val itemsArray = saved.optJSONArray("items") ?: JSONArray()
+            val restoredItems = buildList {
+                for (index in 0 until itemsArray.length()) {
+                    val entry = itemsArray.optJSONObject(index) ?: continue
+                    val uri = entry.optString("uri")
+                    if (uri.isBlank()) continue
+                    val origin = runCatching {
+                        QueueOrigin.valueOf(entry.optString("origin", QueueOrigin.USER.name))
+                    }.getOrDefault(QueueOrigin.USER)
+                    add(
+                        QueueItem(
+                            queueItemId = entry.optString("queueItemId").ifBlank { newQueueItemId() },
+                            origin = origin,
+                            track = AeriTrack(
+                                title = entry.optString("title", "Audio"),
+                                artist = entry.optString("artist"),
+                                uri = uri,
+                                thumbnailUrl = entry.optString("thumbnailUrl"),
+                                durationSeconds = entry.optLong("durationSeconds", 0L),
+                                sourceLabel = entry.optString("sourceLabel", "YouTube")
+                            )
+                        )
+                    )
+                }
+            }
+            if (restoredItems.isEmpty()) return@launch
+            val activeId = saved.optString("activeItemId")
+                .takeIf { id -> restoredItems.any { it.queueItemId == id } }
+                ?: restoredItems.first().queueItemId
+            val restoredState = QueueState(
+                items = restoredItems,
+                activeItemId = activeId,
+                seedUri = saved.optString("seedUri"),
+                loadingRecommendations = false,
+                version = 1L
+            )
+            val position = saved.optLong("position", 0L).coerceAtLeast(0L)
+            val repeatMode = saved.optInt("repeatMode", Player.REPEAT_MODE_OFF)
+                .coerceIn(Player.REPEAT_MODE_OFF, Player.REPEAT_MODE_ALL)
+            val shuffle = saved.optBoolean("shuffle", false)
+
+            withContext(Dispatchers.Main.immediate) {
+                if (state.items.isEmpty()) {
+                    QueueCoordinator.publishState(restoredState)
+                    QueueCoordinator.publishRestoredPosition(position)
+                    player.repeatMode = repeatMode
+                    player.shuffleModeEnabled = shuffle
+                    refreshNotificationLayout()
+                }
+            }
+        }
+    }
+
+    private fun startPeriodicSaveLoop() {
+        periodicSaveJob?.cancel()
+        periodicSaveJob = serviceScope.launch {
+            while (isActive) {
+                delay(15_000L)
+                val player = exoPlayer ?: break
+                if (player.isPlaying) {
+                    schedulePersistState(immediate = true)
+                }
+            }
+        }
+    }
+
+    private fun stopPeriodicSaveLoop() {
+        periodicSaveJob?.cancel()
+        periodicSaveJob = null
     }
 
     private val sessionCallback = object : MediaSession.Callback {
@@ -232,201 +1009,200 @@ class MusicService : MediaSessionService() {
             customCommand: SessionCommand,
             args: Bundle
         ) = run {
-            val player = session.player
+            val player = exoPlayer ?: session.player
             when (customCommand.customAction) {
                 ACTION_REPEAT -> player.repeatMode = when (player.repeatMode) {
                     Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
                     Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
                     else -> Player.REPEAT_MODE_OFF
                 }
-                ACTION_FAVORITE -> toggleFavorite(player.currentMediaItem)
+                ACTION_FAVORITE -> toggleFavoriteCurrent()
             }
             refreshNotificationLayout()
             Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
         }
     }
 
-    private fun toggleFavorite(item: androidx.media3.common.MediaItem?) {
-        item ?: return
-        val metadata = item.mediaMetadata
-        val uri = item.mediaId.ifBlank { item.localConfiguration?.uri?.toString().orEmpty() }
-        if (uri.isBlank()) return
-        val preferences = getSharedPreferences("aeri_player", MODE_PRIVATE)
-        val existing = runCatching {
-            JSONArray(preferences.getString(FAVORITES_KEY, "[]") ?: "[]")
-        }.getOrDefault(JSONArray())
-        val updated = JSONArray()
-        var removed = false
-        for (index in 0 until existing.length()) {
-            val entry = existing.optJSONObject(index) ?: continue
-            if (entry.optString("uri") == uri && !removed) {
-                removed = true
-            } else {
-                updated.put(entry)
+    private val playerListener = object : Player.Listener {
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            if (mediaItem != null && mediaItem.mediaId != state.activeItemId) {
+                val updated = QueueReducer.setActiveById(state, mediaItem.mediaId)
+                updateQueue(updated)
+                currentVideoMode = false
+                failedProvidersByItemId.remove(mediaItem.mediaId)
+                preloadedNextItemId = null
+                // Trim the previously played item out of ExoPlayer so at most [active, next] remain.
+                val player = exoPlayer
+                if (player != null && player.currentMediaItemIndex > 0) {
+                    player.removeMediaItems(0, player.currentMediaItemIndex)
+                }
+                replenishRecommendationsIfNeeded()
+                reconcilePreloadedNext(forceRefresh = true)
             }
+            refreshNotificationLayout()
+            schedulePersistState(immediate = false)
         }
-        if (!removed) {
-            val artwork = metadata.artworkUri?.toString().orEmpty()
-            updated.put(
-                JSONObject()
-                    .put("title", metadata.title?.toString().orEmpty().ifBlank { "Audio" })
-                    .put("artist", metadata.artist?.toString().orEmpty().ifBlank { "Unknown artist" })
-                    .put("uri", uri)
-                    .put("thumbnailUrl", artwork)
-                    .put("durationSeconds", 0L)
-                    .put("viewCount", -1L)
-                    .put("likeCount", -1L)
-                    .put("uploadDate", "")
-                    .put("description", "")
-                    .put("uploaderUrl", "")
-                    .put("uploaderVerified", false)
-                    .put("sourceLabel", metadata.albumTitle?.toString().orEmpty().ifBlank { "YouTube" })
-            )
+
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            if (isPlaying) {
+                QueueCoordinator.publishStatus("Playing")
+                startPeriodicSaveLoop()
+            } else {
+                stopPeriodicSaveLoop()
+            }
+            refreshNotificationLayout()
+            schedulePersistState(immediate = false)
         }
-        preferences.edit().putString(FAVORITES_KEY, updated.toString()).apply()
+
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            refreshNotificationLayout()
+            schedulePersistState(immediate = false)
+        }
+
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            val player = exoPlayer ?: return
+            when (playbackState) {
+                Player.STATE_BUFFERING -> QueueCoordinator.publishStatus("Buffering audio…")
+                Player.STATE_ENDED -> {
+                    if (player.repeatMode == Player.REPEAT_MODE_ONE) {
+                        player.seekTo(0L)
+                        player.play()
+                    } else if (state.activeIndex < state.items.lastIndex || player.repeatMode == Player.REPEAT_MODE_ALL) {
+                        skipNext()
+                    }
+                }
+            }
+            schedulePersistState(immediate = false)
+        }
+
+        override fun onRepeatModeChanged(repeatMode: Int) {
+            refreshNotificationLayout()
+            schedulePersistState(immediate = false)
+        }
+
+        override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
+            schedulePersistState(immediate = false)
+        }
+
+        override fun onPlayerError(error: PlaybackException) {
+            val player = exoPlayer ?: return
+            handlePlaybackError(player, error)
+        }
     }
 
-    @OptIn(UnstableApi::class)
     override fun onCreate() {
         super.onCreate()
+        QueueCoordinator.attach(this)
 
+        val defaultHeaders = mapOf(
+            "User-Agent" to NewPipeSource.USER_AGENT,
+            "Referer" to "https://www.youtube.com/",
+            "Origin" to "https://www.youtube.com"
+        )
         val upstreamFactory = DefaultHttpDataSource.Factory()
             .setUserAgent(NewPipeSource.USER_AGENT)
-            .setConnectTimeoutMs(15_000)
-            .setReadTimeoutMs(30_000)
-            .setDefaultRequestProperties(
-                mapOf(
-                    "Referer" to "https://www.youtube.com/",
-                    "Origin" to "https://www.youtube.com"
-                )
-            )
+            .setConnectTimeoutMs(10_000)
+            .setReadTimeoutMs(20_000)
+            .setDefaultRequestProperties(defaultHeaders)
             .setAllowCrossProtocolRedirects(true)
+
+        // Merge default headers with per-stream overrides instead of wiping defaults.
         val dataSourceFactory = ResolvingDataSource.Factory(upstreamFactory) { dataSpec ->
             if (dataSpec.uri.host.orEmpty().endsWith("googlevideo.com")) {
-                dataSpec.buildUpon()
-                    .setHttpRequestHeaders(PlaybackRequestHeaders.forStream(dataSpec.uri.toString()))
-                    .build()
+                val overrides = PlaybackRequestHeaders.forStream(dataSpec.uri.toString())
+                if (overrides.isNotEmpty()) {
+                    dataSpec.buildUpon()
+                        .setHttpRequestHeaders(defaultHeaders + overrides)
+                        .build()
+                } else {
+                    dataSpec
+                }
             } else {
                 dataSpec
             }
         }
-        // Keep recently played audio bytes on disk. This makes repeat listens and
-        // returning to already-buffered parts much faster; the LRU cap protects storage.
-        val cache = SimpleCache(
-            File(cacheDir, "auralis_audio_cache"),
-            LeastRecentlyUsedCacheEvictor(300L * 1024L * 1024L),
-            StandaloneDatabaseProvider(this)
-        )
-        audioCache = cache
+
+        // Safe process-wide LRU cache (128 MB cap) for repeat listens and instant scrubbing.
+        val cache = AudioCacheProvider.get(this)
         val cachedDataSourceFactory = CacheDataSource.Factory()
             .setCache(cache)
             .setUpstreamDataSourceFactory(dataSourceFactory)
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+
         val mediaSourceFactory = DefaultMediaSourceFactory(this)
             .setDataSourceFactory(cachedDataSourceFactory)
+
+        // Tuned for fast progressive audio startup and low-RAM stability on slow networks.
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                /* minBufferMs = */ 15_000,
+                /* maxBufferMs = */ 45_000,
+                /* bufferForPlaybackMs = */ 1_500,
+                /* bufferForPlaybackAfterRebufferMs = */ 3_000
+            )
+            .setBackBuffer(/* backBufferDurationMs = */ 10_000, /* retainBackBufferFromKeyframe = */ false)
+            .setTargetBufferBytes(12 * 1024 * 1024)
+            .setPrioritizeTimeOverSizeThresholds(true)
+            .build()
+
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
             .build()
 
-        val player = ExoPlayer.Builder(this)
+        val realPlayer = ExoPlayer.Builder(this)
             .setMediaSourceFactory(mediaSourceFactory)
-            .setAudioAttributes(audioAttributes, true)
+            .setLoadControl(loadControl)
+            .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ true)
             .setHandleAudioBecomingNoisy(true)
-            .setWakeMode(C.WAKE_MODE_LOCAL)
+            .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
+        exoPlayer = realPlayer
+        realPlayer.addListener(playerListener)
 
+        // Wrap ExoPlayer in a ForwardingPlayer so MediaSession / notification / Bluetooth
+        // Next & Previous buttons drive the unified QueueCoordinator seamlessly.
+        val sessionPlayer = object : ForwardingPlayer(realPlayer) {
+            override fun hasNextMediaItem(): Boolean {
+                val s = state
+                return s.items.isNotEmpty() &&
+                    (s.activeIndex < s.items.lastIndex || realPlayer.repeatMode == Player.REPEAT_MODE_ALL)
+            }
 
-        fun persistPlayerState() {
-            val playlist = JSONArray()
-            for (index in 0 until player.mediaItemCount) {
-                val item = player.getMediaItemAt(index)
-                val streamUri = item.localConfiguration?.uri?.toString().orEmpty()
-                if (streamUri.isBlank()) continue
-                val metadata = item.mediaMetadata
-                playlist.put(
-                    JSONObject()
-                        .put("mediaId", item.mediaId)
-                        .put("streamUri", streamUri)
-                        .put("title", metadata.title?.toString().orEmpty())
-                        .put("artist", metadata.artist?.toString().orEmpty())
-                        .put("album", metadata.albumTitle?.toString().orEmpty())
-                        .put("artwork", metadata.artworkUri?.toString().orEmpty())
-                )
+            override fun hasPreviousMediaItem(): Boolean {
+                val s = state
+                return s.items.isNotEmpty() && (s.activeIndex > 0 || realPlayer.currentPosition > 5_000L)
             }
-            if (playlist.length() == 0) return
-            val state = JSONObject()
-                .put("playlist", playlist)
-                .put("currentIndex", player.currentMediaItemIndex.coerceAtLeast(0))
-                .put("position", player.currentPosition.coerceAtLeast(0L))
-                .put("playWhenReady", player.playWhenReady)
-                .put("repeatMode", player.repeatMode)
-                .put("shuffle", player.shuffleModeEnabled)
-            getSharedPreferences("aeri_player", MODE_PRIVATE)
-                .edit().putString(PLAYER_STATE_KEY, state.toString()).apply()
-        }
 
-        player.addListener(object : Player.Listener {
-            override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) = persistPlayerState()
-            override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) {
-                persistPlayerState()
-                streamRetries.remove(mediaItem?.mediaId)
-                replenishQueue(player, mediaItem)
-            }
-            override fun onIsPlayingChanged(isPlaying: Boolean) = persistPlayerState()
-            override fun onPlaybackStateChanged(playbackState: Int) = persistPlayerState()
-            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) = persistPlayerState()
-            override fun onRepeatModeChanged(repeatMode: Int) = persistPlayerState()
-            override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) = persistPlayerState()
-            override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
-                retryFailedStream(player, error)
-            }
-        })
-        persistTask = object : Runnable {
-            override fun run() {
-                persistPlayerState()
-                stateHandler.postDelayed(this, 5_000L)
-            }
-        }.also { stateHandler.postDelayed(it, 5_000L) }
+            override fun getAvailableCommands(): Player.Commands =
+                super.getAvailableCommands().buildUpon()
+                    .add(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
+                    .add(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
+                    .add(Player.COMMAND_SEEK_TO_NEXT)
+                    .add(Player.COMMAND_SEEK_TO_PREVIOUS)
+                    .add(Player.COMMAND_PLAY_PAUSE)
+                    .build()
 
-        val savedState = runCatching {
-            JSONObject(getSharedPreferences("aeri_player", MODE_PRIVATE).getString(PLAYER_STATE_KEY, "{}") ?: "{}")
-        }.getOrDefault(JSONObject())
-        val savedPlaylist = savedState.optJSONArray("playlist") ?: JSONArray()
-        val restoredItems = buildList {
-            for (index in 0 until savedPlaylist.length()) {
-                val entry = savedPlaylist.optJSONObject(index) ?: continue
-                val uri = entry.optString("streamUri")
-                if (!(uri.startsWith("https://") || uri.startsWith("http://") ||
-                        uri.startsWith("file://") || uri.startsWith("content://"))) continue
-                add(
-                    androidx.media3.common.MediaItem.Builder()
-                        .setMediaId(entry.optString("mediaId", uri))
-                        .setUri(uri)
-                        .setMediaMetadata(
-                            androidx.media3.common.MediaMetadata.Builder()
-                                .setTitle(entry.optString("title", "Now playing"))
-                                .setArtist(entry.optString("artist", ""))
-                                .setAlbumTitle(entry.optString("album", "YouTube"))
-                                .apply {
-                                    entry.optString("artwork").takeIf { it.startsWith("http") }?.let {
-                                        setArtworkUri(android.net.Uri.parse(it))
-                                    }
-                                }
-                                .build()
-                        )
-                        .build()
-                )
+            override fun isCommandAvailable(command: Int): Boolean = when (command) {
+                Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
+                Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
+                Player.COMMAND_SEEK_TO_NEXT,
+                Player.COMMAND_SEEK_TO_PREVIOUS -> state.items.isNotEmpty()
+                else -> super.isCommandAvailable(command)
             }
-        }
-        if (restoredItems.isNotEmpty()) {
-            player.repeatMode = savedState.optInt("repeatMode", Player.REPEAT_MODE_OFF)
-                .coerceIn(Player.REPEAT_MODE_OFF, Player.REPEAT_MODE_ALL)
-            player.shuffleModeEnabled = savedState.optBoolean("shuffle", false)
-            val currentIndex = savedState.optInt("currentIndex", 0).coerceIn(0, restoredItems.lastIndex)
-            player.setMediaItems(restoredItems, currentIndex, savedState.optLong("position", 0L).coerceAtLeast(0L))
-            player.prepare()
-            if (savedState.optBoolean("playWhenReady", false)) player.play()
+
+            override fun play() {
+                if (realPlayer.currentMediaItem == null && state.activeItem != null) {
+                    resolveAndPlayActive(emptySet(), QueueCoordinator.restoredPositionMs.value)
+                } else {
+                    super.play()
+                }
+            }
+
+            override fun seekToNext() = skipNext()
+            override fun seekToNextMediaItem() = skipNext()
+            override fun seekToPrevious() = skipPrevious()
+            override fun seekToPreviousMediaItem() = skipPrevious()
         }
 
         val openPlayerIntent = Intent(this, MainActivity::class.java).apply {
@@ -439,63 +1215,45 @@ class MusicService : MediaSessionService() {
             openPlayerIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        mediaSession = MediaSession.Builder(this, player)
+        mediaSession = MediaSession.Builder(this, sessionPlayer)
             .setSessionActivity(sessionActivity)
             .setCallback(sessionCallback)
-            .setMediaButtonPreferences(notificationButtons(player))
+            .setMediaButtonPreferences(notificationButtons(realPlayer))
             .build()
 
-        player.addListener(object : Player.Listener {
-            override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) {
-                refreshNotificationLayout()
-                persistPlayerState()
-            }
-            override fun onIsPlayingChanged(isPlaying: Boolean) = refreshNotificationLayout()
-            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) = refreshNotificationLayout()
-            override fun onRepeatModeChanged(repeatMode: Int) = refreshNotificationLayout()
-        })
+        restoreMetadataOnlyState(realPlayer)
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? =
         mediaSession
 
-    override fun onDestroy() {
-        persistTask?.let { stateHandler.removeCallbacks(it) }
-        serviceScope.cancel()
-        mediaSession?.run {
-            val activePlayer = player
-            val playlist = JSONArray()
-            for (index in 0 until activePlayer.mediaItemCount) {
-                val item = activePlayer.getMediaItemAt(index)
-                val uri = item.localConfiguration?.uri?.toString().orEmpty()
-                if (uri.isBlank()) continue
-                playlist.put(
-                    JSONObject()
-                        .put("mediaId", item.mediaId)
-                        .put("streamUri", uri)
-                        .put("title", item.mediaMetadata.title?.toString().orEmpty())
-                        .put("artist", item.mediaMetadata.artist?.toString().orEmpty())
-                        .put("album", item.mediaMetadata.albumTitle?.toString().orEmpty())
-                        .put("artwork", item.mediaMetadata.artworkUri?.toString().orEmpty())
-                )
-            }
-            if (playlist.length() > 0) {
-                val state = JSONObject()
-                    .put("playlist", playlist)
-                    .put("currentIndex", activePlayer.currentMediaItemIndex.coerceAtLeast(0))
-                    .put("position", activePlayer.currentPosition.coerceAtLeast(0L))
-                    .put("playWhenReady", activePlayer.playWhenReady)
-                    .put("repeatMode", activePlayer.repeatMode)
-                    .put("shuffle", activePlayer.shuffleModeEnabled)
-                getSharedPreferences("aeri_player", MODE_PRIVATE)
-                    .edit().putString(PLAYER_STATE_KEY, state.toString()).apply()
-            }
-            activePlayer.release()
-            release()
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        val player = exoPlayer
+        if (player == null || !player.playWhenReady || state.items.isEmpty() || player.playbackState == Player.STATE_ENDED) {
+            stopSelf()
         }
+    }
+
+    override fun onDestroy() {
+        stopPeriodicSaveLoop()
+        cancelBackgroundJobs()
+        persistDebounceJob?.cancel()
+        exoPlayer?.let { player ->
+            val snapshot = captureStateSnapshot(player)
+            if (snapshot != null) {
+                getSharedPreferences(PREFS_NAME_SERVICE, MODE_PRIVATE)
+                    .edit()
+                    .putString(PLAYER_STATE_KEY, snapshot.json)
+                    .apply()
+            }
+            player.removeListener(playerListener)
+        }
+        serviceScope.cancel()
+        mediaSession?.release()
         mediaSession = null
-        audioCache?.release()
-        audioCache = null
+        exoPlayer?.release()
+        exoPlayer = null
+        QueueCoordinator.detach(this)
         super.onDestroy()
     }
 }
