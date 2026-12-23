@@ -27,10 +27,10 @@ object PlaylistStore {
     suspend fun ensureLoaded(context: Context) {
         if (loaded) return
         val appContext = context.applicationContext
-        val parsed = withContext(Dispatchers.IO) {
+        val parsed: List<UserPlaylist> = withContext(Dispatchers.IO) {
             runCatching {
                 val file = File(appContext.filesDir, FILE_NAME)
-                if (!file.exists() || !file.isFile) return@runCatching emptyList()
+                if (!file.exists() || !file.isFile) return@runCatching emptyList<UserPlaylist>()
                 val raw = file.inputStream().use {
                     ImportValidation.readUtf8Bounded(it, ImportValidation.MAX_JSON_BYTES, "playlist")
                 }

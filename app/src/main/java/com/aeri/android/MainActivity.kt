@@ -1340,6 +1340,55 @@ fun AeriApp() {
         }
     }
 
+    fun runSpotifyImport(metadataProvider: suspend () -> SpotifyPlaylistMetadata) {
+        spotifyImportJob?.cancel()
+        spotifyError = ""
+        spotifyProgressText = "Fetching Spotify playlist…"
+        spotifyProgressFraction = 0f
+        spotifyImportJob = scope.launch {
+            try {
+                val meta = metadataProvider()
+                if (meta.tracks.isEmpty()) {
+                    spotifyError = "No valid tracks were found in that playlist."
+                    return@launch
+                }
+                spotifyProgressText = "Matching 0 / ${meta.tracks.size} tracks…"
+                val result = SpotifyPlaylistImporter.resolveToPlaylist(meta) { done, total, currentTitle ->
+                    val fraction = if (total > 0) done.toFloat() / total else 0f
+                    scope.launch(Dispatchers.Main) {
+                        spotifyProgressFraction = fraction
+                        spotifyProgressText = "Matching $done / $total · $currentTitle"
+                    }
+                }
+                if (result.matchedCount == 0) {
+                    spotifyError = "No playable matches were found for tracks in \"${meta.name}\"."
+                } else {
+                    // Atomic merge avoids clobbering playlist edits made while matching ran.
+                    PlaylistStore.update(context) { current ->
+                        PlaylistReducer.mergeImported(current, listOf(result.playlist))
+                    }
+                    showImportSpotifyDialog = false
+                    localNotice = buildString {
+                        append("Imported \"${result.playlist.name}\" (${result.matchedCount}/${result.totalCount} matched).")
+                        if (result.truncatedCount > 0) {
+                            append(" ${result.truncatedCount} extra tracks skipped (500-track limit).")
+                        }
+                    }
+                }
+            } catch (_: kotlinx.coroutines.CancellationException) {
+                spotifyError = "Import cancelled."
+            } catch (_: OutOfMemoryError) {
+                spotifyError = "This playlist is too large to import on this device."
+            } catch (error: Exception) {
+                spotifyError = error.message?.take(200) ?: "Spotify import failed."
+            } finally {
+                spotifyImportJob = null
+                spotifyProgressText = ""
+                spotifyProgressFraction = 0f
+            }
+        }
+    }
+
     val exportJsonLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")
     ) { uri ->
@@ -1496,55 +1545,6 @@ fun AeriApp() {
         if (playlist.tracks.isEmpty()) return
         playlist.tracks.forEach { QueueCoordinator.addUserTrack(it, playNext = false) }
         localNotice = "Added ${playlist.tracks.size} tracks from \"${playlist.name}\" to queue."
-    }
-
-    fun runSpotifyImport(metadataProvider: suspend () -> SpotifyPlaylistMetadata) {
-        spotifyImportJob?.cancel()
-        spotifyError = ""
-        spotifyProgressText = "Fetching Spotify playlist…"
-        spotifyProgressFraction = 0f
-        spotifyImportJob = scope.launch {
-            try {
-                val meta = metadataProvider()
-                if (meta.tracks.isEmpty()) {
-                    spotifyError = "No valid tracks were found in that playlist."
-                    return@launch
-                }
-                spotifyProgressText = "Matching 0 / ${meta.tracks.size} tracks…"
-                val result = SpotifyPlaylistImporter.resolveToPlaylist(meta) { done, total, currentTitle ->
-                    val fraction = if (total > 0) done.toFloat() / total else 0f
-                    scope.launch(Dispatchers.Main) {
-                        spotifyProgressFraction = fraction
-                        spotifyProgressText = "Matching $done / $total · $currentTitle"
-                    }
-                }
-                if (result.matchedCount == 0) {
-                    spotifyError = "No playable matches were found for tracks in \"${meta.name}\"."
-                } else {
-                    // Atomic merge avoids clobbering playlist edits made while matching ran.
-                    PlaylistStore.update(context) { current ->
-                        PlaylistReducer.mergeImported(current, listOf(result.playlist))
-                    }
-                    showImportSpotifyDialog = false
-                    localNotice = buildString {
-                        append("Imported \"${result.playlist.name}\" (${result.matchedCount}/${result.totalCount} matched).")
-                        if (result.truncatedCount > 0) {
-                            append(" ${result.truncatedCount} extra tracks skipped (500-track limit).")
-                        }
-                    }
-                }
-            } catch (_: kotlinx.coroutines.CancellationException) {
-                spotifyError = "Import cancelled."
-            } catch (_: OutOfMemoryError) {
-                spotifyError = "This playlist is too large to import on this device."
-            } catch (error: Exception) {
-                spotifyError = error.message?.take(200) ?: "Spotify import failed."
-            } finally {
-                spotifyImportJob = null
-                spotifyProgressText = ""
-                spotifyProgressFraction = 0f
-            }
-        }
     }
 
     val openPlaylist = remember(playlists, openPlaylistId) {
@@ -3650,26 +3650,30 @@ private fun PlayerTimeline(
                 .pointerInput(Unit) {
                     detectHorizontalDragGestures(
                         onDragStart = { offset ->
-                            if (latestDurationMs.value <= 0L) return@detectHorizontalDragGestures
-                            val fraction = (offset.x / barWidthPx).coerceIn(0f, 1f)
-                            dragProgress = fraction
-                            latestOnSeekStart.value()
-                            latestOnSeekChange.value(fraction)
+                            if (latestDurationMs.value > 0L) {
+                                val fraction = (offset.x / barWidthPx).coerceIn(0f, 1f)
+                                dragProgress = fraction
+                                latestOnSeekStart.value()
+                                latestOnSeekChange.value(fraction)
+                            }
                         },
                         onHorizontalDrag = { change, _ ->
-                            if (latestDurationMs.value <= 0L) return@detectHorizontalDragGestures
-                            change.consume()
-                            val fraction = (change.position.x / barWidthPx).coerceIn(0f, 1f)
-                            dragProgress = fraction
-                            latestOnSeekChange.value(fraction)
+                            if (latestDurationMs.value > 0L) {
+                                change.consume()
+                                val fraction = (change.position.x / barWidthPx).coerceIn(0f, 1f)
+                                dragProgress = fraction
+                                latestOnSeekChange.value(fraction)
+                            }
                         },
                         onDragEnd = {
-                            if (latestDurationMs.value <= 0L) return@detectHorizontalDragGestures
-                            latestOnSeekFinish.value(dragProgress)
+                            if (latestDurationMs.value > 0L) {
+                                latestOnSeekFinish.value(dragProgress)
+                            }
                         },
                         onDragCancel = {
-                            if (latestDurationMs.value <= 0L) return@detectHorizontalDragGestures
-                            latestOnSeekFinish.value(dragProgress)
+                            if (latestDurationMs.value > 0L) {
+                                latestOnSeekFinish.value(dragProgress)
+                            }
                         }
                     )
                 },
