@@ -25,6 +25,7 @@ import androidx.media3.session.MediaSessionService
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionResult
 import com.google.common.util.concurrent.Futures
+import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -332,50 +333,38 @@ class MusicService : MediaSessionService() {
     private fun notificationButtons(player: Player): List<CommandButton> {
         val activeTrack = state.currentTrack
         val favorite = FavoritesCache.isFavorite(this, activeTrack?.uri)
-        val repeatIcon = when (player.repeatMode) {
-            Player.REPEAT_MODE_ONE -> CommandButton.ICON_REPEAT_ONE
-            Player.REPEAT_MODE_ALL -> CommandButton.ICON_REPEAT_ALL
-            else -> CommandButton.ICON_REPEAT_OFF
+        val repeatIconRes = when (player.repeatMode) {
+            Player.REPEAT_MODE_ONE -> R.drawable.ic_auralis_repeat_one
+            Player.REPEAT_MODE_ALL -> R.drawable.ic_auralis_repeat_all
+            else -> R.drawable.ic_auralis_repeat_off
         }
         val repeatLabel = when (player.repeatMode) {
             Player.REPEAT_MODE_ONE -> "Repeat one"
             Player.REPEAT_MODE_ALL -> "Repeat all"
             else -> "Repeat off"
         }
-        val isPlayingOrPreparing = player.isPlaying || player.playWhenReady
 
+        // Media3 1.5.1 renders Previous, Play/Pause, and Next natively from ForwardingPlayer;
+        // expose Favorite and Repeat via custom layout actions using bundled vector icons.
         return listOf(
-            CommandButton.Builder(CommandButton.ICON_PREVIOUS)
-                .setDisplayName("Previous")
-                .setPlayerCommand(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
-                .setSlots(CommandButton.SLOT_BACK)
-                .build(),
-            CommandButton.Builder(if (isPlayingOrPreparing) CommandButton.ICON_PAUSE else CommandButton.ICON_PLAY)
-                .setDisplayName(if (isPlayingOrPreparing) "Pause" else "Play")
-                .setPlayerCommand(Player.COMMAND_PLAY_PAUSE)
-                .setSlots(CommandButton.SLOT_CENTRAL)
-                .build(),
-            CommandButton.Builder(CommandButton.ICON_NEXT)
-                .setDisplayName("Next")
-                .setPlayerCommand(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
-                .setSlots(CommandButton.SLOT_FORWARD)
-                .build(),
-            CommandButton.Builder(if (favorite) CommandButton.ICON_HEART_FILLED else CommandButton.ICON_HEART_UNFILLED)
+            CommandButton.Builder()
                 .setDisplayName(if (favorite) "Remove favourite" else "Add to favourites")
                 .setSessionCommand(command(ACTION_FAVORITE))
-                .setSlots(CommandButton.SLOT_OVERFLOW)
+                .setIconResId(if (favorite) R.drawable.ic_auralis_heart_filled else R.drawable.ic_auralis_heart_outline)
+                .setEnabled(true)
                 .build(),
-            CommandButton.Builder(repeatIcon)
+            CommandButton.Builder()
                 .setDisplayName(repeatLabel)
                 .setSessionCommand(command(ACTION_REPEAT))
-                .setSlots(CommandButton.SLOT_OVERFLOW)
+                .setIconResId(repeatIconRes)
+                .setEnabled(true)
                 .build()
         )
     }
 
     internal fun refreshNotificationLayout() {
         val player = exoPlayer ?: return
-        mediaSession?.setMediaButtonPreferences(notificationButtons(player))
+        mediaSession?.setCustomLayout(notificationButtons(player))
     }
 
     private suspend fun resolveTrackStream(
@@ -1035,6 +1024,7 @@ class MusicService : MediaSessionService() {
             }.build()
             return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
                 .setAvailableSessionCommands(commands)
+                .setCustomLayout(notificationButtons(session.player))
                 .build()
         }
 
@@ -1043,7 +1033,7 @@ class MusicService : MediaSessionService() {
             controller: MediaSession.ControllerInfo,
             customCommand: SessionCommand,
             args: Bundle
-        ) = run {
+        ): ListenableFuture<SessionResult> {
             val player = exoPlayer ?: session.player
             when (customCommand.customAction) {
                 ACTION_REPEAT -> player.repeatMode = when (player.repeatMode) {
@@ -1054,7 +1044,7 @@ class MusicService : MediaSessionService() {
                 ACTION_FAVORITE -> toggleFavoriteCurrent()
             }
             refreshNotificationLayout()
-            Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+            return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
         }
     }
 
@@ -1262,8 +1252,8 @@ class MusicService : MediaSessionService() {
         mediaSession = MediaSession.Builder(this, sessionPlayer)
             .setSessionActivity(sessionActivity)
             .setCallback(sessionCallback)
-            .setMediaButtonPreferences(notificationButtons(realPlayer))
             .build()
+            .also { it.setCustomLayout(notificationButtons(realPlayer)) }
 
         restoreMetadataOnlyState(realPlayer)
     }

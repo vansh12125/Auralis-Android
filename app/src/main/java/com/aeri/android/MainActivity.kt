@@ -210,7 +210,7 @@ private suspend fun fetchYouTubeSubtitleLyrics(
     val events = root.optJSONArray("events") ?: return@withContext null
 
     val noiseRegex = Regex("(?i)^[\\[(](?:music|applause|laughter|cheering|singing|instrumental|silence|intro|outro|beats?)[\\])]$")
-    val parsed = buildList {
+    val parsed = buildList<TimedLyric> {
         for (i in 0 until events.length()) {
             val ev = events.optJSONObject(i) ?: continue
             val startMs = ev.optLong("tStartMs", -1L)
@@ -376,14 +376,14 @@ private suspend fun fetchTrackLyrics(
 
     // 3) Third source: YouTube timed subtitles / captions (great for remixes, live, indie tracks)
     if (trackUri.isNotBlank()) {
-        fetchYouTubeSubtitleLyrics(trackUri, ::requestText)?.let {
+        fetchYouTubeSubtitleLyrics(trackUri) { url -> requestText(url) }?.let {
             lyricsCache.put(cacheKey, it)
             return@withContext it
         }
     }
 
     // 4) Fourth source: lyrics.ovh public plain-lyrics API
-    fetchLyricsOvh(artistCandidates, titleCandidates, ::requestText)?.let {
+    fetchLyricsOvh(artistCandidates, titleCandidates) { url -> requestText(url) }?.let {
         lyricsCache.put(cacheKey, it)
         return@withContext it
     }
