@@ -1,3 +1,22 @@
+## What's New in Auralis v0.3.4
+
+### Playlists & Imports
+- **Custom Playlists**: Create, rename, edit descriptions, duplicate, delete, reorder tracks (drag or move up/down), sort (title, artist, duration), filter within a playlist, and play/shuffle or add to queue.
+- **JSON Export & Import**: Export individual playlists or full backups as `.json`, share JSON directly, and import via file picker or pasted JSON.
+- **Spotify Import (Link & CSV)**: Import public Spotify playlists by link/URI/ID (no API key needed) or via Exportify `.csv` file picker / paste, with bounded 2-at-a-time track matching.
+- **Hardened Import Validation**: Added file-size caps (5 MB JSON / 4 MB CSV / 3 MB HTML), binary-file and null-byte rejection, URI/URL sanitization, deduplication, safe error handling across device audio, JSON, Spotify/CSV, and lyrics imports.
+
+### Playback, UI & Low-End Performance
+- **Low-RAM ExoPlayer Tuning**: Dynamic cache sizing (64 MB on low-RAM or low-storage devices, 128 MB standard), RAM-aware buffering, and playback-gated lazy preload that defers next-track buffering on low-RAM or metered/data-saver networks.
+- **Synced Lyrics View**: Dedicated lyrics button opening a full blurred album-art view with animated glowing synced lyrics and subtitle/external lyrics fallbacks.
+- **Mini-Player & Queue**: Swipe down on the mini-player to stop playback and clear the queue.
+- **Bug Fixes**: Fixed Kotlin build issues (`runSpotifyImport` ordering, `PlayerTimeline` gesture return labels, K2 type inference in `PlaylistStore`), `onTrimMemory` cleanup trigger, and main-thread state updates during Spotify imports.
+- **Tag:** v0.3.4
+- **Title:** Auralis v0.3.4
+- **APK:** Auralis-v0.3.4.apk
+
+---
+
 ## [0.3.1] - 2026-12-21
 
 ### Fixed
