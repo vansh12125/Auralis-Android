@@ -4,7 +4,9 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
+import android.os.Build
 import android.text.Html
+import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -36,6 +38,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FastForward
@@ -164,20 +167,34 @@ fun FullscreenVideoPlayer(
     var interactionTick by remember { mutableIntStateOf(0) }
     var seekFlashDir by remember { mutableIntStateOf(0) } // -1 back, +1 forward, 0 hidden
     var seekFlashTick by remember { mutableIntStateOf(0) }
+    var fillScreen by remember { mutableStateOf(false) } // false = exact 16:9 fit, true = edge-to-edge crop fill
 
-    // Rotate to sensor landscape & hide system bars while fullscreen video is open.
+    // Rotate to sensor landscape, extend into display cutout, & hide system bars while fullscreen video is open.
     DisposableEffect(activity, view) {
         val prevOrientation = activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         val prevKeepScreenOn = view.keepScreenOn
         view.keepScreenOn = true
         val window = activity?.window
+        val prevCutoutMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && window != null) {
+            window.attributes.layoutInDisplayCutoutMode
+        } else 0
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && window != null) {
+            val lp = window.attributes
+            lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            window.attributes = lp
+        }
         val controller = window?.let { WindowCompat.getInsetsController(it, view) }
         controller?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         controller?.hide(WindowInsetsCompat.Type.systemBars())
 
         onDispose {
             view.keepScreenOn = prevKeepScreenOn
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && window != null) {
+                val lp = window.attributes
+                lp.layoutInDisplayCutoutMode = prevCutoutMode
+                window.attributes = lp
+            }
             controller?.show(WindowInsetsCompat.Type.systemBars())
             activity?.requestedOrientation = prevOrientation
         }
@@ -242,13 +259,13 @@ fun FullscreenVideoPlayer(
                 )
             }
     ) {
-        // Decoupled video surface (zero audio reload or interruption!)
+        // Decoupled video surface: defaults to crisp exact 16:9 aspect-fit in horizontal fullscreen
         DecoupledVideoSurface(
             modifier = Modifier
                 .align(Alignment.Center)
                 .fillMaxSize(),
             videoAspect = videoAspect,
-            cropToFill = false
+            cropToFill = fillScreen
         )
 
         // Subtle video-only buffering indicator (audio keeps playing smoothly!)
@@ -413,6 +430,36 @@ fun FullscreenVideoPlayer(
                     }
 
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Surface(
+                            color = if (fillScreen) Color.White else Color.White.copy(alpha = 0.18f),
+                            shape = RoundedCornerShape(50),
+                            modifier = Modifier
+                                .height(36.dp)
+                                .clip(RoundedCornerShape(50))
+                                .clickable {
+                                    interactionTick++
+                                    fillScreen = !fillScreen
+                                }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.AspectRatio,
+                                    contentDescription = if (fillScreen) "Switch to 16:9 fit" else "Fill screen",
+                                    tint = if (fillScreen) Color(0xFF0E0E10) else Color.White,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = if (fillScreen) "Fill" else "16:9",
+                                    color = if (fillScreen) Color(0xFF0E0E10) else Color.White,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
                         MochyCircleIconButton(
                             icon = Icons.Default.FullscreenExit,
                             contentDescription = "Exit fullscreen",

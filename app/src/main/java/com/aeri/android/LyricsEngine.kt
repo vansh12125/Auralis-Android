@@ -62,10 +62,13 @@ data class LyricsResult(
  * Mochy-style multi-provider lyrics engine featuring:
  * - In-flight request deduplication (rapid skips cancel obsolete lookups cleanly)
  * - Script & Hindi/romanized-Hindi language detection + tiered scoring
- * - YouTube record-label/channel detection (falls back to title-only queries when uploader is a label)
- * - Wave 1 (parallel fast path): LyricsPlus/YouLyPlus (Apple/QQ/lrc.red word-synced), LRCLIB, BetterLyrics (TTML)
- * - Wave 2 (when Wave 1 lacks settled synced lyrics): NetEase Cloud Music, Kugou LRC, LyricsPlus title-only retry
- * - Last resort: YouTube timed captions -> lyrics.ovh
+ * - Real-artist resolution via JioSaavn & iTunes when YouTube uploader is a record label
+ *   (prevents LyricsPlus 400 / BetterLyrics 401 on blank artist queries!)
+ * - Wave 1 (parallel fast path): LyricsPlus/YouLyPlus (Apple/QQ/Deezer/lrc.red word & line JSON),
+ *   LRCLIB (synced LRC + enhanced word tags + plain), BetterLyrics (TTML word/line XML)
+ * - Wave 2 (when Wave 1 lacks settled synced lyrics): JioSaavn (Indian/Bollywood HTML lyrics),
+ *   NetEase Cloud Music (LRC w/ credit stripping), Kugou (Base64 LRC), LyricsPlus/LRCLIB resolved-artist retry
+ * - Last resort: YouTube timed captions (JSON3) -> lyrics.ovh (plain)
  * - Transient offline failures never poison the cache.
  */
 object LyricsEngine {
@@ -328,39 +331,63 @@ object LyricsEngine {
         val videoId = extractYouTubeVideoId(trackUri)
         val songScript = dominantScript("$title $artist")
         val primaryTitle = titleCandidates.firstOrNull().orEmpty()
-        val bestArtist = primaryArtist.ifBlank { artistCandidates.firstOrNull().orEmpty() }
-        val isLikelyLabel = labelChannelRegex.containsMatchIn(artist) || labelChannelRegex.containsMatchIn(cleanArtist)
+        val rawBestArtist = primaryArtist.ifBlank { artistCandidates.firstOrNull().orEmpty() }
+        val isLikelyLabel = rawBestArtist.isBlank() ||
+            labelChannelRegex.containsMatchIn(artist) ||
+            labelChannelRegex.containsMatchIn(cleanArtist)
 
         return@withContext lookupGate.withPermit {
             val candidates = mutableListOf<Candidate>()
 
-            // Wave 1 (parallel, fast): LyricsPlus (Apple/QQ word-synced), LRCLIB, BetterLyrics (cached TTML)
+            // Resolve real artist(s) + JioSaavn song ID upfront when uploader is a record label
+            // (so LyricsPlus & BetterLyrics never fail with 400/401 from an empty artist param!)
+            var saavnMeta: SaavnMatch? = null
+            var resolvedArtist = ""
+            if (isLikelyLabel && primaryTitle.isNotBlank()) {
+                val (sMeta, iArtist) = coroutineScope {
+                    val sDef = async(Dispatchers.IO) { resolveJioSaavnMatch(primaryTitle, durationSeconds) }
+                    val iDef = async(Dispatchers.IO) { resolveItunesArtist(primaryTitle, durationSeconds) }
+                    sDef.await() to iDef.await()
+                }
+                saavnMeta = sMeta
+                resolvedArtist = iArtist.ifBlank { sMeta?.primaryArtist.orEmpty() }
+            }
+
+            val waveArtist = when {
+                resolvedArtist.isNotBlank() -> resolvedArtist
+                !isLikelyLabel -> rawBestArtist
+                else -> ""
+            }
+            val waveArtists = buildList {
+                if (resolvedArtist.isNotBlank()) add(resolvedArtist)
+                saavnMeta?.primaryArtist?.takeIf { it.isNotBlank() && it !in this }?.let(::add)
+                artistCandidates.forEach { if (it.isNotBlank() && it !in this) add(it) }
+            }
+
+            // Wave 1 (parallel, fast): LyricsPlus (Apple/QQ/Deezer/lrc.red), LRCLIB, BetterLyrics (TTML)
             val wave1 = coroutineScope {
                 listOf(
                     async(Dispatchers.IO) {
-                        runProvider("LyricsPlus", order = 0) {
-                            fetchLyricsPlus(
-                                title = primaryTitle,
-                                artist = if (isLikelyLabel) "" else bestArtist,
-                                durationSeconds = durationSeconds
-                            ) ?: if (isLikelyLabel) {
-                                fetchLyricsPlus(primaryTitle, bestArtist, durationSeconds)
-                            } else null
-                        }
+                        if (waveArtist.isNotBlank()) {
+                            runProvider("LyricsPlus", order = 0) {
+                                fetchLyricsPlus(primaryTitle, waveArtist, durationSeconds)
+                                    ?: saavnMeta?.primaryArtist?.takeIf { it.isNotBlank() && !it.equals(waveArtist, ignoreCase = true) }?.let { alt ->
+                                        fetchLyricsPlus(primaryTitle, alt, durationSeconds)
+                                    }
+                            }
+                        } else null
                     },
                     async(Dispatchers.IO) {
                         runProvider("LRCLIB", order = 1) {
-                            fetchLrcLib(titleCandidates, artistCandidates, title, durationSeconds)
+                            fetchLrcLib(titleCandidates, waveArtists, title, durationSeconds)
                         }
                     },
                     async(Dispatchers.IO) {
-                        runProvider("BetterLyrics", order = 2) {
-                            fetchBetterLyrics(
-                                primaryTitle,
-                                if (isLikelyLabel) "" else bestArtist,
-                                durationSeconds
-                            )
-                        }
+                        if (waveArtist.isNotBlank()) {
+                            runProvider("BetterLyrics", order = 2) {
+                                fetchBetterLyrics(primaryTitle, waveArtist, durationSeconds)
+                            }
+                        } else null
                     }
                 ).awaitAll().filterNotNull()
             }
@@ -368,32 +395,39 @@ object LyricsEngine {
 
             var best = pickBest(songScript, candidates)
 
-            // Wave 2 (parallel fallback when Wave 1 didn't return a settled synced match in the song's script)
+            // Wave 2 (when Wave 1 lacks settled synced match): resolve artist if we hadn't yet + JioSaavn, NetEase, Kugou
             if (!isSettled(songScript, best)) {
+                if (saavnMeta == null && primaryTitle.isNotBlank()) {
+                    saavnMeta = resolveJioSaavnMatch(primaryTitle, durationSeconds)
+                }
+                val fallbackArtist = resolvedArtist
+                    .ifBlank { saavnMeta?.primaryArtist.orEmpty() }
+                    .ifBlank { rawBestArtist }
+
                 val wave2 = coroutineScope {
                     listOf(
                         async(Dispatchers.IO) {
-                            runProvider("NetEase", order = 3, isChineseSource = true) {
-                                fetchNetEase(
-                                    primaryTitle,
-                                    if (isLikelyLabel) "" else bestArtist,
-                                    durationSeconds
-                                )
+                            val meta = saavnMeta
+                            if (meta != null && meta.hasLyrics) {
+                                runProvider("JioSaavn", order = 3) {
+                                    fetchJioSaavnLyrics(meta.id)
+                                }
+                            } else null
+                        },
+                        async(Dispatchers.IO) {
+                            runProvider("NetEase", order = 4, isChineseSource = true) {
+                                fetchNetEase(primaryTitle, fallbackArtist, durationSeconds)
                             }
                         },
                         async(Dispatchers.IO) {
-                            runProvider("Kugou", order = 4, isChineseSource = true) {
-                                fetchKugou(
-                                    primaryTitle,
-                                    if (isLikelyLabel) "" else bestArtist,
-                                    durationSeconds
-                                )
+                            runProvider("Kugou", order = 5, isChineseSource = true) {
+                                fetchKugou(primaryTitle, fallbackArtist, durationSeconds)
                             }
                         },
                         async(Dispatchers.IO) {
-                            if (!isLikelyLabel && bestArtist.isNotBlank()) {
-                                runProvider("LyricsPlus", order = 5) {
-                                    fetchLyricsPlus(primaryTitle, "", durationSeconds)
+                            if (fallbackArtist.isNotBlank() && !fallbackArtist.equals(waveArtist, ignoreCase = true)) {
+                                runProvider("LyricsPlus", order = 6) {
+                                    fetchLyricsPlus(primaryTitle, fallbackArtist, durationSeconds)
                                 }
                             } else null
                         }
@@ -406,7 +440,7 @@ object LyricsEngine {
             // Wave 3 (last resort): YouTube timed captions from this exact video, then lyrics.ovh
             if (best == null || best.sync < SyncKind.LINE) {
                 val yt = if (!videoId.isNullOrBlank()) {
-                    runProvider("YouTubeCaptions", order = 6, isLastResort = true) {
+                    runProvider("YouTubeCaptions", order = 7, isLastResort = true) {
                         fetchYouTubeCaptions(trackUri)
                     }
                 } else null
@@ -417,8 +451,13 @@ object LyricsEngine {
             }
 
             if (best == null) {
-                val ovh = runProvider("lyrics.ovh", order = 7, isLastResort = true) {
-                    fetchLyricsOvh(artistCandidates, titleCandidates)
+                val ovhArtists = buildList {
+                    if (resolvedArtist.isNotBlank()) add(resolvedArtist)
+                    saavnMeta?.primaryArtist?.takeIf { it.isNotBlank() && it !in this }?.let(::add)
+                    artistCandidates.forEach { if (it.isNotBlank() && it !in this) add(it) }
+                }
+                val ovh = runProvider("lyrics.ovh", order = 8, isLastResort = true) {
+                    fetchLyricsOvh(ovhArtists, titleCandidates)
                 }
                 if (ovh != null) {
                     candidates += ovh
@@ -526,13 +565,89 @@ object LyricsEngine {
         }
     }
 
-    // ─── Provider 1: LyricsPlus / YouLyPlus (Apple/QQ/lrc.red word & line sync) ─
-    private fun fetchLyricsPlus(title: String, artist: String, durationSeconds: Long): Pair<LyricsResult, Boolean>? {
+    private data class SaavnMatch(val id: String, val primaryArtist: String, val hasLyrics: Boolean)
+
+    // Resolves the true singer/composer & lyrics ID from JioSaavn (essential for Bollywood / label-uploaded tracks)
+    private fun resolveJioSaavnMatch(title: String, durationSeconds: Long): SaavnMatch? {
         if (title.isBlank()) return null
+        val url = "https://www.jiosaavn.com/api.php?__call=search.getResults&q=${enc(title)}&p=1&n=5&_format=json&_marker=0&api_version=4&ctx=web6dot0"
+        val body = requestText(url) ?: return null
+        val results = runCatching { JSONObject(body).optJSONArray("results") }.getOrNull() ?: return null
+        if (results.length() == 0) return null
+
+        val wanted = normalize(title)
+        val best = (0 until results.length())
+            .mapNotNull { results.optJSONObject(it) }
+            .maxByOrNull { obj ->
+                val t = normalize(obj.optString("title"))
+                val hasL = obj.optJSONObject("more_info")?.optString("has_lyrics") == "true"
+                val dur = obj.optJSONObject("more_info")?.optString("duration")?.toLongOrNull() ?: 0L
+                var score = 0.0
+                if (t == wanted) score += 5.0
+                else if (wanted.length >= 3 && (t.contains(wanted) || wanted.contains(t))) score += 2.5
+                if (hasL) score += 1.2
+                if (durationSeconds > 0L && dur > 0L) {
+                    val diff = abs(dur - durationSeconds)
+                    score += when {
+                        diff <= 6L -> 2.0
+                        diff <= 20L -> 0.8
+                        diff > 60L -> -1.5
+                        else -> 0.0
+                    }
+                }
+                score
+            } ?: return null
+
+        val id = best.optString("id")
+        if (id.isBlank()) return null
+        val subtitle = best.optString("subtitle")
+        val primary = subtitle.substringBefore(" - ").substringBefore(",").trim()
+        val hasLyrics = best.optJSONObject("more_info")?.optString("has_lyrics") == "true"
+        return SaavnMatch(id = id, primaryArtist = primary, hasLyrics = hasLyrics)
+    }
+
+    // Resolves the true primary artist from iTunes Search API (global + Indian catalog)
+    private fun resolveItunesArtist(title: String, durationSeconds: Long): String {
+        if (title.isBlank()) return ""
+        val url = "https://itunes.apple.com/search?term=${enc(title)}&entity=song&limit=5"
+        val body = requestText(url) ?: return ""
+        val results = runCatching { JSONObject(body).optJSONArray("results") }.getOrNull() ?: return ""
+        if (results.length() == 0) return ""
+
+        val wanted = normalize(title)
+        val best = (0 until results.length())
+            .mapNotNull { results.optJSONObject(it) }
+            .maxByOrNull { obj ->
+                val t = normalize(cleanTitle(obj.optString("trackName")))
+                val durSec = obj.optLong("trackTimeMillis", 0L) / 1000L
+                var score = 0.0
+                if (t == wanted) score += 5.0
+                else if (wanted.length >= 3 && (t.contains(wanted) || wanted.contains(t))) score += 2.5
+                if (durationSeconds > 0L && durSec > 0L) {
+                    val diff = abs(durSec - durationSeconds)
+                    score += when {
+                        diff <= 6L -> 2.5
+                        diff <= 20L -> 1.0
+                        diff > 60L -> -1.5
+                        else -> 0.0
+                    }
+                }
+                score
+            } ?: return ""
+
+        return best.optString("artistName")
+            .substringBefore(",")
+            .substringBefore(" & ")
+            .trim()
+    }
+
+    // ─── Provider 1: LyricsPlus / YouLyPlus (Apple/QQ/Deezer/lrc.red JSON) ────
+    private fun fetchLyricsPlus(title: String, artist: String, durationSeconds: Long): Pair<LyricsResult, Boolean>? {
+        if (title.isBlank() || artist.isBlank()) return null
         val url = buildString {
             append("https://lyricsplus.binimum.org/v2/lyrics/get?title=")
             append(enc(title))
-            if (artist.isNotBlank()) append("&artist=").append(enc(artist))
+            append("&artist=").append(enc(artist))
             if (durationSeconds > 0L) append("&duration=").append(durationSeconds)
         }
         val body = requestText(url) ?: return null
@@ -545,27 +660,68 @@ object LyricsEngine {
         val sourceRaw = root.optJSONObject("metadata")?.optString("source").orEmpty()
             .ifBlank { "LyricsPlus" }
 
-        val lines = buildList<TimedLyric> {
+        val rawLines = buildList<TimedLyric> {
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
-                val timeMs = obj.optLong("time", -1L)
-                if (timeMs < 0L) continue
+                val timeMs = obj.optLong("time", 0L).coerceAtLeast(0L)
                 val text = obj.optString("text")
                     .replace(Regex("\\s+"), " ")
                     .trim()
                 if (text.isNotBlank()) add(TimedLyric(timeMs, text))
             }
-        }.sortedBy { it.timeMs }
+        }
+        if (rawLines.isEmpty()) return null
 
-        if (lines.isEmpty()) return null
+        val hasRealTiming = (type == "word" || type == "line") ||
+            rawLines.count { it.timeMs > 0L } >= 2
+        if (!hasRealTiming) {
+            return LyricsResult(
+                timedLines = emptyList(),
+                plainText = rawLines.joinToString("\n") { it.text },
+                sourceLabel = "$sourceRaw · Plain",
+                statusMessage = "Lyrics · $sourceRaw",
+                isSynced = false
+            ) to false
+        }
+
+        val sorted = rawLines.sortedBy { it.timeMs }
         val label = if (isWord) "$sourceRaw · Word" else "$sourceRaw · Synced"
         return LyricsResult(
-            timedLines = lines,
+            timedLines = sorted,
             plainText = "",
             sourceLabel = label,
             statusMessage = "Synced lyrics · $sourceRaw",
             isSynced = true
         ) to isWord
+    }
+
+    // ─── Provider 1a: JioSaavn (massive Indian / Bollywood HTML lyrics) ──────
+    private fun fetchJioSaavnLyrics(songId: String): Pair<LyricsResult, Boolean>? {
+        if (songId.isBlank()) return null
+        val url = "https://www.jiosaavn.com/api.php?__call=lyrics.getLyrics&lyrics_id=${enc(songId)}&ctx=web6dot0&api_version=4&_format=json&_marker=0"
+        val body = requestText(url) ?: return null
+        val raw = runCatching { JSONObject(body).optString("lyrics") }.getOrNull().orEmpty()
+        if (raw.isBlank()) return null
+        val plain = raw
+            .replace(Regex("(?i)<br\\s*/?>"), "\n")
+            .replace(htmlTagRegex, "")
+            .replace("&amp;", "&")
+            .replace("&quot;", "\"")
+            .replace("&#039;", "'")
+            .replace("&#39;", "'")
+            .replace("&apos;", "'")
+            .replace(Regex("\n{3,}"), "\n\n")
+            .lines()
+            .joinToString("\n") { it.trim() }
+            .trim()
+        if (plain.length < 24) return null
+        return LyricsResult(
+            timedLines = emptyList(),
+            plainText = plain,
+            sourceLabel = "JioSaavn · Lyrics",
+            statusMessage = "Lyrics · JioSaavn",
+            isSynced = false
+        ) to false
     }
 
     // ─── Provider 1b: NetEase Cloud Music (broad global + Indian catalog) ─────

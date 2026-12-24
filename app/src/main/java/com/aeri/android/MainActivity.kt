@@ -68,11 +68,15 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
@@ -3957,39 +3961,22 @@ private fun FullPlayerScreen(
         modifier = Modifier
             .fillMaxSize()
             .graphicsLayer { translationY = dragDismissOffset.value.coerceAtLeast(0f) }
-            .background(atmosphericTint)
+            .background(bottomTint)
     ) {
-        val heroHeight = (maxHeight * 0.57f).coerceIn(380.dp, 580.dp)
-        val heroFrac = (heroHeight / maxHeight).coerceIn(0.45f, 0.72f)
         val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
         val dockReserve = 78.dp
         val firstPageMinHeight = (maxHeight - dockReserve - navBarBottom).coerceAtLeast(520.dp)
+        val contentAnchorTop = (maxHeight * 0.44f).coerceIn(300.dp, 460.dp)
+        val scrollDim = (scrollState.value / 700f).coerceIn(0f, 0.34f)
         val vStalled = videoMode && (DecoupledVideoSession.loading || (DecoupledVideoSession.isStalled && playing))
         val vError = if (videoMode) DecoupledVideoSession.errorMessage else ""
         val vHasFrame = if (videoMode) DecoupledVideoSession.hasFrame else false
         val vAspect = if (videoMode) DecoupledVideoSession.aspectRatio.coerceIn(0.45f, 2.4f) else 16f / 9f
 
-        // Layer 0b: Seamless lower gradient wash starting strictly at heroFrac (zero seam ever!)
+        // Layer 1: TRUE full-screen 9:16 edge-to-edge background (top to bottom) for BOTH Video & Audio!
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        colorStops = arrayOf(
-                            0.0f to Color.Transparent,
-                            heroFrac to Color.Transparent,
-                            1.0f to bottomTint
-                        )
-                    )
-                )
-        )
-
-        // Layer 1: Full-bleed edge-to-edge hero (y = 0, behind status bar & controls) for BOTH Video and Audio
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(heroHeight)
-                .graphicsLayer { translationY = -(scrollState.value * 0.35f) }
                 .clipToBounds()
                 .background(atmosphericTint)
         ) {
@@ -4012,12 +3999,50 @@ private fun FullPlayerScreen(
                     )
                 }
 
-                // Decoupled muted TextureView center-cropped edge-to-edge (no black bars!)
+                // Live 9:16 full-screen video playing continuously behind the entire player!
                 DecoupledVideoSurface(
                     modifier = Modifier.fillMaxSize(),
                     videoAspect = vAspect,
                     cropToFill = true
                 )
+
+                // Soft frosted ambient blur glow fading gently over the lower half (live 9:16 video still moves beneath!)
+                if (track.thumbnailUrl.isNotBlank()) {
+                    val softReq = remember(track.thumbnailUrl) {
+                        ImageRequest.Builder(context)
+                            .data(track.thumbnailUrl)
+                            .size(48, 48)
+                            .crossfade(false)
+                            .memoryCachePolicy(CachePolicy.ENABLED)
+                            .diskCachePolicy(CachePolicy.ENABLED)
+                            .build()
+                    }
+                    AsyncImage(
+                        model = softReq,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                compositingStrategy = CompositingStrategy.Offscreen
+                                alpha = if (lowMemory) 0.22f else 0.30f
+                            }
+                            .drawWithContent {
+                                drawContent()
+                                drawRect(
+                                    brush = Brush.verticalGradient(
+                                        colorStops = arrayOf(
+                                            0.0f to Color.Transparent,
+                                            0.42f to Color.Transparent,
+                                            0.68f to Color.Black,
+                                            1.0f to Color.Black
+                                        )
+                                    ),
+                                    blendMode = BlendMode.DstIn
+                                )
+                            }
+                    )
+                }
             } else {
                 if (track.thumbnailUrl.isNotBlank()) {
                     val heroReq = remember(track.thumbnailUrl, lowMemory, largeArtwork) {
@@ -4030,6 +4055,7 @@ private fun FullPlayerScreen(
                             .diskCachePolicy(CachePolicy.ENABLED)
                             .build()
                     }
+                    // Sharp full-screen 9:16 album artwork
                     AsyncImage(
                         model = heroReq,
                         contentDescription = track.title,
@@ -4039,6 +4065,51 @@ private fun FullPlayerScreen(
                             .graphicsLayer {
                                 scaleX = artScale
                                 scaleY = artScale
+                            }
+                    )
+
+                    // Real GPU-blurred lower album layer (API 31+) or smooth downsampled fallback
+                    val blurReq = remember(track.thumbnailUrl, lowMemory) {
+                        val useRealBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !lowMemory
+                        val dim = if (useRealBlur) 480 else 48
+                        ImageRequest.Builder(context)
+                            .data(track.thumbnailUrl)
+                            .size(dim, dim)
+                            .crossfade(false)
+                            .memoryCachePolicy(CachePolicy.ENABLED)
+                            .diskCachePolicy(CachePolicy.ENABLED)
+                            .build()
+                    }
+                    val blurModifier = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !lowMemory) {
+                        Modifier.blur(40.dp)
+                    } else {
+                        Modifier
+                    }
+                    AsyncImage(
+                        model = blurReq,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .then(blurModifier)
+                            .graphicsLayer {
+                                compositingStrategy = CompositingStrategy.Offscreen
+                                scaleX = artScale
+                                scaleY = artScale
+                            }
+                            .drawWithContent {
+                                drawContent()
+                                drawRect(
+                                    brush = Brush.verticalGradient(
+                                        colorStops = arrayOf(
+                                            0.0f to Color.Transparent,
+                                            0.40f to Color.Transparent,
+                                            0.68f to Color.Black,
+                                            1.0f to Color.Black
+                                        )
+                                    ),
+                                    blendMode = BlendMode.DstIn
+                                )
                             }
                     )
                 } else {
@@ -4056,20 +4127,20 @@ private fun FullPlayerScreen(
                 }
             }
 
-            // Seamless top dark scrim + silky bottom fade dissolving identically into atmosphericTint
+            // Layer 1b: Silky frosted atmospheric scrim — clear top 9:16 subject, lush translucent lower controls zone
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(
                         Brush.verticalGradient(
                             colorStops = arrayOf(
-                                0.0f to Color.Black.copy(alpha = 0.40f),
-                                0.16f to Color.Transparent,
-                                0.52f to Color.Transparent,
-                                0.70f to atmosphericTint.copy(alpha = 0.40f),
-                                0.84f to atmosphericTint.copy(alpha = 0.84f),
-                                0.94f to atmosphericTint,
-                                1.0f to atmosphericTint
+                                0.0f to Color.Black.copy(alpha = 0.36f),
+                                0.15f to Color.Transparent,
+                                0.42f to Color.Transparent,
+                                0.58f to atmosphericTint.copy(alpha = (0.34f + scrollDim).coerceAtMost(0.92f)),
+                                0.74f to atmosphericTint.copy(alpha = (0.62f + scrollDim * 0.6f).coerceAtMost(0.94f)),
+                                0.88f to bottomTint.copy(alpha = (0.78f + scrollDim * 0.4f).coerceAtMost(0.95f)),
+                                1.0f to bottomTint.copy(alpha = (0.86f + scrollDim * 0.2f).coerceAtMost(0.96f))
                             )
                         )
                     )
@@ -4094,9 +4165,9 @@ private fun FullPlayerScreen(
                         .heightIn(min = firstPageMinHeight),
                     verticalArrangement = Arrangement.SpaceBetween
                 ) {
-                    // Top block: Hero overlap + Metadata + Seekbar
+                    // Top block: Clear 9:16 subject window + Metadata + Seekbar over frosted blur zone
                     Column(modifier = Modifier.fillMaxWidth()) {
-                        Spacer(Modifier.height(heroHeight * 0.69f))
+                        Spacer(Modifier.height(contentAnchorTop))
 
                         // Metadata row (Title + Format badge + Heart + Share)
                         Row(
