@@ -1,9 +1,14 @@
 package com.aeri.android
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -41,14 +46,30 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -56,6 +77,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /**
  * Shared Mochy Music visual design system:
@@ -212,6 +237,8 @@ fun MochyPillSearchField(
 
 /**
  * Floating rounded pill bottom navigation dock (icon-only, 4 tabs: Home, Search, Library, Settings).
+ * Supports both instant tap AND Mochy-style horizontal drag/swipe across the pill with
+ * spring-stretched indicator edges rendered purely in `drawBehind` (zero drag recompositions).
  */
 @Composable
 fun MochyBottomNavBar(
@@ -219,6 +246,38 @@ fun MochyBottomNavBar(
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val tabCount = 4
+    val safeSelected = selectedIndex.coerceIn(0, tabCount - 1)
+    val latestOnSelect = rememberUpdatedState(onSelect)
+    val latestSelected = rememberUpdatedState(safeSelected)
+    val haptics = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+
+    val leadPos = remember { Animatable(safeSelected.toFloat()) }
+    val trailPos = remember { Animatable(safeSelected.toFloat()) }
+    val lift = remember { Animatable(0f) }
+    var lastHapticTab by remember { mutableIntStateOf(safeSelected) }
+    var draggingTab by remember { mutableIntStateOf(-1) }
+
+    val leadSpring = remember { spring<Float>(dampingRatio = 0.78f, stiffness = 520f) }
+    val trailSpring = remember { spring<Float>(dampingRatio = 0.86f, stiffness = 300f) }
+
+    LaunchedEffect(safeSelected) {
+        if (draggingTab >= 0) return@LaunchedEffect
+        val target = safeSelected.toFloat()
+        val mid = (leadPos.value + trailPos.value) / 2f
+        val movingRight = target >= mid
+        coroutineScope {
+            if (movingRight) {
+                launch { leadPos.animateTo(target, leadSpring) }
+                launch { trailPos.animateTo(target, trailSpring) }
+            } else {
+                launch { trailPos.animateTo(target, leadSpring) }
+                launch { leadPos.animateTo(target, trailSpring) }
+            }
+        }
+    }
+
     Surface(
         color = MochyColors.DockBg,
         shape = RoundedCornerShape(32.dp),
@@ -229,36 +288,119 @@ fun MochyBottomNavBar(
             .padding(horizontal = 16.dp)
             .height(60.dp)
     ) {
-        Row(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 6.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceEvenly
-        ) {
-            val items = listOf(
-                Triple(Icons.Filled.Home, Icons.Outlined.Home, "Home"),
-                Triple(Icons.Filled.Search, Icons.Filled.Search, "Search"),
-                Triple(Icons.Filled.LibraryMusic, Icons.Outlined.LibraryMusic, "Library"),
-                Triple(Icons.Filled.Settings, Icons.Outlined.Settings, "Settings")
-            )
-            items.forEachIndexed { index, (activeIcon, inactiveIcon, desc) ->
-                val selected = selectedIndex == index
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .clip(RoundedCornerShape(26.dp))
-                        .background(if (selected) MochyColors.PillActive else Color.Transparent)
-                        .clickable { onSelect(index) },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = if (selected) activeIcon else inactiveIcon,
-                        contentDescription = desc,
-                        tint = if (selected) Color.White else MochyColors.TextSecondary,
-                        modifier = Modifier.size(24.dp)
+                .padding(horizontal = 6.dp, vertical = 6.dp)
+                .pointerInput(tabCount) {
+                    val slop = viewConfiguration.touchSlop
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val width = size.width.toFloat().coerceAtLeast(1f)
+                        val slotW = width / tabCount.toFloat()
+                        fun indexAt(x: Float): Int = (x / slotW).toInt().coerceIn(0, tabCount - 1)
+                        fun fracAt(x: Float): Float = ((x - slotW / 2f) / slotW).coerceIn(0f, (tabCount - 1).toFloat())
+
+                        var totalDx = 0f
+                        var isDragging = false
+                        var targetTab = indexAt(down.position.x)
+                        lastHapticTab = latestSelected.value
+
+                        scope.launch { lift.animateTo(0.45f, spring(stiffness = 600f)) }
+
+                        try {
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                if (!change.pressed) {
+                                    // Released finger: pick destination tab & snap spring pill cleanly.
+                                    val finalTab = if (isDragging) targetTab else indexAt(change.position.x)
+                                    draggingTab = -1
+                                    if (finalTab != latestSelected.value) {
+                                        latestOnSelect.value(finalTab)
+                                    }
+                                    val target = finalTab.toFloat()
+                                    scope.launch {
+                                        lift.animateTo(0f, spring(stiffness = 480f))
+                                    }
+                                    scope.launch {
+                                        launch { leadPos.animateTo(target, leadSpring) }
+                                        launch { trailPos.animateTo(target, trailSpring) }
+                                    }
+                                    break
+                                }
+                                val delta = change.positionChange()
+                                totalDx += delta.x
+                                if (!isDragging && abs(totalDx) > slop) {
+                                    isDragging = true
+                                    scope.launch { lift.animateTo(1f, spring(stiffness = 500f)) }
+                                }
+                                if (isDragging) {
+                                    change.consume()
+                                    val frac = fracAt(change.position.x)
+                                    targetTab = frac.roundToInt().coerceIn(0, tabCount - 1)
+                                    draggingTab = targetTab
+                                    scope.launch {
+                                        leadPos.snapTo(frac)
+                                        trailPos.snapTo(frac)
+                                    }
+                                    if (targetTab != lastHapticTab) {
+                                        lastHapticTab = targetTab
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        latestOnSelect.value(targetTab)
+                                    }
+                                }
+                            }
+                        } finally {
+                            draggingTab = -1
+                            scope.launch { lift.animateTo(0f, spring(stiffness = 480f)) }
+                        }
+                    }
+                }
+                .drawBehind {
+                    val slotW = size.width / tabCount.toFloat()
+                    val leftEdge = minOf(leadPos.value, trailPos.value)
+                    val rightEdge = maxOf(leadPos.value, trailPos.value)
+                    val grow = lift.value * 2.5.dp.toPx()
+                    val rectLeft = (leftEdge * slotW - grow).coerceAtLeast(0f)
+                    val rectRight = ((rightEdge + 1f) * slotW + grow).coerceAtMost(size.width)
+                    val rectW = (rectRight - rectLeft).coerceAtLeast(slotW * 0.6f)
+                    val pillColor = MochyColors.PillActive.copy(alpha = (0.94f + 0.06f * lift.value).coerceAtMost(1f))
+                    drawRoundRect(
+                        color = pillColor,
+                        topLeft = Offset(rectLeft, -grow * 0.35f),
+                        size = Size(rectW, size.height + grow * 0.7f),
+                        cornerRadius = CornerRadius(size.height / 2f + grow)
                     )
+                }
+        ) {
+            Row(
+                modifier = Modifier.fillMaxSize(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceEvenly
+            ) {
+                val items = listOf(
+                    Triple(Icons.Filled.Home, Icons.Outlined.Home, "Home"),
+                    Triple(Icons.Filled.Search, Icons.Filled.Search, "Search"),
+                    Triple(Icons.Filled.LibraryMusic, Icons.Outlined.LibraryMusic, "Library"),
+                    Triple(Icons.Filled.Settings, Icons.Outlined.Settings, "Settings")
+                )
+                val visualActive = if (draggingTab >= 0) draggingTab else safeSelected
+                items.forEachIndexed { index, (activeIcon, inactiveIcon, desc) ->
+                    val selected = visualActive == index
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = if (selected) activeIcon else inactiveIcon,
+                            contentDescription = desc,
+                            tint = if (selected) Color.White else MochyColors.TextSecondary,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
                 }
             }
         }

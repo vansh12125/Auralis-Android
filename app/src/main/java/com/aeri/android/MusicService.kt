@@ -70,6 +70,12 @@ object QueueCoordinator {
     private val _isResolving = MutableStateFlow(false)
     val isResolving: StateFlow<Boolean> = _isResolving.asStateFlow()
 
+    private val _videoMode = MutableStateFlow(false)
+    val videoMode: StateFlow<Boolean> = _videoMode.asStateFlow()
+
+    private val _isLoadingVideo = MutableStateFlow(false)
+    val isLoadingVideo: StateFlow<Boolean> = _isLoadingVideo.asStateFlow()
+
     private val _restoredPositionMs = MutableStateFlow(0L)
     val restoredPositionMs: StateFlow<Long> = _restoredPositionMs.asStateFlow()
 
@@ -96,6 +102,14 @@ object QueueCoordinator {
 
     internal fun publishResolving(resolving: Boolean) {
         _isResolving.value = resolving
+    }
+
+    internal fun publishVideoMode(enabled: Boolean) {
+        _videoMode.value = enabled
+    }
+
+    internal fun publishLoadingVideo(loading: Boolean) {
+        _isLoadingVideo.value = loading
     }
 
     internal fun publishRestoredPosition(positionMs: Long) {
@@ -224,6 +238,7 @@ class MusicService : MediaSessionService() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private var activeResolveJob: Job? = null
+    private var videoResolveJob: Job? = null
     private var preloadNextJob: Job? = null
     private var recommendationsJob: Job? = null
     private var persistDebounceJob: Job? = null
@@ -338,11 +353,17 @@ class MusicService : MediaSessionService() {
                 }
             }
             .build()
+        val cleanUri = chosenUri.substringBefore('?')
         val mime = if (useVideo && track.videoUrl.isNotBlank()) {
-            null
+            when {
+                cleanUri.endsWith(".m3u8", ignoreCase = true) -> MimeTypes.APPLICATION_M3U8
+                cleanUri.endsWith(".mp4", ignoreCase = true) -> MimeTypes.VIDEO_MP4
+                cleanUri.endsWith(".webm", ignoreCase = true) -> MimeTypes.VIDEO_WEBM
+                else -> null
+            }
         } else {
             track.audioMimeType.takeIf { it.isNotBlank() }
-                ?: if (chosenUri.substringBefore('?').endsWith(".m3u8", ignoreCase = true)) {
+                ?: if (cleanUri.endsWith(".m3u8", ignoreCase = true)) {
                     MimeTypes.APPLICATION_M3U8
                 } else null
         }
@@ -395,6 +416,10 @@ class MusicService : MediaSessionService() {
         track: AeriTrack,
         excludedProviders: Set<String> = emptySet()
     ): AeriTrack {
+        val liteMode = runCatching {
+            getSharedPreferences(PREFS_NAME_SERVICE, MODE_PRIVATE).getBoolean("lite_mode", false)
+        }.getOrDefault(false)
+        NetworkVideoPolicy.refresh(this, liteModeOverride = liteMode)
         val ref = onlineTrackReference(track.uri)
         if (ref != null) {
             val resolved = if (ref.first == 1) {
@@ -523,6 +548,8 @@ class MusicService : MediaSessionService() {
         persistDebounceJob?.cancel()
         cancelBackgroundJobs()
         currentVideoMode = false
+        QueueCoordinator.publishVideoMode(false)
+        QueueCoordinator.publishLoadingVideo(false)
         failedProvidersByItemId.clear()
         exoPlayer?.let { player ->
             player.playWhenReady = false
@@ -550,21 +577,81 @@ class MusicService : MediaSessionService() {
         if (player.isPlaying) player.pause() else player.play()
     }
 
+    private fun switchActiveMediaMode(active: QueueItem, useVideo: Boolean) {
+        val player = exoPlayer ?: return
+        val resumeAt = player.currentPosition.coerceAtLeast(0L)
+        val shouldPlay = player.playWhenReady || player.isPlaying
+        currentVideoMode = useVideo
+        QueueCoordinator.publishVideoMode(useVideo)
+        player.replaceMediaItem(
+            player.currentMediaItemIndex.coerceAtLeast(0),
+            buildMediaItem(active, useVideo)
+        )
+        player.seekTo(resumeAt)
+        player.prepare()
+        if (shouldPlay) player.play()
+    }
+
     internal fun toggleVideoMode(): Boolean {
         val player = exoPlayer ?: return false
         val active = state.activeItem ?: return false
-        if (active.track.videoUrl.isBlank()) {
-            QueueCoordinator.emitNotice("A video stream is not available for this track.")
+        val liteMode = runCatching {
+            getSharedPreferences(PREFS_NAME_SERVICE, MODE_PRIVATE).getBoolean("lite_mode", false)
+        }.getOrDefault(false)
+        NetworkVideoPolicy.refresh(this, liteModeOverride = liteMode)
+
+        // Turning video off: switch back instantaneously to crisp audio stream.
+        if (currentVideoMode) {
+            videoResolveJob?.cancel()
+            QueueCoordinator.publishLoadingVideo(false)
+            switchActiveMediaMode(active, useVideo = false)
             return false
         }
-        val resumeAt = player.currentPosition.coerceAtLeast(0L)
-        val wasPlaying = player.isPlaying
-        currentVideoMode = !currentVideoMode
-        player.replaceMediaItem(player.currentMediaItemIndex.coerceAtLeast(0), buildMediaItem(active, currentVideoMode))
-        player.seekTo(resumeAt)
-        player.prepare()
-        if (wasPlaying) player.play()
-        return currentVideoMode
+
+        // Fast path: adaptive video URL already resolved for this track.
+        if (active.track.videoUrl.isNotBlank()) {
+            switchActiveMediaMode(active, useVideo = true)
+            QueueCoordinator.emitNotice("Playing video (${NetworkVideoPolicy.qualityLabel} adaptive)")
+            return true
+        }
+
+        // On-demand path: resolve optimal muxed video stream via NewPipe / InnerTubeX.
+        val ref = onlineTrackReference(active.track.uri)
+        if (ref == null || ref.first != 0) {
+            QueueCoordinator.emitNotice("Video is not available for this track.")
+            return false
+        }
+        videoResolveJob?.cancel()
+        QueueCoordinator.publishLoadingVideo(true)
+        val targetItemId = active.queueItemId
+        videoResolveJob = serviceScope.launch {
+            try {
+                val url = runCatching { NewPipeSource.resolveVideoOnlyUrl(ref.second) }
+                    .getOrNull()
+                    .takeIf { !it.isNullOrBlank() }
+                    ?: runCatching { InnerTubePlaybackSource.resolveVideoUrl(ref.second) }
+                        .getOrNull()
+                        .orEmpty()
+                if (state.activeItemId != targetItemId) return@launch
+                if (url.isBlank()) {
+                    QueueCoordinator.emitNotice("Could not load video for this track.")
+                    return@launch
+                }
+                val latestItem = state.activeItem ?: return@launch
+                val updatedTrack = latestItem.track.copy(videoUrl = url)
+                val updatedItem = latestItem.copy(track = updatedTrack)
+                updateQueue(QueueReducer.updateTrack(state, targetItemId, updatedTrack))
+                if (player.currentMediaItem != null) {
+                    switchActiveMediaMode(updatedItem, useVideo = true)
+                    QueueCoordinator.emitNotice("Playing video (${NetworkVideoPolicy.qualityLabel} adaptive)")
+                }
+            } finally {
+                if (state.activeItemId == targetItemId) {
+                    QueueCoordinator.publishLoadingVideo(false)
+                }
+            }
+        }
+        return false
     }
 
     internal fun skipNext() {
@@ -614,6 +701,7 @@ class MusicService : MediaSessionService() {
 
     private fun cancelBackgroundJobs() {
         activeResolveJob?.cancel()
+        videoResolveJob?.cancel()
         preloadNextJob?.cancel()
         recommendationsJob?.cancel()
         preloadedNextItemId = null
@@ -628,9 +716,12 @@ class MusicService : MediaSessionService() {
         val activeItem = state.activeItem ?: return
 
         activeResolveJob?.cancel()
+        videoResolveJob?.cancel()
         preloadNextJob?.cancel()
         preloadedNextItemId = null
         currentVideoMode = false
+        QueueCoordinator.publishVideoMode(false)
+        QueueCoordinator.publishLoadingVideo(false)
 
         activeResolveJob = serviceScope.launch {
             QueueCoordinator.publishResolving(true)
@@ -793,6 +884,12 @@ class MusicService : MediaSessionService() {
 
     private fun handlePlaybackError(player: ExoPlayer, error: PlaybackException) {
         val activeItem = state.activeItem ?: return
+        // Graceful instant fallback if adaptive video fails to decode or stream.
+        if (currentVideoMode && activeItem.track.streamUrl.isNotBlank()) {
+            switchActiveMediaMode(activeItem, useVideo = false)
+            QueueCoordinator.emitNotice("Switched back to audio for smoother playback.")
+            return
+        }
         val ref = onlineTrackReference(activeItem.track.uri)
         if (ref == null) {
             QueueCoordinator.publishStatus("Playback failed (${error.errorCodeName}).")
@@ -1089,6 +1186,8 @@ class MusicService : MediaSessionService() {
                 val updated = QueueReducer.setActiveById(state, mediaItem.mediaId)
                 updateQueue(updated)
                 currentVideoMode = false
+                QueueCoordinator.publishVideoMode(false)
+                QueueCoordinator.publishLoadingVideo(false)
                 failedProvidersByItemId.remove(mediaItem.mediaId)
                 preloadedNextItemId = null
                 // Trim the previously played item out of ExoPlayer so at most [active, next] remain.

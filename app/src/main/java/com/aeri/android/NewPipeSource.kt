@@ -4,11 +4,27 @@ import io.github.shalva97.initNewPipe
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.schabi.newpipe.extractor.ServiceList
+import org.schabi.newpipe.extractor.channel.ChannelInfoItem
 import org.schabi.newpipe.extractor.stream.AudioTrackType
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
 import java.net.URI
 import java.util.Locale
+
+data class SearchChannelItem(
+    val name: String,
+    val url: String,
+    val thumbnailUrl: String = "",
+    val subscriberText: String = "",
+    val verified: Boolean = false
+)
+
+data class CategorizedSearchSuggestions(
+    val queries: List<String> = emptyList(),
+    val songs: List<OnlineTrack> = emptyList(),
+    val channels: List<SearchChannelItem> = emptyList(),
+    val topics: List<MochyMoodCategory> = emptyList()
+)
 
 data class OnlineTrack(
     val title: String,
@@ -86,6 +102,16 @@ object NewPipeSource {
         ttlMs = 10 * 60 * 1000L // 10 minutes
     )
 
+    private val querySuggestionCache = LruTtlCache<String, List<String>>(
+        maxEntries = 80,
+        ttlMs = 15 * 60 * 1000L
+    )
+
+    private val categorizedCache = LruTtlCache<String, CategorizedSearchSuggestions>(
+        maxEntries = 50,
+        ttlMs = 10 * 60 * 1000L
+    )
+
     private val relatedCache = LruTtlCache<String, List<OnlineTrack>>(
         maxEntries = 30,
         ttlMs = 15 * 60 * 1000L // 15 minutes
@@ -103,6 +129,103 @@ object NewPipeSource {
         images.maxByOrNull { image ->
             image.width.toLong().coerceAtLeast(0L) * image.height.toLong().coerceAtLeast(0L)
         }?.url.orEmpty()
+
+    private fun formatSubscribers(count: Long): String = when {
+        count >= 1_000_000L -> String.format(Locale.ROOT, "%.1fM subscribers", count / 1_000_000.0)
+        count >= 1_000L -> String.format(Locale.ROOT, "%.1fK subscribers", count / 1_000.0)
+        count > 0L -> "$count subscribers"
+        else -> "Channel"
+    }
+
+    suspend fun getQuerySuggestions(query: String): List<String> = withContext(Dispatchers.IO) {
+        val clean = query.trim()
+        if (clean.length < 2) return@withContext emptyList()
+        val key = clean.lowercase(Locale.ROOT)
+        querySuggestionCache.get(key)?.let { return@withContext it }
+        ensureInitialized()
+        val list = runCatching {
+            val extractor = ServiceList.YouTube.suggestionExtractor
+            extractor.suggestionList(clean)
+                .map { it.trim() }
+                .filter { it.isNotBlank() && !it.equals(clean, ignoreCase = true) }
+                .distinctBy { it.lowercase(Locale.ROOT) }
+                .take(6)
+        }.getOrDefault(emptyList())
+        if (list.isNotEmpty()) querySuggestionCache.put(key, list)
+        list
+    }
+
+    suspend fun searchCategorized(query: String): CategorizedSearchSuggestions =
+        withContext(Dispatchers.IO) {
+            val clean = query.trim()
+            if (clean.length < 2) return@withContext CategorizedSearchSuggestions()
+            val key = clean.lowercase(Locale.ROOT)
+            categorizedCache.get(key)?.let { return@withContext it }
+            ensureInitialized()
+
+            val matchingTopics = defaultMochyMoods.filter { mood ->
+                mood.title.contains(key, ignoreCase = true) ||
+                    mood.query.contains(key, ignoreCase = true)
+            }.take(3)
+
+            val queryCompletions = runCatching {
+                ServiceList.YouTube.suggestionExtractor.suggestionList(clean)
+                    .map { it.trim() }
+                    .filter { it.isNotBlank() }
+                    .distinctBy { it.lowercase(Locale.ROOT) }
+                    .take(5)
+            }.getOrDefault(emptyList())
+
+            val rawItems = runCatching {
+                val extractor = ServiceList.YouTube.getSearchExtractor(clean)
+                extractor.fetchPage()
+                extractor.initialPage.items
+            }.getOrDefault(emptyList())
+
+            val channels = rawItems
+                .filterIsInstance<ChannelInfoItem>()
+                .map { ch ->
+                    SearchChannelItem(
+                        name = ch.name,
+                        url = ch.url,
+                        thumbnailUrl = bestThumbnail(ch.thumbnails),
+                        subscriberText = formatSubscribers(ch.subscriberCount),
+                        verified = ch.isVerified
+                    )
+                }
+                .distinctBy { it.name.lowercase(Locale.ROOT) }
+                .take(4)
+
+            val rawTracks = rawItems
+                .filterIsInstance<StreamInfoItem>()
+                .map { item ->
+                    OnlineTrack(
+                        title = item.name,
+                        artist = item.uploaderName,
+                        pageUrl = item.url,
+                        thumbnailUrl = bestThumbnail(item.thumbnails),
+                        durationSeconds = item.duration,
+                        viewCount = item.viewCount,
+                        uploadDate = item.textualUploadDate.orEmpty(),
+                        shortDescription = item.shortDescription.orEmpty(),
+                        uploaderUrl = item.uploaderUrl,
+                        uploaderVerified = item.isUploaderVerified
+                    )
+                }
+                .distinctBy { it.pageUrl }
+
+            val songs = MusicOnlyFilter.filterTracks(rawTracks, strict = false).take(8)
+            val result = CategorizedSearchSuggestions(
+                queries = queryCompletions,
+                songs = songs,
+                channels = channels,
+                topics = matchingTopics
+            )
+            if (result.queries.isNotEmpty() || result.songs.isNotEmpty() || result.channels.isNotEmpty()) {
+                categorizedCache.put(key, result)
+            }
+            result
+        }
 
     suspend fun searchYouTubeMusic(query: String): List<OnlineTrack> =
         withContext(Dispatchers.IO) {
@@ -130,7 +253,7 @@ object NewPipeSource {
                 }
                 .distinctBy { it.pageUrl }
             // Balanced music-only filtering keeps genuine songs/official audio/music videos
-            // while excluding Shorts, podcasts, livestreams, and overly long mixes.
+            // while excluding Shorts, podcasts, reactions, and non-music clutter.
             val tracks = MusicOnlyFilter.filterTracks(rawTracks, strict = false).take(30)
             if (tracks.isNotEmpty()) {
                 searchCache.put(key, tracks)
@@ -180,6 +303,14 @@ object NewPipeSource {
             filtered.take(limit)
         }
 
+    suspend fun resolveVideoOnlyUrl(pageUrl: String): String = withContext(Dispatchers.IO) {
+        ensureInitialized()
+        val extractor = ServiceList.YouTube.getStreamExtractor(pageUrl)
+        extractor.fetchPage()
+        val info = StreamInfo.getInfo(extractor)
+        NetworkVideoPolicy.selectNewPipeVideo(info.videoStreams)?.content.orEmpty()
+    }
+
     suspend fun resolveTrack(pageUrl: String): ResolvedAudio =
         withContext(Dispatchers.IO) {
             ensureInitialized()
@@ -205,9 +336,7 @@ object NewPipeSource {
                 ?: throw IllegalStateException(
                     "The original audio track is unavailable for this video."
                 )
-            val video = info.videoStreams
-                .filter { it.content.startsWith("https://") || it.content.startsWith("http://") }
-                .maxByOrNull { it.resolution.filter(Char::isDigit).toIntOrNull() ?: 0 }
+            val video = NetworkVideoPolicy.selectNewPipeVideo(info.videoStreams)
 
             ResolvedAudio(
                 audioUrl = audio.content,

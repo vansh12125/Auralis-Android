@@ -9,17 +9,27 @@ import java.util.Locale
  */
 object MusicOnlyFilter {
     const val MIN_SHORT_DURATION_THRESHOLD_SECONDS = 60L
+    const val MAX_SONG_DURATION_SECONDS = 15 * 60L
 
     private val shortsUrlPatterns = listOf(
         "/shorts/"
     )
 
     private val shortsTitleRegex = Regex(
-        pattern = "(?i)(?:#shorts\\b|\\byoutube\\s+shorts\\b|\\bshort\\s+video\\b)"
+        pattern = "(?i)(?:#shorts\\b|\\byoutube\\s+shorts\\b|\\bshort\\s+video\\b|\\bstatus\\s+video\\b|\\bwhatsapp\\s+status\\b)"
+    )
+
+    private val nonMusicNoiseRegex = Regex(
+        pattern = "(?i)(?:\\bpodcast\\b|\\bfull\\s+episode\\b|\\bepisode\\s+\\d+\\b|\\bwalkthrough\\b|\\bgameplay\\b|\\bunboxing\\b|\\breview\\b|\\btutorial\\b|\\breaction\\b|\\btrailer\\b|\\bteaser\\b|\\bhighlights\\b|\\bnews\\s+live\\b|\\bbreaking\\s+news\\b|\\binterview\\b|\\bpress\\s+conference\\b)"
+    )
+
+    private val musicPositiveRegex = Regex(
+        pattern = "(?i)(?:\\bofficial\\s+(?:audio|music\\s+video|video|lyric)\\b|\\blyrics?\\b|\\bsong\\b|\\bmusic\\b|\\bremix\\b|\\bacoustic\\b|\\blofi\\b|\\blo-fi\\b|\\bcover\\b|\\bfeat\\.?\\b|\\bft\\.?\\b|\\bost\\b|\\bsoundtrack\\b|\\balbum\\b|\\bvevo\\b|\\btopic\\b|\\bprod\\.\\b|\\bmix\\b)"
     )
 
     /**
-     * Returns true for every non-empty candidate except Shorts.
+     * Returns true for likely music candidates. Excludes YouTube Shorts everywhere,
+     * and trims podcasts/reactions/trailers/gameplay when they don't carry clear music cues.
      */
     fun isMusicCandidate(
         title: String,
@@ -37,6 +47,17 @@ object MusicOnlyFilter {
 
         // Drop ultra-short vertical clips when duration is explicitly reported under 60 seconds.
         if (durationSeconds in 1L until MIN_SHORT_DURATION_THRESHOLD_SECONDS) return false
+
+        val combined = "$cleanTitle $artist"
+        val hasMusicCue = musicPositiveRegex.containsMatchIn(combined)
+        if (nonMusicNoiseRegex.containsMatchIn(cleanTitle) && !hasMusicCue) {
+            return false
+        }
+
+        // In strict recommendation mode, avoid hour-long mixes/podcasts so queues stay snappy.
+        if (strict && durationSeconds > MAX_SONG_DURATION_SECONDS && !cleanTitle.contains("album", ignoreCase = true)) {
+            return false
+        }
 
         return true
     }

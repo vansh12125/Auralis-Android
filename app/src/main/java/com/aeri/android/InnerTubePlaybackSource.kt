@@ -85,5 +85,24 @@ internal object InnerTubePlaybackSource {
         )
     }
 
+    suspend fun resolveVideoUrl(pageUrl: String): String {
+        val videoId = VIDEO_ID.find(pageUrl)?.groupValues?.getOrNull(1) ?: return ""
+        val stream = extractor.extract(
+            videoId = videoId,
+            hints = ContentHints(wantVideo = true).withStreamCapabilities(
+                allowHls = true,
+                allowSabr = false,
+                allowBoundedRange = false,
+                allowProgressive = true
+            ),
+            audioQuality = AudioQuality.HIGH
+        ) ?: return ""
+        val vUrl = stream.videoUrl.orEmpty()
+        if (vUrl.isNotBlank()) {
+            PlaybackRequestHeaders.store(vUrl, stream.headers)
+        }
+        return vUrl
+    }
+
     private val VIDEO_ID = Regex("(?:[?&]v=|youtu\\.be/|/shorts/|/embed/)([A-Za-z0-9_-]{11})")
 }

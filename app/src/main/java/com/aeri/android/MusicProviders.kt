@@ -82,9 +82,7 @@ private class NewPipeCatalogProvider(
             .filter { it.content.startsWith("https://") || it.content.startsWith("http://") }
             .maxByOrNull { it.averageBitrate }
             ?: throw IllegalStateException("$displayName does not provide a playable audio stream.")
-        val video = info.videoStreams
-            .filter { it.content.startsWith("https://") || it.content.startsWith("http://") }
-            .maxByOrNull { it.resolution.filter(Char::isDigit).toIntOrNull() ?: 0 }
+        val video = NetworkVideoPolicy.selectNewPipeVideo(info.videoStreams)
 
         ResolvedAudio(
             audioUrl = audio.content,
@@ -300,17 +298,12 @@ private object PipedMusicProvider : MusicProvider {
             ?: throw IllegalStateException("Piped could not find the original audio track.")
 
         val videoStreams = info.optJSONArray("videoStreams") ?: JSONArray()
-        val selectedVideo = (0 until videoStreams.length())
-            .mapNotNull { videoStreams.optJSONObject(it) }
-            .filter {
-                it.optString("url").startsWith("https://") ||
-                    it.optString("url").startsWith("http://")
-            }
-            .maxByOrNull { it.optInt("height") }
+        val videoObjects = (0 until videoStreams.length()).mapNotNull { videoStreams.optJSONObject(it) }
+        val selectedVideoUrl = NetworkVideoPolicy.selectPipedVideoUrl(videoObjects)
 
         ResolvedAudio(
             audioUrl = selectedAudio.optString("url"),
-            videoUrl = selectedVideo?.optString("url").orEmpty(),
+            videoUrl = selectedVideoUrl,
             title = info.optString("title"),
             artist = info.optString("uploader"),
             thumbnailUrl = info.optString("thumbnailUrl"),

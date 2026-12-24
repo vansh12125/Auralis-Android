@@ -21,18 +21,27 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.OptIn as AndroidxOptIn
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -123,278 +132,6 @@ private val artworkAccentCache = LruTtlCache<String, Color>(
     ttlMs = 60 * 60 * 1000L
 )
 
-private fun lyricText(json: JSONObject, key: String): String? =
-    json.optString(key).takeIf { it.isNotBlank() && it != "null" && it != "undefined" }
-
-private fun lyricsFromRecord(json: JSONObject): Pair<List<TimedLyric>, String>? {
-    val synced = lyricText(json, "syncedLyrics")
-    if (synced != null) {
-        val parsed = LyricParser.parseSyncedLyrics(synced)
-        if (parsed.isNotEmpty()) return parsed to "Synced lyrics · LRCLIB"
-    }
-    val plain = lyricText(json, "plainLyrics")
-    if (plain != null) return emptyList<TimedLyric>() to "PLAIN:$plain"
-    return null
-}
-
-private fun cleanLyricsTitle(raw: String): String = raw
-    .replace(Regex("(?i)\\s*\\((?:from|official|lyrics?|audio|video|visualizer|hd|4k|remaster(?:ed)?|live|slowed|reverb|sped up|feat\\.?|ft\\.?)[^)]*\\)"), "")
-    .replace(Regex("(?i)\\s*\\[(?:official|lyrics?|audio|video|visualizer|hd|4k|remaster(?:ed)?|live|full song|music video)[^]]*]"), "")
-    .replace(Regex("(?i)\\s*[-–|]\\s*(?:official\\s+)?(?:music\\s+)?(?:video|lyrics?|audio|visualizer|full\\s+song|hd|4k).*$"), "")
-    .replace(Regex("(?i)\\s+(?:feat\\.?|ft\\.?|featuring|prod\\.?)\\s+.*$"), "")
-    .trim()
-
-private fun cleanLyricsArtist(raw: String): String = raw
-    .substringBefore(" • ")
-    .substringBefore(" | ")
-    .replace(Regex("(?i)\\s*-\\s*topic$"), "")
-    .replace(Regex("(?i)\\s*vevo$"), "")
-    .replace(Regex("(?i)\\s*official$"), "")
-    .replace(Regex("(?i)\\s+(?:feat\\.?|ft\\.?|featuring|with)\\s+.*$"), "")
-    .trim()
-
-private val lyricsCache = LruTtlCache<String, Pair<List<TimedLyric>, String>>(
-    maxEntries = 48,
-    ttlMs = 6 * 60 * 60 * 1000L
-)
-
-private fun extractYouTubeVideoId(trackUri: String): String? {
-    val raw = when {
-        trackUri.startsWith("youtube:") -> trackUri.removePrefix("youtube:")
-        trackUri.startsWith("online:0:") -> trackUri.removePrefix("online:0:")
-        else -> trackUri
-    }
-    val patterns = listOf(
-        Regex("[?&]v=([A-Za-z0-9_-]{11})"),
-        Regex("youtu\\.be/([A-Za-z0-9_-]{11})"),
-        Regex("/embed/([A-Za-z0-9_-]{11})")
-    )
-    for (pattern in patterns) {
-        pattern.find(raw)?.groupValues?.getOrNull(1)?.let { return it }
-    }
-    return null
-}
-
-private suspend fun fetchYouTubeSubtitleLyrics(
-    trackUri: String,
-    requestText: suspend (String) -> String?
-): Pair<List<TimedLyric>, String>? = withContext(Dispatchers.IO) {
-    val videoId = extractYouTubeVideoId(trackUri) ?: return@withContext null
-    val watchHtml = requestText("https://www.youtube.com/watch?v=$videoId") ?: return@withContext null
-
-    // Extract captionTracks JSON array from ytInitialPlayerResponse embedded in the watch page.
-    val match = Regex("\"captionTracks\":(\\[.*?\\])(?:,\"audioTracks\"|,\"translationLanguages\"|})", RegexOption.DOT_MATCHES_ALL)
-        .find(watchHtml) ?: return@withContext null
-    val tracks = runCatching { JSONArray(match.groupValues[1]) }.getOrNull() ?: return@withContext null
-    if (tracks.length() == 0) return@withContext null
-
-    val candidates = (0 until tracks.length()).mapNotNull { tracks.optJSONObject(it) }
-    val preferred = candidates.sortedByDescending { obj ->
-        val lang = obj.optString("languageCode").lowercase(Locale.ROOT)
-        val kind = obj.optString("kind").lowercase(Locale.ROOT)
-        var score = 0
-        if (lang.startsWith("en")) score += 4
-        if (lang.startsWith("hi")) score += 3
-        if (kind != "asr") score += 2 // prefer human-written captions over auto-generated
-        score
-    }.firstOrNull() ?: return@withContext null
-
-    val baseUrl = preferred.optString("baseUrl").replace("\\u0026", "&").replace("&amp;", "&")
-    if (!baseUrl.startsWith("https://")) return@withContext null
-
-    val jsonUrl = if (baseUrl.contains("fmt=")) {
-        baseUrl.replace(Regex("fmt=[^&]+"), "fmt=json3")
-    } else {
-        "$baseUrl&fmt=json3"
-    }
-    val jsonBody = requestText(jsonUrl) ?: return@withContext null
-    val root = runCatching { JSONObject(jsonBody) }.getOrNull() ?: return@withContext null
-    val events = root.optJSONArray("events") ?: return@withContext null
-
-    val noiseRegex = Regex("(?i)^[\\[(](?:music|applause|laughter|cheering|singing|instrumental|silence|intro|outro|beats?)[\\])]$")
-    val parsed = buildList<TimedLyric> {
-        for (i in 0 until events.length()) {
-            val ev = events.optJSONObject(i) ?: continue
-            val startMs = ev.optLong("tStartMs", -1L)
-            if (startMs < 0L) continue
-            val segs = ev.optJSONArray("segs") ?: continue
-            val line = buildString {
-                for (j in 0 until segs.length()) {
-                    append(segs.optJSONObject(j)?.optString("utf8").orEmpty())
-                }
-            }
-                .replace('\n', ' ')
-                .replace(Regex("\\s+"), " ")
-                .replace("♪", "")
-                .trim()
-            if (line.isBlank() || noiseRegex.matches(line)) continue
-            if (lastOrNull()?.text == line) continue
-            add(TimedLyric(startMs, line))
-        }
-    }
-    if (parsed.size < 3) return@withContext null
-    parsed to "Synced subtitles · YouTube"
-}
-
-private suspend fun fetchLyricsOvh(
-    artistCandidates: List<String>,
-    titleCandidates: List<String>,
-    requestJson: suspend (String) -> String?
-): Pair<List<TimedLyric>, String>? = withContext(Dispatchers.IO) {
-    fun encPath(value: String): String = URLEncoder.encode(value, "UTF-8").replace("+", "%20")
-    for (artist in artistCandidates.take(2)) {
-        for (title in titleCandidates.take(2)) {
-            if (artist.isBlank() || title.isBlank()) continue
-            val body = requestJson("https://api.lyrics.ovh/v1/${encPath(artist)}/${encPath(title)}") ?: continue
-            val text = runCatching { JSONObject(body).optString("lyrics") }.getOrNull()
-                ?.replace("\r\n", "\n")
-                ?.trim()
-            if (!text.isNullOrBlank()) {
-                return@withContext emptyList<TimedLyric>() to "PLAIN:SOURCE=lyrics.ovh\n$text"
-            }
-        }
-    }
-    null
-}
-
-private suspend fun fetchTrackLyrics(
-    title: String,
-    artist: String,
-    durationSeconds: Long,
-    trackUri: String = ""
-): Pair<List<TimedLyric>, String> = withContext(Dispatchers.IO) {
-    val cacheKey = "${canonicalTrackKey(trackUri)}|${title.lowercase(Locale.ROOT)}|${artist.lowercase(Locale.ROOT)}"
-    lyricsCache.get(cacheKey)?.let { return@withContext it }
-
-    val cleanTitle = cleanLyricsTitle(title)
-    val cleanArtist = cleanLyricsArtist(artist)
-    val primaryArtist = cleanArtist
-        .substringBefore(",")
-        .substringBefore(" & ")
-        .substringBefore(" x ")
-        .substringBefore(" X ")
-        .trim()
-
-    // Many YouTube music tracks store "Artist - Song Title" inside the title field.
-    val dashParts = cleanTitle.split(Regex("\\s+[-–—]\\s+"), limit = 2)
-    val altArtistFromTitle = if (dashParts.size == 2) cleanLyricsArtist(dashParts[0]) else ""
-    val altTitleFromTitle = if (dashParts.size == 2) cleanLyricsTitle(dashParts[1]) else ""
-
-    val base = "https://lrclib.net/api"
-    val clientAgent = "Auralis/0.3.4 (https://github.com/vansh12125/Auralis-Android)"
-
-    suspend fun requestText(url: String): String? = withContext(Dispatchers.IO) {
-        val connection = (URL(url).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 5_000
-            readTimeout = 7_000
-            instanceFollowRedirects = true
-            setRequestProperty("User-Agent", clientAgent)
-            setRequestProperty("Accept", "*/*")
-        }
-        try {
-            if (connection.responseCode !in 200..299) return@withContext null
-            connection.inputStream.bufferedReader().use { it.readText() }
-        } catch (_: Exception) {
-            null
-        } finally {
-            connection.disconnect()
-        }
-    }
-
-    fun enc(value: String) = URLEncoder.encode(value, "UTF-8")
-    val titleCandidates = linkedSetOf(cleanTitle, altTitleFromTitle, title.trim()).filter { it.isNotBlank() }
-    val artistCandidates = linkedSetOf(cleanArtist, primaryArtist, altArtistFromTitle, artist.trim()).filter { it.isNotBlank() }
-
-    // 1) Primary source: LRCLIB exact match
-    for (candidateTitle in titleCandidates.take(3)) {
-        for (candidateArtist in artistCandidates.take(3)) {
-            if (durationSeconds > 0L) {
-                val exact = requestText("$base/get?track_name=${enc(candidateTitle)}&artist_name=${enc(candidateArtist)}&duration=$durationSeconds")
-                if (exact != null) runCatching { lyricsFromRecord(JSONObject(exact)) }.getOrNull()?.let {
-                    lyricsCache.put(cacheKey, it)
-                    return@withContext it
-                }
-            }
-            val withoutDuration = requestText("$base/get?track_name=${enc(candidateTitle)}&artist_name=${enc(candidateArtist)}")
-            if (withoutDuration != null) runCatching { lyricsFromRecord(JSONObject(withoutDuration)) }.getOrNull()?.let {
-                lyricsCache.put(cacheKey, it)
-                return@withContext it
-            }
-        }
-    }
-
-    // 2) Secondary source: LRCLIB fuzzy search (prefers synced lyrics)
-    val queries = linkedSetOf(
-        listOf(cleanTitle, primaryArtist).filter { it.isNotBlank() }.joinToString(" "),
-        listOf(altTitleFromTitle, altArtistFromTitle).filter { it.isNotBlank() }.joinToString(" "),
-        listOf(cleanTitle, cleanArtist).filter { it.isNotBlank() }.joinToString(" "),
-        altTitleFromTitle,
-        cleanTitle,
-        title.trim()
-    ).filter { it.isNotBlank() }
-
-    fun normalize(value: String): String = value.lowercase(Locale.ROOT)
-        .replace(Regex("[^\\p{L}\\p{N} ]"), " ")
-        .replace(Regex("\\s+"), " ").trim()
-
-    val wantedTitles = titleCandidates.map(::normalize).filter { it.isNotBlank() }
-    val wantedArtists = artistCandidates.map(::normalize).filter { it.isNotBlank() }
-    for (query in queries) {
-        val body = requestText("$base/search?q=${enc(query)}") ?: continue
-        val records = runCatching { JSONArray(body) }.getOrNull() ?: continue
-        val candidates = (0 until records.length()).mapNotNull { records.optJSONObject(it) }
-            .mapNotNull { record ->
-                val recordTitle = normalize(record.optString("trackName", record.optString("name")))
-                val recordArtist = normalize(record.optString("artistName"))
-                val hasSynced = lyricText(record, "syncedLyrics") != null
-                val titleMatch = wantedTitles.any { wanted ->
-                    recordTitle == wanted || (wanted.isNotBlank() && (recordTitle.contains(wanted) || wanted.contains(recordTitle)))
-                }
-                val bestOverlap = wantedTitles.maxOfOrNull { wanted ->
-                    val titleTokens = wanted.split(" ").filter { it.length > 1 }.toSet()
-                    val recordTokens = recordTitle.split(" ").toSet()
-                    if (titleTokens.isEmpty()) 0.0 else titleTokens.intersect(recordTokens).size.toDouble() / titleTokens.size
-                } ?: 0.0
-                val artistMatch = wantedArtists.isEmpty() || wantedArtists.any { wanted ->
-                    recordArtist.contains(wanted) || wanted.contains(recordArtist) ||
-                        wanted.split(" ").any { it.length > 2 && it in recordArtist }
-                }
-                val duration = record.optDouble("duration", -1.0)
-                val durationPenalty = if (durationSeconds > 0L && duration > 0) kotlin.math.abs(duration - durationSeconds) / 90.0 else 0.0
-                val syncedBonus = if (hasSynced) 0.75 else 0.0
-                val score = (if (titleMatch) 3.0 else bestOverlap * 2.2) +
-                    (if (artistMatch) 1.5 else 0.0) +
-                    syncedBonus - durationPenalty
-                if (bestOverlap >= 0.45 || titleMatch) record to score else null
-            }.sortedByDescending { it.second }
-        for (entry in candidates.take(3)) {
-            val result = lyricsFromRecord(entry.first)
-            if (result != null) {
-                lyricsCache.put(cacheKey, result)
-                return@withContext result
-            }
-        }
-    }
-
-    // 3) Third source: YouTube timed subtitles / captions (great for remixes, live, indie tracks)
-    if (trackUri.isNotBlank()) {
-        fetchYouTubeSubtitleLyrics(trackUri) { url -> requestText(url) }?.let {
-            lyricsCache.put(cacheKey, it)
-            return@withContext it
-        }
-    }
-
-    // 4) Fourth source: lyrics.ovh public plain-lyrics API
-    fetchLyricsOvh(artistCandidates, titleCandidates) { url -> requestText(url) }?.let {
-        lyricsCache.put(cacheKey, it)
-        return@withContext it
-    }
-
-    val fallback = emptyList<TimedLyric>() to "No lyrics or subtitles found yet. Tap Edit to paste LRC or plain lyrics."
-    lyricsCache.put(cacheKey, fallback, customTtlMs = 5 * 60 * 1000L)
-    fallback
-}
-
 private suspend fun extractArtworkAccent(imageUrl: String): Color? = withContext(Dispatchers.IO) {
     if (imageUrl.isBlank()) return@withContext null
     artworkAccentCache.get(imageUrl)?.let { return@withContext it }
@@ -455,14 +192,16 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // Enforce pure AMOLED black system bars with crisp light icons across Android versions.
+        // True edge-to-edge with pure AMOLED black bars and crisp light icons across Android versions.
         runCatching {
-            window.statusBarColor = 0xFF000000.toInt()
-            window.navigationBarColor = 0xFF000000.toInt()
+            WindowCompat.setDecorFitsSystemWindows(window, false)
+            window.statusBarColor = 0x00000000
+            window.navigationBarColor = 0x00000000
             val insetsController = WindowCompat.getInsetsController(window, window.decorView)
             insetsController.isAppearanceLightStatusBars = false
             insetsController.isAppearanceLightNavigationBars = false
         }
+        NetworkVideoPolicy.refresh(this)
         if (intent.getBooleanExtra("open_player", false)) openPlayerRequests.value++
         setContent { AeriApp() }
     }
@@ -757,6 +496,7 @@ fun AeriApp() {
 
     var query by remember { mutableStateOf("") }
     var suggestionTracks by remember { mutableStateOf(emptyList<AeriTrack>()) }
+    var categorizedSuggestions by remember { mutableStateOf(CategorizedSearchSuggestions()) }
     var suggestionQuery by remember { mutableStateOf("") }
     var isSuggesting by remember { mutableStateOf(false) }
     var hasSubmittedSearch by remember { mutableStateOf(false) }
@@ -764,7 +504,9 @@ fun AeriApp() {
     var isDownloadingTrack by remember { mutableStateOf(false) }
     var searchStatus by remember { mutableStateOf("Search songs, artists, albums and mixes.") }
     var isPlaying by remember { mutableStateOf(false) }
-    var isVideoMode by remember { mutableStateOf(false) }
+    val isVideoMode by QueueCoordinator.videoMode.collectAsState()
+    val isLoadingVideo by QueueCoordinator.isLoadingVideo.collectAsState()
+    var selectedMood by remember { mutableStateOf<MochyMoodCategory?>(null) }
 
     // Clean, unambiguous 4-tab Mochy navigation state
     var tab by remember { mutableIntStateOf(0) } // 0 Home, 1 Search, 2 Library, 3 Settings
@@ -807,6 +549,9 @@ fun AeriApp() {
     var lyrics by remember { mutableStateOf(prefs(context).getString("lyrics", "") ?: "") }
     var timedLyrics by remember { mutableStateOf(emptyList<TimedLyric>()) }
     var lyricsStatus by remember { mutableStateOf("Lyrics will appear here when available.") }
+    var lyricsSourceLabel by remember { mutableStateOf("") }
+    var lyricsOffsetMs by remember { mutableLongStateOf(0L) }
+    var lyricsRetryTick by remember { mutableIntStateOf(0) }
 
     val audioManager = remember(context) { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
     val maxDeviceVolume = remember(audioManager) { audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1) }
@@ -917,7 +662,6 @@ fun AeriApp() {
                 shuffleEnabled = enabled
             }
             override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) {
-                isVideoMode = false
                 positionMsState.longValue = mediaController.currentPosition.coerceAtLeast(0L)
                 val realDur = mediaController.duration
                 if (realDur > 0L) durationMsState.longValue = realDur
@@ -1003,42 +747,46 @@ fun AeriApp() {
         }
     }
 
-    // Fetch synced lyrics once per active track change.
+    // Fetch synced lyrics via LyricsEngine (disk+LRU cache, LRCLIB duration scoring, YouTube captions, lyrics.ovh).
     val activeTrackUri = currentTrack?.uri
     val activeTrackTitle = currentTrack?.title.orEmpty()
     val activeTrackArtist = currentTrack?.artist.orEmpty()
     val activeTrackDuration = currentTrack?.durationSeconds ?: 0L
-    LaunchedEffect(activeTrackUri) {
+    LaunchedEffect(activeTrackUri, lyricsRetryTick) {
         if (activeTrackUri.isNullOrBlank()) {
             timedLyrics = emptyList()
             lyrics = ""
+            lyricsSourceLabel = ""
+            lyricsOffsetMs = 0L
             lyricsStatus = "Lyrics will appear here when available."
             return@LaunchedEffect
         }
+        lyricsOffsetMs = LyricsEngine.getSavedOffsetMs(context, activeTrackUri)
         timedLyrics = emptyList()
         lyrics = ""
+        lyricsSourceLabel = ""
         lyricsStatus = "Finding lyrics…"
-        val result = runCatching {
-            fetchTrackLyrics(activeTrackTitle, activeTrackArtist, activeTrackDuration, activeTrackUri)
-        }
+        val fetched = runCatching {
+            LyricsEngine.fetch(
+                context = context,
+                title = activeTrackTitle,
+                artist = activeTrackArtist,
+                durationSeconds = activeTrackDuration,
+                trackUri = activeTrackUri,
+                forceRefresh = lyricsRetryTick > 0
+            )
+        }.getOrDefault(LyricsResult.Empty)
+
         if (QueueCoordinator.queueState.value.currentTrack?.uri == activeTrackUri) {
-            timedLyrics = result.getOrNull()?.first.orEmpty()
-            val fetchedStatus = result.getOrNull()?.second ?: "Lyrics could not be loaded. Check your connection."
-            if (fetchedStatus.startsWith("PLAIN:")) {
-                val payload = fetchedStatus.removePrefix("PLAIN:")
-                if (payload.startsWith("SOURCE=")) {
-                    val sourceName = payload.substringBefore('\n').removePrefix("SOURCE=")
-                    lyrics = payload.substringAfter('\n', "")
-                    lyricsStatus = "Lyrics · $sourceName"
-                } else {
-                    lyrics = payload
-                    lyricsStatus = "Lyrics available · not time-synced"
-                }
-            } else {
-                lyrics = ""
-                lyricsStatus = fetchedStatus
-            }
+            timedLyrics = fetched.timedLines
+            lyrics = fetched.plainText
+            lyricsSourceLabel = fetched.sourceLabel
+            lyricsStatus = fetched.statusMessage
         }
+    }
+
+    LaunchedEffect(liteMode) {
+        NetworkVideoPolicy.refresh(context, liteModeOverride = liteMode)
     }
 
     // TTL-cached Home sections — never re-fetches on favourite toggles or every track skip!
@@ -1096,22 +844,28 @@ fun AeriApp() {
         homeLoaded = true
     }
 
-    // Debounced quick search suggestions (strictly when on Search tab and typing).
-    LaunchedEffect(query, tab, showFullPlayer, hasSubmittedSearch, liteMode) {
+    // Debounced categorized search suggestions (queries, songs, channels/artists, matching mood topics).
+    LaunchedEffect(query, tab, showFullPlayer, hasSubmittedSearch, selectedMood, liteMode) {
         val normalized = query.trim()
-        if (tab != 1 || showFullPlayer || hasSubmittedSearch || normalized.length < 2) {
+        if (tab != 1 || showFullPlayer || hasSubmittedSearch || selectedMood != null || normalized.length < 2) {
             isSuggesting = false
+            if (normalized.length < 2) {
+                categorizedSuggestions = CategorizedSearchSuggestions()
+                suggestionTracks = emptyList()
+            }
             return@LaunchedEffect
         }
-        delay(if (liteMode) 520L else 380L)
+        delay(if (liteMode) 480L else 320L)
         isSuggesting = true
         try {
-            val found = MusicProviderManager.search(normalized).map(::toAeriTrack)
+            val cat = NewPipeSource.searchCategorized(normalized)
             if (query.trim().equals(normalized, ignoreCase = true)) {
-                suggestionTracks = found
+                categorizedSuggestions = cat
+                suggestionTracks = cat.songs.map(::toAeriTrack)
                 suggestionQuery = normalized
             }
         } catch (_: Exception) {
+            categorizedSuggestions = CategorizedSearchSuggestions()
             suggestionTracks = emptyList()
             suggestionQuery = normalized
         } finally {
@@ -1561,13 +1315,14 @@ fun AeriApp() {
     } else 24.dp
 
     MaterialTheme(colorScheme = colorScheme) {
-        BackHandler(enabled = showEqualizerOverlay || showLyricsOverlay || showSettings || showAbout || showFullPlayer || openPlaylist != null || (tab == 3 && settingsPage != "main")) {
+        BackHandler(enabled = showEqualizerOverlay || showLyricsOverlay || showSettings || showAbout || showFullPlayer || openPlaylist != null || selectedMood != null || (tab == 3 && settingsPage != "main")) {
             when {
                 showEqualizerOverlay -> showEqualizerOverlay = false
                 showLyricsOverlay -> showLyricsOverlay = false
                 showAbout -> { showAbout = false; tab = 3; showSettings = false; settingsPage = "main" }
                 showFullPlayer -> showFullPlayer = false
                 openPlaylist != null -> openPlaylistId = null
+                selectedMood != null -> selectedMood = null
                 settingsPage != "main" -> settingsPage = "main"
                 showSettings -> showSettings = false
             }
@@ -1582,7 +1337,7 @@ fun AeriApp() {
                 modifier = Modifier
                     .fillMaxSize()
                     .then(
-                        if (!showFullPlayer && !showLyricsOverlay && tab != 0) Modifier.statusBarsPadding()
+                        if (!showFullPlayer && !showLyricsOverlay && !showEqualizerOverlay && tab != 0) Modifier.statusBarsPadding()
                         else Modifier
                     )
             ) {
@@ -1592,7 +1347,7 @@ fun AeriApp() {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 10.dp, vertical = 10.dp),
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         MochyCircleIconButton(
@@ -1614,9 +1369,9 @@ fun AeriApp() {
                         Text(
                             text = when {
                                 showAbout -> "About"
-                                settingsPage == "equalizer" -> "Audio Lab"
-                                settingsPage == "display" -> "Customisation"
-                                settingsPage == "offline" -> "App behaviour"
+                                settingsPage == "equalizer" -> "Equalizer"
+                                settingsPage == "display" -> "Display"
+                                settingsPage == "offline" -> "Downloads"
                                 else -> "Settings"
                             },
                             color = MochyColors.TextPrimary,
@@ -1631,7 +1386,7 @@ fun AeriApp() {
                     when {
                     showEqualizerOverlay -> Column(Modifier.fillMaxSize().background(MochyColors.Bg).statusBarsPadding()) {
                         Row(
-                            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             MochyCircleIconButton(
@@ -1642,7 +1397,7 @@ fun AeriApp() {
                             )
                             Spacer(Modifier.width(12.dp))
                             Text(
-                                "Audio Lab",
+                                "Equalizer",
                                 fontSize = 22.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = MochyColors.TextPrimary,
@@ -1668,16 +1423,37 @@ fun AeriApp() {
                         lyrics = lyrics,
                         timedLyrics = timedLyrics,
                         lyricsStatus = lyricsStatus,
+                        sourceLabel = lyricsSourceLabel,
+                        offsetMs = lyricsOffsetMs,
                         positionState = positionMsState,
                         onBack = { showLyricsOverlay = false },
                         onSeekTo = { targetMs ->
                             controller?.seekTo(targetMs)
                             positionMsState.longValue = targetMs
                         },
-                        onLyricsChange = {
-                            val safe = it.replace("\u0000", "").take(ImportValidation.MAX_LYRICS_CHARS)
-                            lyrics = safe
-                            prefs(context).edit().putString("lyrics", safe).apply()
+                        onAdjustOffset = { nextOffset ->
+                            val clamped = nextOffset.coerceIn(-15_000L, 15_000L)
+                            lyricsOffsetMs = clamped
+                            currentTrack?.uri?.let { LyricsEngine.saveOffsetMs(context, it, clamped) }
+                        },
+                        onRetry = {
+                            val t = currentTrack ?: return@LyricsScreen
+                            LyricsEngine.invalidate(t.uri, t.title, t.artist)
+                            lyricsRetryTick++
+                        },
+                        onLyricsChange = { rawText ->
+                            val t = currentTrack
+                            if (t != null) {
+                                val saved = LyricsEngine.saveManualLyrics(context, t.uri, t.title, t.artist, rawText)
+                                timedLyrics = saved.timedLines
+                                lyrics = saved.plainText.ifBlank { rawText.take(ImportValidation.MAX_LYRICS_CHARS) }
+                                lyricsSourceLabel = saved.sourceLabel
+                                lyricsStatus = saved.statusMessage
+                            } else {
+                                val safe = rawText.replace("\u0000", "").take(ImportValidation.MAX_LYRICS_CHARS)
+                                lyrics = safe
+                                prefs(context).edit().putString("lyrics", safe).apply()
+                            }
                         }
                     )
 
@@ -1723,7 +1499,7 @@ fun AeriApp() {
 
                     inSettingsView -> when (settingsPage) {
                         "main" -> SettingsHub(
-                            eqSummary = if (eqState.enabled && eqState.available) "${eqState.presetName} · Active" else "Settings › Audio Lab",
+                            eqSummary = if (eqState.enabled && eqState.available) "${eqState.presetName} · Active" else "EQ, bass boost & presets",
                             bottomPadding = bottomClearance,
                             onEqualizer = { settingsPage = "equalizer" },
                             onDisplay = { settingsPage = "display" },
@@ -1784,16 +1560,37 @@ fun AeriApp() {
                             lyrics = lyrics,
                             timedLyrics = timedLyrics,
                             lyricsStatus = lyricsStatus,
+                            sourceLabel = lyricsSourceLabel,
+                            offsetMs = lyricsOffsetMs,
                             positionState = positionMsState,
                             onBack = null,
                             onSeekTo = { targetMs ->
                                 controller?.seekTo(targetMs)
                                 positionMsState.longValue = targetMs
                             },
-                            onLyricsChange = {
-                                val safe = it.replace("\u0000", "").take(ImportValidation.MAX_LYRICS_CHARS)
-                                lyrics = safe
-                                prefs(context).edit().putString("lyrics", safe).apply()
+                            onAdjustOffset = { nextOffset ->
+                                val clamped = nextOffset.coerceIn(-15_000L, 15_000L)
+                                lyricsOffsetMs = clamped
+                                currentTrack?.uri?.let { LyricsEngine.saveOffsetMs(context, it, clamped) }
+                            },
+                            onRetry = {
+                                val t = currentTrack ?: return@LyricsScreen
+                                LyricsEngine.invalidate(t.uri, t.title, t.artist)
+                                lyricsRetryTick++
+                            },
+                            onLyricsChange = { rawText ->
+                                val t = currentTrack
+                                if (t != null) {
+                                    val saved = LyricsEngine.saveManualLyrics(context, t.uri, t.title, t.artist, rawText)
+                                    timedLyrics = saved.timedLines
+                                    lyrics = saved.plainText.ifBlank { rawText.take(ImportValidation.MAX_LYRICS_CHARS) }
+                                    lyricsSourceLabel = saved.sourceLabel
+                                    lyricsStatus = saved.statusMessage
+                                } else {
+                                    val safe = rawText.replace("\u0000", "").take(ImportValidation.MAX_LYRICS_CHARS)
+                                    lyrics = safe
+                                    prefs(context).edit().putString("lyrics", safe).apply()
+                                }
                             }
                         )
                     }
@@ -1816,6 +1613,7 @@ fun AeriApp() {
                         lowMemory = liteMode,
                         expandedDescription = showDescription,
                         videoMode = isVideoMode,
+                        loadingVideo = isLoadingVideo,
                         player = controller,
                         eqActive = eqState.enabled && eqState.available,
                         hasLyrics = timedLyrics.isNotEmpty() || lyrics.isNotBlank(),
@@ -1866,7 +1664,7 @@ fun AeriApp() {
                         onAddToPlaylist = { addToPlaylistTrack = currentTrack },
                         onDownload = { enqueueDownload(currentTrack) },
                         onQueue = { showQueue = true },
-                        onVideo = { isVideoMode = QueueCoordinator.toggleVideoMode() },
+                        onVideo = { QueueCoordinator.toggleVideoMode() },
                         onDescription = { showDescription = !showDescription },
                         onShare = {
                             val send = Intent(Intent.ACTION_SEND).apply {
@@ -1912,134 +1710,164 @@ fun AeriApp() {
                         onDelete = { deletingPlaylist = openPlaylist }
                     )
 
-                    tab == 0 -> HomeScreen(
-                        sections = homeSections,
-                        loading = !homeLoaded,
-                        lowMemory = liteMode,
-                        bottomPadding = bottomClearance,
-                        onRefresh = { homeRefreshTrigger++ },
-                        onOpenSettings = { tab = 3; showSettings = false; settingsPage = "main" },
-                        onPlayTrack = { track -> playSeedFromDiscovery(track) },
-                        onPlayNext = { QueueCoordinator.addUserTrack(it, playNext = true) },
-                        onAddQueue = { QueueCoordinator.addUserTrack(it, playNext = false) },
-                        onAddToPlaylist = { addToPlaylistTrack = it }
-                    )
+                    else -> AnimatedContent(
+                        targetState = Triple(tab, selectedMood, hasSubmittedSearch),
+                        transitionSpec = {
+                            val dur = if (liteMode) 110 else 210
+                            if (targetState.first != initialState.first) {
+                                val dir = if (targetState.first > initialState.first) 1 else -1
+                                (fadeIn(tween(dur)) + slideInHorizontally(tween(dur)) { it / 14 * dir })
+                                    .togetherWith(fadeOut(tween(dur - 40)) + slideOutHorizontally(tween(dur)) { -it / 16 * dir })
+                            } else {
+                                fadeIn(tween(dur)).togetherWith(fadeOut(tween(dur - 40)))
+                            }
+                        },
+                        label = "MainTabTransition"
+                    ) { (activeTab, activeMood, _) ->
+                        when {
+                            activeTab == 0 -> HomeScreen(
+                                sections = homeSections,
+                                loading = !homeLoaded,
+                                lowMemory = liteMode,
+                                bottomPadding = bottomClearance,
+                                onRefresh = { homeRefreshTrigger++ },
+                                onOpenSettings = { tab = 3; showSettings = false; settingsPage = "main"; selectedMood = null },
+                                onPlayTrack = { track -> playSeedFromDiscovery(track) },
+                                onPlayNext = { QueueCoordinator.addUserTrack(it, playNext = true) },
+                                onAddQueue = { QueueCoordinator.addUserTrack(it, playNext = false) },
+                                onAddToPlaylist = { addToPlaylistTrack = it }
+                            )
 
-                    tab == 1 -> DiscoverScreen(
-                        query = query,
-                        results = searchResults,
-                        status = if (isResolving) statusMessage else searchStatus,
-                        loading = isSearching || isResolving,
-                        compactRows = compactRows,
-                        showStats = showStats,
-                        suggestions = suggestionTracks,
-                        suggestionLoading = isSuggesting,
-                        showSuggestions = !hasSubmittedSearch,
-                        liteMode = liteMode,
-                        bottomPadding = bottomClearance,
-                        onOpenSettings = { tab = 3; showSettings = false; settingsPage = "main" },
-                        onSearch = { submittedQuery ->
-                            val normalized = submittedQuery.trim()
-                            if (normalized.isNotBlank()) {
-                                hasSubmittedSearch = true
-                                searchResults = emptyList()
-                                scope.launch {
-                                    isSearching = true
-                                    searchStatus = "Searching music…"
-                                    try {
-                                        searchResults = if (
-                                            suggestionQuery.equals(normalized, ignoreCase = true) &&
-                                            suggestionTracks.isNotEmpty()
-                                        ) {
-                                            suggestionTracks
-                                        } else {
-                                            MusicProviderManager.search(normalized).map(::toAeriTrack)
+                            activeTab == 1 && activeMood != null -> MoodBrowseScreen(
+                                mood = activeMood,
+                                lowMemory = liteMode,
+                                bottomPadding = bottomClearance,
+                                onBack = { selectedMood = null },
+                                onPlayTrack = { track -> playSeedFromDiscovery(track) },
+                                onPlayCollection = { tracks, idx -> playCollection(tracks, idx) }
+                            )
+
+                            activeTab == 1 -> DiscoverScreen(
+                                query = query,
+                                results = searchResults,
+                                status = if (isResolving) statusMessage else searchStatus,
+                                loading = isSearching || isResolving,
+                                compactRows = compactRows,
+                                showStats = showStats,
+                                suggestions = suggestionTracks,
+                                categorizedSuggestions = categorizedSuggestions,
+                                suggestionLoading = isSuggesting,
+                                showSuggestions = !hasSubmittedSearch,
+                                liteMode = liteMode,
+                                bottomPadding = bottomClearance,
+                                onOpenSettings = { tab = 3; showSettings = false; settingsPage = "main"; selectedMood = null },
+                                onOpenMood = { mood -> selectedMood = mood },
+                                onSearch = { submittedQuery ->
+                                    val normalized = submittedQuery.trim()
+                                    if (normalized.isNotBlank()) {
+                                        query = normalized
+                                        hasSubmittedSearch = true
+                                        selectedMood = null
+                                        searchResults = emptyList()
+                                        scope.launch {
+                                            isSearching = true
+                                            searchStatus = "Searching music…"
+                                            try {
+                                                searchResults = if (
+                                                    suggestionQuery.equals(normalized, ignoreCase = true) &&
+                                                    suggestionTracks.isNotEmpty()
+                                                ) {
+                                                    suggestionTracks
+                                                } else {
+                                                    MusicProviderManager.search(normalized).map(::toAeriTrack)
+                                                }
+                                                searchStatus = if (searchResults.isEmpty()) {
+                                                    "No music results found. Try another search."
+                                                } else {
+                                                    "${searchResults.size} tracks found · tap one to listen"
+                                                }
+                                            } catch (error: Exception) {
+                                                searchStatus = error.message?.take(150) ?: "Search failed. Check your connection."
+                                            } finally {
+                                                isSearching = false
+                                            }
                                         }
-                                        searchStatus = if (searchResults.isEmpty()) {
-                                            "No music results found. Try another search."
-                                        } else {
-                                            "${searchResults.size} tracks found · tap one to listen"
-                                        }
-                                    } catch (error: Exception) {
-                                        searchStatus = error.message?.take(150) ?: "Search failed. Check your connection."
-                                    } finally {
-                                        isSearching = false
                                     }
-                                }
-                            }
-                        },
-                        onSuggestionPlay = { track ->
-                            hasSubmittedSearch = true
-                            playSeedFromDiscovery(track)
-                        },
-                        onQueryChange = {
-                            query = it
-                            hasSubmittedSearch = false
-                            searchResults = emptyList()
-                        },
-                        onPlayTrack = { track -> playSeedFromDiscovery(track) },
-                        onDownload = { enqueueDownload(it) },
-                        onFavorite = { toggleFavorite(it) },
-                        onAddQueue = { QueueCoordinator.addUserTrack(it, playNext = false) },
-                        onPlayNext = { QueueCoordinator.addUserTrack(it, playNext = true) },
-                        onAddToPlaylist = { addToPlaylistTrack = it },
-                        favoriteKeys = favoriteKeys
-                    )
+                                },
+                                onSuggestionPlay = { track ->
+                                    hasSubmittedSearch = true
+                                    playSeedFromDiscovery(track)
+                                },
+                                onQueryChange = {
+                                    query = it
+                                    hasSubmittedSearch = false
+                                    searchResults = emptyList()
+                                },
+                                onPlayTrack = { track -> playSeedFromDiscovery(track) },
+                                onDownload = { enqueueDownload(it) },
+                                onFavorite = { toggleFavorite(it) },
+                                onAddQueue = { QueueCoordinator.addUserTrack(it, playNext = false) },
+                                onPlayNext = { QueueCoordinator.addUserTrack(it, playNext = true) },
+                                onAddToPlaylist = { addToPlaylistTrack = it },
+                                favoriteKeys = favoriteKeys
+                            )
 
-                    else -> LibraryScreen(
-                        playlists = playlists,
-                        localTracks = localTracks,
-                        favoritesCount = favoriteKeys.size,
-                        favoriteTracks = favoriteTracks,
-                        filter = libraryFilter,
-                        lowMemory = liteMode,
-                        bottomPadding = bottomClearance,
-                        onOpenSettings = { tab = 3; showSettings = false; settingsPage = "main" },
-                        onFilterChange = { libraryFilter = it },
-                        onImport = {
-                            runCatching {
-                                importPicker.launch(arrayOf("audio/*"))
-                            }.onFailure {
-                                localNotice = "No file picker app is available to import audio."
-                            }
-                        },
-                        onPlayLocal = { index -> playCollection(localTracks, index) },
-                        onPlayFavorite = { track ->
-                            val idx = favoriteTracks.indexOfFirst { canonicalTrackKey(it.uri) == canonicalTrackKey(track.uri) }
-                                .coerceAtLeast(0)
-                            playCollection(favoriteTracks, idx)
-                        },
-                        onAddToPlaylist = { addToPlaylistTrack = it },
-                        onRemoveLocal = { track ->
-                            val updated = localTracks.filterNot { it.uri == track.uri }
-                            localTracks = updated
-                            scope.launch(Dispatchers.IO) { saveLocalTracks(context, updated) }
-                        },
-                        onCreatePlaylist = {
-                            pendingTrackForNewPlaylist = null
-                            showCreatePlaylistDialog = true
-                        },
-                        onImportJson = {
-                            jsonImportError = ""
-                            showImportJsonDialog = true
-                        },
-                        onImportSpotify = {
-                            spotifyError = ""
-                            showImportSpotifyDialog = true
-                        },
-                        onExportAllPlaylists = { exportAllPlaylistsJson() },
-                        onOpenPlaylist = { openPlaylistId = it.id },
-                        onPlayPlaylist = { pl, shuffled -> playPlaylistTracks(pl, shuffled) },
-                        onAddPlaylistToQueue = { addPlaylistToQueue(it) },
-                        onExportPlaylist = { exportPlaylistJson(it) },
-                        onSharePlaylistJson = { sharePlaylistJson(it) },
-                        onDuplicatePlaylist = { pl ->
-                            updatePlaylists { PlaylistReducer.duplicate(it, pl.id) }
-                            localNotice = "Duplicated \"${pl.name}\"."
-                        },
-                        onEditPlaylist = { editingPlaylist = it },
-                        onDeletePlaylist = { deletingPlaylist = it }
-                    )
+                            else -> LibraryScreen(
+                                playlists = playlists,
+                                localTracks = localTracks,
+                                favoritesCount = favoriteKeys.size,
+                                favoriteTracks = favoriteTracks,
+                                filter = libraryFilter,
+                                lowMemory = liteMode,
+                                bottomPadding = bottomClearance,
+                                onOpenSettings = { tab = 3; showSettings = false; settingsPage = "main"; selectedMood = null },
+                                onFilterChange = { libraryFilter = it },
+                                onImport = {
+                                    runCatching {
+                                        importPicker.launch(arrayOf("audio/*"))
+                                    }.onFailure {
+                                        localNotice = "No file picker app is available to import audio."
+                                    }
+                                },
+                                onPlayLocal = { index -> playCollection(localTracks, index) },
+                                onPlayFavorite = { track ->
+                                    val idx = favoriteTracks.indexOfFirst { canonicalTrackKey(it.uri) == canonicalTrackKey(track.uri) }
+                                        .coerceAtLeast(0)
+                                    playCollection(favoriteTracks, idx)
+                                },
+                                onAddToPlaylist = { addToPlaylistTrack = it },
+                                onRemoveLocal = { track ->
+                                    val updated = localTracks.filterNot { it.uri == track.uri }
+                                    localTracks = updated
+                                    scope.launch(Dispatchers.IO) { saveLocalTracks(context, updated) }
+                                },
+                                onCreatePlaylist = {
+                                    pendingTrackForNewPlaylist = null
+                                    showCreatePlaylistDialog = true
+                                },
+                                onImportJson = {
+                                    jsonImportError = ""
+                                    showImportJsonDialog = true
+                                },
+                                onImportSpotify = {
+                                    spotifyError = ""
+                                    showImportSpotifyDialog = true
+                                },
+                                onExportAllPlaylists = { exportAllPlaylistsJson() },
+                                onOpenPlaylist = { openPlaylistId = it.id },
+                                onPlayPlaylist = { pl, shuffled -> playPlaylistTracks(pl, shuffled) },
+                                onAddPlaylistToQueue = { addPlaylistToQueue(it) },
+                                onExportPlaylist = { exportPlaylistJson(it) },
+                                onSharePlaylistJson = { sharePlaylistJson(it) },
+                                onDuplicatePlaylist = { pl ->
+                                    updatePlaylists { PlaylistReducer.duplicate(it, pl.id) }
+                                    localNotice = "Duplicated \"${pl.name}\"."
+                                },
+                                onEditPlaylist = { editingPlaylist = it },
+                                onDeletePlaylist = { deletingPlaylist = it }
+                            )
+                        }
+                    }
                 }
             }
             }
@@ -2081,8 +1909,9 @@ fun AeriApp() {
                         onSelect = { nextIndex ->
                             showSettings = false
                             showAbout = false
+                            if (nextIndex != 1) selectedMood = null
                             if (nextIndex == 3) settingsPage = "main"
-                            if (nextIndex == 1) hasSubmittedSearch = false
+                            if (nextIndex == 1 && tab != 1) hasSubmittedSearch = false
                             tab = nextIndex
                         }
                     )
@@ -2500,11 +2329,13 @@ private fun DiscoverScreen(
     compactRows: Boolean,
     showStats: Boolean,
     suggestions: List<AeriTrack>,
+    categorizedSuggestions: CategorizedSearchSuggestions,
     suggestionLoading: Boolean,
     showSuggestions: Boolean,
     liteMode: Boolean,
     bottomPadding: Dp,
     onOpenSettings: () -> Unit,
+    onOpenMood: (MochyMoodCategory) -> Unit,
     onSearch: (String) -> Unit,
     onSuggestionPlay: (AeriTrack) -> Unit,
     onPlayTrack: (AeriTrack) -> Unit,
@@ -2526,10 +2357,14 @@ private fun DiscoverScreen(
         }
     }
     val showLiveSuggestions = showSuggestions && query.trim().length >= 2
+    val hasAnySuggestion = categorizedSuggestions.queries.isNotEmpty() ||
+        categorizedSuggestions.channels.isNotEmpty() ||
+        categorizedSuggestions.topics.isNotEmpty() ||
+        suggestions.isNotEmpty()
 
     LazyColumn(
         modifier = Modifier.fillMaxSize().imePadding(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = bottomPadding),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = bottomPadding),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item(key = "search_header") {
@@ -2557,12 +2392,12 @@ private fun DiscoverScreen(
             MochyPillSearchField(
                 value = query,
                 onValueChange = onQueryChange,
-                placeholder = "Search for tracks, artists...",
+                placeholder = "Search songs, artists, moods…",
                 onSubmit = { submitSearch() }
             )
         }
 
-        if (showLiveSuggestions && (suggestionLoading || suggestions.isNotEmpty())) {
+        if (showLiveSuggestions && (suggestionLoading || hasAnySuggestion)) {
             item(key = "live_suggestions") {
                 Surface(
                     color = MochyColors.Card,
@@ -2570,19 +2405,19 @@ private fun DiscoverScreen(
                     border = BorderStroke(1.dp, MochyColors.Hairline),
                     modifier = Modifier.fillMaxWidth().animateContentSize(tween(if (liteMode) 90 else 170))
                 ) {
-                    Column(Modifier.padding(vertical = 8.dp)) {
-                        Row(
-                            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                "Quick suggestions",
-                                fontSize = 13.sp,
-                                color = MochyColors.TextSecondary,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.weight(1f)
-                            )
-                            if (suggestionLoading) {
+                    Column(Modifier.padding(vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if (suggestionLoading) {
+                            Row(
+                                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    "Searching suggestions…",
+                                    fontSize = 12.sp,
+                                    color = MochyColors.TextSecondary,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.weight(1f)
+                                )
                                 CircularProgressIndicator(
                                     modifier = Modifier.size(14.dp),
                                     strokeWidth = 1.8.dp,
@@ -2590,27 +2425,136 @@ private fun DiscoverScreen(
                                 )
                             }
                         }
-                        suggestions.take(5).forEach { track ->
-                            Row(
-                                Modifier.fillMaxWidth()
-                                    .clickable {
-                                        focusManager.clearFocus()
-                                        keyboardController?.hide()
-                                        onSuggestionPlay(track)
-                                    }
-                                    .padding(horizontal = 14.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically
+
+                        // 1) Matching Moods / Topics
+                        if (categorizedSuggestions.topics.isNotEmpty()) {
+                            Text(
+                                "Topics & moods",
+                                fontSize = 12.sp,
+                                color = MochyColors.TextMuted,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp)
+                            )
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 14.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                ArtworkView(track.thumbnailUrl, Modifier.size(44.dp), 10.dp, lowMemory = liteMode)
-                                Spacer(Modifier.width(12.dp))
-                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Text(track.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold, color = MochyColors.TextPrimary, fontSize = 14.sp)
-                                    Text(track.artist, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MochyColors.TextSecondary, fontSize = 12.sp)
+                                items(categorizedSuggestions.topics, key = { it.title }) { topic ->
+                                    Surface(
+                                        color = topic.startColor.copy(alpha = 0.85f),
+                                        shape = RoundedCornerShape(50),
+                                        modifier = Modifier.clip(RoundedCornerShape(50)).clickable {
+                                            focusManager.clearFocus()
+                                            keyboardController?.hide()
+                                            onOpenMood(topic)
+                                        }
+                                    ) {
+                                        Text(
+                                            text = topic.title,
+                                            color = Color.White,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                                        )
+                                    }
                                 }
-                                Icon(Icons.Default.PlayArrow, "Play suggestion", tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(20.dp))
+                            }
+                            Spacer(Modifier.height(4.dp))
+                        }
+
+                        // 2) Query completions (like Mochy/YouTube Music)
+                        if (categorizedSuggestions.queries.isNotEmpty()) {
+                            categorizedSuggestions.queries.take(4).forEach { qText ->
+                                Row(
+                                    Modifier.fillMaxWidth()
+                                        .clickable { submitSearch(qText) }
+                                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(Icons.Default.Search, null, tint = MochyColors.TextSecondary, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(12.dp))
+                                    Text(
+                                        text = qText,
+                                        color = MochyColors.TextPrimary,
+                                        fontSize = 14.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    IconButton(
+                                        onClick = { onQueryChange(qText) },
+                                        modifier = Modifier.size(28.dp)
+                                    ) {
+                                        Icon(Icons.Default.NorthWest, "Fill search", tint = MochyColors.TextMuted, modifier = Modifier.size(16.dp))
+                                    }
+                                }
                             }
                         }
+
+                        // 3) Artists / Channels
+                        if (categorizedSuggestions.channels.isNotEmpty()) {
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                "Artists & channels",
+                                fontSize = 12.sp,
+                                color = MochyColors.TextMuted,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp)
+                            )
+                            categorizedSuggestions.channels.take(3).forEach { channel ->
+                                Row(
+                                    Modifier.fillMaxWidth()
+                                        .clickable { submitSearch(channel.name) }
+                                        .padding(horizontal = 14.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    ArtworkView(channel.thumbnailUrl, Modifier.size(40.dp), 20.dp, lowMemory = liteMode)
+                                    Spacer(Modifier.width(12.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Text(channel.name, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold, color = MochyColors.TextPrimary, fontSize = 14.sp, modifier = Modifier.weight(1f, fill = false))
+                                            if (channel.verified) {
+                                                Spacer(Modifier.width(4.dp))
+                                                Icon(Icons.Default.Verified, null, tint = Color.White.copy(alpha = 0.8f), modifier = Modifier.size(13.dp))
+                                            }
+                                        }
+                                        Text(channel.subscriberText, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MochyColors.TextSecondary, fontSize = 11.sp)
+                                    }
+                                    Icon(Icons.Default.ChevronRight, null, tint = MochyColors.TextMuted, modifier = Modifier.size(18.dp))
+                                }
+                            }
+                        }
+
+                        // 4) Songs
                         if (suggestions.isNotEmpty()) {
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                "Songs",
+                                fontSize = 12.sp,
+                                color = MochyColors.TextMuted,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp)
+                            )
+                            suggestions.take(5).forEach { track ->
+                                Row(
+                                    Modifier.fillMaxWidth()
+                                        .clickable {
+                                            focusManager.clearFocus()
+                                            keyboardController?.hide()
+                                            onSuggestionPlay(track)
+                                        }
+                                        .padding(horizontal = 14.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    ArtworkView(track.thumbnailUrl, Modifier.size(44.dp), 10.dp, lowMemory = liteMode)
+                                    Spacer(Modifier.width(12.dp))
+                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                        Text(track.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold, color = MochyColors.TextPrimary, fontSize = 14.sp)
+                                        Text(track.artist, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MochyColors.TextSecondary, fontSize = 12.sp)
+                                    }
+                                    Icon(Icons.Default.PlayArrow, "Play suggestion", tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(20.dp))
+                                }
+                            }
                             TextButton(
                                 onClick = { submitSearch() },
                                 modifier = Modifier.align(Alignment.End).padding(end = 6.dp)
@@ -2656,10 +2600,7 @@ private fun DiscoverScreen(
                     pair.forEach { mood ->
                         MochyMoodCard(
                             mood = mood,
-                            onClick = {
-                                onQueryChange(mood.query)
-                                submitSearch(mood.query)
-                            },
+                            onClick = { onOpenMood(mood) },
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -2745,36 +2686,36 @@ private fun SettingsHub(
         listOf(
             SettingsRowModel(
                 icon = Icons.Default.Equalizer,
-                title = "Audio Lab",
+                title = "Equalizer",
                 subtitle = eqSummary,
                 keywords = "equalizer eq bass virtualizer sound audio",
                 onClick = onEqualizer
             ),
             SettingsRowModel(
                 icon = Icons.Default.Download,
-                title = "App behaviour",
-                subtitle = "Downloads & offline music storage",
+                title = "Downloads",
+                subtitle = "Offline tracks & saved music",
                 keywords = "downloads offline storage files music",
                 onClick = onDownloads
             ),
             SettingsRowModel(
                 icon = Icons.Default.Palette,
-                title = "Customisation",
-                subtitle = "Lite mode, rows, stats & artwork",
+                title = "Display",
+                subtitle = "Lite mode, layout & artwork",
                 keywords = "display layout lite mode compact artwork stats theme",
                 onClick = onDisplay
             ),
             SettingsRowModel(
                 icon = Icons.Default.Lyrics,
                 title = "Lyrics",
-                subtitle = "Synced LRCLIB & manual LRC editor",
+                subtitle = "Synced lyrics & manual editor",
                 keywords = "lyrics synced lrc text",
                 onClick = onLyrics
             ),
             SettingsRowModel(
                 icon = Icons.Default.Info,
-                title = "About & updates",
-                subtitle = "Version, changelog & GitHub updates",
+                title = "About",
+                subtitle = "Version, updates & links",
                 keywords = "about version update github release",
                 onClick = onAbout
             )
@@ -2789,98 +2730,60 @@ private fun SettingsHub(
         }
     }
 
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = bottomPadding),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp)
     ) {
-        item(key = "settings_top_row") {
+        // Pinned Settings header prevents title clipping under status bar or cutout while scrolling.
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 14.dp, bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 MochyBrandMark(size = 28.dp)
-                MochyCircleIconButton(
-                    icon = Icons.Default.Info,
-                    contentDescription = "About",
-                    onClick = onAbout
+                Text(
+                    text = "Settings",
+                    color = MochyColors.TextPrimary,
+                    fontSize = 30.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    letterSpacing = (-0.5).sp
                 )
             }
-        }
-        item(key = "settings_title") {
-            Text(
-                text = "Settings",
-                color = MochyColors.TextPrimary,
-                fontSize = 32.sp,
-                fontWeight = FontWeight.ExtraBold,
-                letterSpacing = (-0.5).sp
+            MochyCircleIconButton(
+                icon = Icons.Default.Info,
+                contentDescription = "About",
+                onClick = onAbout
             )
         }
-        item(key = "settings_search") {
-            MochyPillSearchField(
-                value = searchText,
-                onValueChange = { searchText = it },
-                placeholder = "Search settings"
-            )
-        }
-        if (searchText.isBlank()) {
-            item(key = "settings_recommended") {
-                Surface(
-                    color = MochyColors.Card,
-                    shape = RoundedCornerShape(24.dp),
-                    border = BorderStroke(1.dp, MochyColors.Hairline),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(24.dp))
-                        .clickable(onClick = onEqualizer)
-                ) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Text(
-                            text = "Recommended item",
-                            color = MochyColors.TextSecondary,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium
-                        )
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(
-                                modifier = Modifier
-                                    .size(44.dp)
-                                    .clip(CircleShape)
-                                    .background(MochyColors.IconBadge),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(Icons.Default.Equalizer, null, tint = Color.White, modifier = Modifier.size(22.dp))
-                            }
-                            Spacer(Modifier.width(14.dp))
-                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(
-                                    text = "Configure Equalizer settings",
-                                    color = Color.White,
-                                    fontSize = 16.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Text(
-                                    text = eqSummary,
-                                    color = MochyColors.TextSecondary,
-                                    fontSize = 12.sp
-                                )
-                            }
-                        }
-                    }
-                }
+
+        MochyPillSearchField(
+            value = searchText,
+            onValueChange = { searchText = it },
+            placeholder = "Search settings"
+        )
+
+        Spacer(Modifier.height(14.dp))
+
+        LazyColumn(
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            contentPadding = PaddingValues(bottom = bottomPadding),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            items(filtered, key = { it.title }) { row ->
+                MochySettingsCardRow(
+                    icon = row.icon,
+                    title = row.title,
+                    subtitle = row.subtitle,
+                    onClick = row.onClick
+                )
             }
-        }
-        items(filtered, key = { it.title }) { row ->
-            MochySettingsCardRow(
-                icon = row.icon,
-                title = row.title,
-                subtitle = row.subtitle,
-                onClick = row.onClick
-            )
         }
     }
 }
@@ -3762,6 +3665,7 @@ private fun FullPlayerScreen(
     lowMemory: Boolean,
     expandedDescription: Boolean,
     videoMode: Boolean,
+    loadingVideo: Boolean,
     player: Player?,
     eqActive: Boolean,
     hasLyrics: Boolean,
@@ -3795,22 +3699,33 @@ private fun FullPlayerScreen(
 ) {
     val context = LocalContext.current
     var showMoreControls by remember { mutableStateOf(false) }
+    var dragDismissOffset by remember { mutableFloatStateOf(0f) }
 
-    // Blend extracted artwork color deeply with obsidian black for Mochy's moody atmospheric player tint.
+    // Rich deep tint derived from album art (eliminates harsh dead-black void under controls).
     val atmosphericTint = remember(accentColor) {
         if (accentColor == Color.White) {
-            Color(0xFF14141A)
+            Color(0xFF1A1A22)
         } else {
             Color(
-                red = (accentColor.red * 0.24f + 0.04f).coerceIn(0f, 1f),
-                green = (accentColor.green * 0.24f + 0.04f).coerceIn(0f, 1f),
-                blue = (accentColor.blue * 0.24f + 0.06f).coerceIn(0f, 1f),
+                red = (accentColor.red * 0.34f + 0.05f).coerceIn(0f, 1f),
+                green = (accentColor.green * 0.34f + 0.05f).coerceIn(0f, 1f),
+                blue = (accentColor.blue * 0.34f + 0.07f).coerceIn(0f, 1f),
                 alpha = 1f
             )
         }
     }
-    val badgeText = remember(track.sourceLabel, track.uri) {
+    val bottomTint = remember(atmosphericTint) {
+        Color(
+            red = (atmosphericTint.red * 0.42f).coerceIn(0f, 1f),
+            green = (atmosphericTint.green * 0.42f).coerceIn(0f, 1f),
+            blue = (atmosphericTint.blue * 0.45f).coerceIn(0f, 1f),
+            alpha = 1f
+        )
+    }
+
+    val badgeText = remember(track.sourceLabel, track.uri, videoMode) {
         when {
+            videoMode -> "VIDEO · ${NetworkVideoPolicy.qualityLabel.uppercase(Locale.ROOT)}"
             track.sourceLabel.contains("download", ignoreCase = true) -> "OFFLINE"
             track.sourceLabel.contains("local", ignoreCase = true) || track.uri.startsWith("content://") || track.uri.startsWith("file://") -> "LOCAL"
             track.sourceLabel.contains("opus", ignoreCase = true) -> "OPUS"
@@ -3819,69 +3734,67 @@ private fun FullPlayerScreen(
         }
     }
 
+    val canShowVideoToggle = remember(track.uri, track.videoUrl) {
+        track.videoUrl.isNotBlank() ||
+            track.uri.startsWith("youtube:") ||
+            track.uri.startsWith("online:0:")
+    }
+
+    val artScale by animateFloatAsState(
+        targetValue = if (playing) 1f else 0.94f,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = 260f),
+        label = "PlayerArtScale"
+    )
+
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .graphicsLayer { translationY = dragDismissOffset.coerceAtLeast(0f) }
             .background(
                 Brush.verticalGradient(
-                    colors = listOf(atmosphericTint, Color(0xFF0A0A0E), Color(0xFF000000))
+                    colors = listOf(atmosphericTint, bottomTint, Color(0xFF070709))
                 )
             )
     ) {
-        // Edge-to-edge full-bleed artwork occupying upper portion of screen
-        if (!(videoMode && track.videoUrl.isNotBlank())) {
+        // Subtle full-screen blurred artwork backdrop so the entire player feels cohesive & alive.
+        if (track.thumbnailUrl.isNotBlank()) {
+            val bgReq = remember(track.thumbnailUrl, lowMemory) {
+                ImageRequest.Builder(context)
+                    .data(track.thumbnailUrl)
+                    .size(if (lowMemory) 96 else 180, if (lowMemory) 96 else 180)
+                    .crossfade(false)
+                    .memoryCachePolicy(CachePolicy.ENABLED)
+                    .diskCachePolicy(CachePolicy.ENABLED)
+                    .build()
+            }
+            AsyncImage(
+                model = bgReq,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        scaleX = 1.2f
+                        scaleY = 1.2f
+                        alpha = if (lowMemory) 0.24f else 0.40f
+                    }
+                    .then(if (lowMemory) Modifier else Modifier.blur(40.dp))
+            )
+            // Deep atmospheric overlay keeping bottom controls readable & rich.
             Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .fillMaxHeight(if (largeArtwork) 0.60f else 0.48f)
-                    .align(Alignment.TopCenter)
-            ) {
-                if (track.thumbnailUrl.isNotBlank()) {
-                    val coverReq = remember(track.thumbnailUrl, lowMemory) {
-                        ImageRequest.Builder(context)
-                            .data(track.thumbnailUrl)
-                            .size(if (lowMemory) 512 else 960, if (lowMemory) 512 else 960)
-                            .crossfade(false)
-                            .memoryCachePolicy(CachePolicy.ENABLED)
-                            .diskCachePolicy(CachePolicy.ENABLED)
-                            .build()
-                    }
-                    AsyncImage(
-                        model = coverReq,
-                        contentDescription = track.title,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .then(
-                                if (largeArtwork) Modifier
-                                else Modifier.statusBarsPadding().padding(horizontal = 24.dp, vertical = 32.dp).clip(RoundedCornerShape(24.dp))
-                            )
-                    )
-                } else {
-                    Box(
-                        modifier = Modifier.fillMaxSize().background(MochyColors.CardElevated),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(Icons.Default.MusicNote, null, tint = Color.White.copy(alpha = 0.4f), modifier = Modifier.size(72.dp))
-                    }
-                }
-                // Seamless multi-stop fade from artwork into atmospheric dark tint
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(
-                            Brush.verticalGradient(
-                                colorStops = arrayOf(
-                                    0.0f to Color(0x55000000),
-                                    0.22f to Color.Transparent,
-                                    0.58f to atmosphericTint.copy(alpha = 0.25f),
-                                    0.86f to atmosphericTint.copy(alpha = 0.88f),
-                                    1.0f to atmosphericTint
-                                )
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            colorStops = arrayOf(
+                                0.0f to atmosphericTint.copy(alpha = 0.55f),
+                                0.45f to atmosphericTint.copy(alpha = 0.72f),
+                                0.80f to bottomTint.copy(alpha = 0.90f),
+                                1.0f to Color(0xF008080B)
                             )
                         )
-                )
-            }
+                    )
+            )
         }
 
         Column(
@@ -3889,338 +3802,475 @@ private fun FullPlayerScreen(
                 .fillMaxSize()
                 .statusBarsPadding()
         ) {
+            // Top bar with drag-to-dismiss handle + close button + prominent Video/Audio side toggle
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .pointerInput(Unit) {
+                        detectVerticalDragGestures(
+                            onVerticalDrag = { change, dragAmount ->
+                                change.consume()
+                                dragDismissOffset = (dragDismissOffset + dragAmount).coerceAtLeast(0f)
+                            },
+                            onDragEnd = {
+                                if (dragDismissOffset > 140f) onBack()
+                                dragDismissOffset = 0f
+                            },
+                            onDragCancel = { dragDismissOffset = 0f }
+                        )
+                    }
+                    .padding(horizontal = 18.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                MochyCircleIconButton(
+                    icon = Icons.Default.KeyboardArrowDown,
+                    contentDescription = "Close player",
+                    onClick = onBack,
+                    size = 38.dp,
+                    containerColor = Color.White.copy(alpha = 0.14f),
+                    iconTint = Color.White
+                )
+
+                Box(
+                    modifier = Modifier.weight(1f),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(40.dp)
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(Color.White.copy(alpha = 0.36f))
+                    )
+                }
+
+                // Prominent adaptive Video / Audio toggle pill right on the player side header
+                if (canShowVideoToggle) {
+                    Surface(
+                        color = if (videoMode) Color.White else Color.White.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(50),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = if (videoMode) 0.0f else 0.20f)),
+                        modifier = Modifier
+                            .height(36.dp)
+                            .clip(RoundedCornerShape(50))
+                            .clickable(enabled = !loadingVideo, onClick = onVideo)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 13.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            if (loadingVideo) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(14.dp),
+                                    strokeWidth = 2.dp,
+                                    color = if (videoMode) Color.Black else Color.White
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = if (videoMode) Icons.Default.MusicNote else Icons.Default.OndemandVideo,
+                                    contentDescription = if (videoMode) "Switch to audio" else "Play video",
+                                    tint = if (videoMode) Color(0xFF0E0E10) else Color.White,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                            Text(
+                                text = when {
+                                    loadingVideo -> "Loading"
+                                    videoMode -> "Audio"
+                                    else -> "Video"
+                                },
+                                color = if (videoMode) Color(0xFF0E0E10) else Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                } else {
+                    Spacer(Modifier.size(38.dp))
+                }
+            }
+
+            // Main scrollable body filling the viewport gracefully (NO dead black void!)
             Column(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState()),
-                horizontalAlignment = Alignment.CenterHorizontally
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.SpaceEvenly
             ) {
-            // Centered top drag handle (tap closes player)
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(onClick = onBack)
-                    .padding(top = 10.dp, bottom = 10.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Box(
-                    modifier = Modifier
-                        .width(38.dp)
-                        .height(4.dp)
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(Color.White.copy(alpha = 0.34f))
-                )
-            }
-
-            if (videoMode && track.videoUrl.isNotBlank()) {
-                Spacer(Modifier.height(14.dp))
-                AndroidView(
-                    factory = { viewContext ->
-                        PlayerView(viewContext).apply {
-                            useController = false
-                            this.player = player
-                        }
-                    },
-                    update = { it.player = player },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 18.dp)
-                        .aspectRatio(16f / 9f)
-                        .clip(RoundedCornerShape(22.dp))
-                )
-                Spacer(Modifier.height(100.dp))
-            } else {
-                Spacer(Modifier.height(if (largeArtwork) 310.dp else 250.dp))
-            }
-
-            // Metadata row over gradient seam (Title + outlined format badge + Heart & Expand buttons)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 24.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(3.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                // Hero Video or Framed Rounded Artwork with crisp shadow & zero text overlap
+                if (videoMode && track.videoUrl.isNotBlank()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 14.dp)
                     ) {
-                        Text(
-                            text = track.title,
-                            fontSize = 23.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = Color.White,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false)
-                        )
-                        Box(
+                        AndroidView(
+                            factory = { viewContext ->
+                                PlayerView(viewContext).apply {
+                                    useController = false
+                                    this.player = player
+                                }
+                            },
+                            update = { it.player = player },
                             modifier = Modifier
-                                .clip(RoundedCornerShape(5.dp))
-                                .border(BorderStroke(1.dp, Color.White.copy(alpha = 0.42f)), RoundedCornerShape(5.dp))
-                                .padding(horizontal = 5.dp, vertical = 1.dp)
-                        ) {
-                            Text(
-                                text = badgeText,
-                                color = Color.White.copy(alpha = 0.85f),
-                                fontSize = 9.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                letterSpacing = 0.5.sp
-                            )
-                        }
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = if (loading && statusLine.isNotBlank()) statusLine else track.artist,
-                            fontSize = 15.sp,
-                            color = Color.White.copy(alpha = 0.68f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        if (track.uploaderVerified && !loading) {
-                            Spacer(Modifier.width(5.dp))
-                            Icon(Icons.Default.Verified, null, tint = Color.White.copy(alpha = 0.8f), modifier = Modifier.size(15.dp))
-                        }
-                    }
-                }
-                Spacer(Modifier.width(10.dp))
-                MochyCircleIconButton(
-                    icon = if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                    contentDescription = "Favourite",
-                    onClick = onFavorite,
-                    size = 40.dp,
-                    containerColor = Color.White.copy(alpha = 0.14f),
-                    iconTint = Color.White
-                )
-                Spacer(Modifier.width(8.dp))
-                MochyCircleIconButton(
-                    icon = if (showMoreControls) Icons.Default.ExpandMore else Icons.Default.ExpandLess,
-                    contentDescription = "More controls",
-                    onClick = { showMoreControls = !showMoreControls },
-                    size = 40.dp,
-                    containerColor = Color.White.copy(alpha = 0.14f),
-                    iconTint = Color.White
-                )
-            }
-
-            Spacer(Modifier.height(22.dp))
-
-            Box(Modifier.fillMaxWidth().padding(horizontal = 24.dp)) {
-                PlayerTimeline(
-                    positionState = positionState,
-                    durationState = durationState,
-                    scrubbing = scrubbing,
-                    scrubPositionState = scrubPositionState,
-                    onSeekStart = onSeekStart,
-                    onSeekChange = onSeekChange,
-                    onSeekFinish = onSeekFinish
-                )
-            }
-
-            Spacer(Modifier.height(22.dp))
-
-            // Iconic Mochy giant bare centered transport trio with subtle Shuffle & Repeat flanks
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(onClick = onShuffle, modifier = Modifier.size(40.dp)) {
-                    Icon(
-                        Icons.Default.Shuffle,
-                        contentDescription = "Shuffle",
-                        tint = if (shuffleEnabled) Color.White else Color.White.copy(alpha = 0.42f),
-                        modifier = Modifier.size(21.dp)
-                    )
-                }
-                IconButton(onClick = onPrevious, modifier = Modifier.size(56.dp)) {
-                    Icon(
-                        Icons.Default.FastRewind,
-                        contentDescription = "Previous",
-                        tint = Color.White,
-                        modifier = Modifier.size(42.dp)
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .size(74.dp)
-                        .clip(CircleShape)
-                        .clickable(enabled = !loading, onClick = onPlayPause),
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (loading) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(30.dp),
-                            strokeWidth = 2.6.dp,
-                            color = Color.White
-                        )
-                    } else {
-                        Icon(
-                            imageVector = if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
-                            contentDescription = "Play or pause",
-                            tint = Color.White,
-                            modifier = Modifier.size(58.dp)
+                                .fillMaxWidth()
+                                .aspectRatio(16f / 9f)
+                                .clip(RoundedCornerShape(22.dp))
+                                .background(Color.Black)
                         )
                     }
-                }
-                IconButton(onClick = onNext, modifier = Modifier.size(56.dp)) {
-                    Icon(
-                        Icons.Default.FastForward,
-                        contentDescription = "Next",
-                        tint = Color.White,
-                        modifier = Modifier.size(42.dp)
-                    )
-                }
-                IconButton(onClick = onRepeat, modifier = Modifier.size(40.dp)) {
-                    Icon(
-                        if (repeatMode == 2) Icons.Default.RepeatOne else Icons.Default.Repeat,
-                        contentDescription = "Repeat",
-                        tint = if (repeatMode > 0) Color.White else Color.White.copy(alpha = 0.42f),
-                        modifier = Modifier.size(21.dp)
-                    )
-                }
-            }
-
-            Spacer(Modifier.height(26.dp))
-
-            // Expandable extra controls panel (volume, speed, 10s seek, save, playlist, video, share, stats, description)
-            AnimatedVisibility(
-                visible = showMoreControls,
-                enter = fadeIn(tween(150)) + expandVertically(tween(200)),
-                exit = fadeOut(tween(120)) + shrinkVertically(tween(180))
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp)
-                        .padding(bottom = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Surface(
-                        color = Color.White.copy(alpha = 0.08f),
-                        shape = RoundedCornerShape(22.dp),
-                        border = BorderStroke(1.dp, MochyColors.Hairline),
-                        modifier = Modifier.fillMaxWidth()
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = if (largeArtwork) 22.dp else 36.dp, vertical = 10.dp),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                PlayerActionButton(Icons.Default.Replay10, "-10s", onSeekBack, Modifier.weight(1f))
-                                PlayerActionButton(Icons.Default.Speed, "${playbackSpeed}×", onSpeed, Modifier.weight(1f))
-                                PlayerActionButton(Icons.Default.Forward10, "+10s", onSeekForward, Modifier.weight(1f))
-                                PlayerActionButton(Icons.Default.Share, "Share", onShare, Modifier.weight(1f))
-                            }
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                PlayerActionButton(Icons.Default.PlaylistAdd, "Playlist", onAddToPlaylist, Modifier.weight(1f))
-                                PlayerActionButton(Icons.Default.Download, "Save", onDownload, Modifier.weight(1f))
-                                if (track.videoUrl.isNotBlank()) {
-                                    PlayerActionButton(Icons.Default.OndemandVideo, if (videoMode) "Audio" else "Video", onVideo, Modifier.weight(1f), highlighted = videoMode)
-                                }
-                            }
-                        }
-                    }
-
-                    Surface(
-                        color = Color.White.copy(alpha = 0.08f),
-                        shape = RoundedCornerShape(22.dp),
-                        border = BorderStroke(1.dp, MochyColors.Hairline),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Default.VolumeUp, null, tint = Color.White, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(8.dp))
-                                Text("Device volume", modifier = Modifier.weight(1f), fontWeight = FontWeight.Medium, color = Color.White, fontSize = 13.sp)
-                                Text("${(deviceVolume * 100).toInt()}%", fontSize = 11.sp, color = MochyColors.TextSecondary)
-                            }
-                            Slider(
-                                value = deviceVolume,
-                                onValueChange = onDeviceVolume,
-                                modifier = Modifier.fillMaxWidth(),
-                                colors = SliderDefaults.colors(
-                                    thumbColor = Color.White,
-                                    activeTrackColor = Color.White,
-                                    inactiveTrackColor = Color.White.copy(alpha = 0.2f)
-                                )
-                            )
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Default.GraphicEq, null, tint = Color.White, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(8.dp))
-                                Text("Song volume", modifier = Modifier.weight(1f), fontWeight = FontWeight.Medium, color = Color.White, fontSize = 13.sp)
-                                Text("${(songVolume * 100).toInt()}%", fontSize = 11.sp, color = MochyColors.TextSecondary)
-                            }
-                            Slider(
-                                value = songVolume,
-                                onValueChange = onSongVolume,
-                                modifier = Modifier.fillMaxWidth(),
-                                colors = SliderDefaults.colors(
-                                    thumbColor = Color.White,
-                                    activeTrackColor = Color.White,
-                                    inactiveTrackColor = Color.White.copy(alpha = 0.2f)
-                                )
-                            )
-                        }
-                    }
-
-                    if (showStats) {
                         Surface(
-                            color = Color.White.copy(alpha = 0.08f),
-                            shape = RoundedCornerShape(22.dp),
-                            border = BorderStroke(1.dp, MochyColors.Hairline),
-                            modifier = Modifier.fillMaxWidth()
+                            shape = RoundedCornerShape(28.dp),
+                            color = MochyColors.CardElevated,
+                            shadowElevation = 24.dp,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .aspectRatio(1f)
+                                .graphicsLayer {
+                                    scaleX = artScale
+                                    scaleY = artScale
+                                }
                         ) {
-                            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text("Track details", fontSize = 12.sp, color = MochyColors.TextSecondary, fontWeight = FontWeight.SemiBold)
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                    DetailMetric("Views", formatCount(track.viewCount))
-                                    DetailMetric("Likes", formatCount(track.likeCount))
-                                    DetailMetric("Length", formatDuration(track.durationSeconds))
+                            if (track.thumbnailUrl.isNotBlank()) {
+                                val coverReq = remember(track.thumbnailUrl, lowMemory) {
+                                    ImageRequest.Builder(context)
+                                        .data(track.thumbnailUrl)
+                                        .size(if (lowMemory) 512 else 960, if (lowMemory) 512 else 960)
+                                        .crossfade(false)
+                                        .memoryCachePolicy(CachePolicy.ENABLED)
+                                        .diskCachePolicy(CachePolicy.ENABLED)
+                                        .build()
                                 }
-                                if (track.uploadDate.isNotBlank()) {
-                                    Text("Uploaded ${track.uploadDate}", color = MochyColors.TextSecondary, fontSize = 12.sp)
-                                }
-                            }
-                        }
-                    }
-
-                    if (track.description.isNotBlank()) {
-                        Surface(
-                            color = Color.White.copy(alpha = 0.08f),
-                            shape = RoundedCornerShape(22.dp),
-                            border = BorderStroke(1.dp, MochyColors.Hairline),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(Modifier.padding(16.dp)) {
-                                Row(Modifier.fillMaxWidth().clickable(onClick = onDescription), verticalAlignment = Alignment.CenterVertically) {
-                                    Text("About this track", modifier = Modifier.weight(1f), fontWeight = FontWeight.SemiBold, color = Color.White)
-                                    Icon(if (expandedDescription) Icons.Default.ExpandLess else Icons.Default.ExpandMore, null, tint = MochyColors.TextSecondary)
-                                }
-                                if (expandedDescription) {
-                                    Spacer(Modifier.height(8.dp))
-                                    Text(
-                                        Html.fromHtml(track.description, Html.FROM_HTML_MODE_COMPACT).toString().trim(),
-                                        color = MochyColors.TextSecondary,
-                                        fontSize = 12.sp
+                                AsyncImage(
+                                    model = coverReq,
+                                    contentDescription = track.title,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            } else {
+                                Box(
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        Icons.Default.MusicNote,
+                                        null,
+                                        tint = Color.White.copy(alpha = 0.4f),
+                                        modifier = Modifier.size(72.dp)
                                     )
                                 }
                             }
                         }
                     }
                 }
+
+                // Controls cluster — clean, airy, high contrast over rich atmospheric gradient
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 12.dp, bottom = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(20.dp)
+                ) {
+                    // Metadata row (Title + Format badge + Heart + Expand chevron)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 24.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = track.title,
+                                    fontSize = 23.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(5.dp))
+                                        .border(BorderStroke(1.dp, Color.White.copy(alpha = 0.42f)), RoundedCornerShape(5.dp))
+                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                ) {
+                                    Text(
+                                        text = badgeText,
+                                        color = Color.White.copy(alpha = 0.9f),
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        letterSpacing = 0.5.sp
+                                    )
+                                }
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = if (loading && statusLine.isNotBlank()) statusLine else track.artist,
+                                    fontSize = 15.sp,
+                                    color = Color.White.copy(alpha = 0.74f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (track.uploaderVerified && !loading) {
+                                    Spacer(Modifier.width(5.dp))
+                                    Icon(Icons.Default.Verified, null, tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(15.dp))
+                                }
+                            }
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        MochyCircleIconButton(
+                            icon = if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                            contentDescription = "Favourite",
+                            onClick = onFavorite,
+                            size = 40.dp,
+                            containerColor = Color.White.copy(alpha = 0.14f),
+                            iconTint = if (isFavorite) Color(0xFFFF6B81) else Color.White
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        MochyCircleIconButton(
+                            icon = if (showMoreControls) Icons.Default.ExpandMore else Icons.Default.ExpandLess,
+                            contentDescription = "More controls",
+                            onClick = { showMoreControls = !showMoreControls },
+                            size = 40.dp,
+                            containerColor = Color.White.copy(alpha = 0.14f),
+                            iconTint = Color.White
+                        )
+                    }
+
+                    // Slim white timeline
+                    Box(Modifier.fillMaxWidth().padding(horizontal = 24.dp)) {
+                        PlayerTimeline(
+                            positionState = positionState,
+                            durationState = durationState,
+                            scrubbing = scrubbing,
+                            scrubPositionState = scrubPositionState,
+                            onSeekStart = onSeekStart,
+                            onSeekChange = onSeekChange,
+                            onSeekFinish = onSeekFinish
+                        )
+                    }
+
+                    // Giant centered transport trio with Shuffle & Repeat flanks
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(onClick = onShuffle, modifier = Modifier.size(42.dp)) {
+                            Icon(
+                                Icons.Default.Shuffle,
+                                contentDescription = "Shuffle",
+                                tint = if (shuffleEnabled) Color.White else Color.White.copy(alpha = 0.45f),
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                        IconButton(onClick = onPrevious, modifier = Modifier.size(58.dp)) {
+                            Icon(
+                                Icons.Default.FastRewind,
+                                contentDescription = "Previous",
+                                tint = Color.White,
+                                modifier = Modifier.size(42.dp)
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(76.dp)
+                                .clip(CircleShape)
+                                .background(Color.White)
+                                .clickable(enabled = !loading, onClick = onPlayPause),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (loading) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(28.dp),
+                                    strokeWidth = 2.6.dp,
+                                    color = Color(0xFF0E0E10)
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                    contentDescription = "Play or pause",
+                                    tint = Color(0xFF0E0E10),
+                                    modifier = Modifier.size(44.dp)
+                                )
+                            }
+                        }
+                        IconButton(onClick = onNext, modifier = Modifier.size(58.dp)) {
+                            Icon(
+                                Icons.Default.FastForward,
+                                contentDescription = "Next",
+                                tint = Color.White,
+                                modifier = Modifier.size(42.dp)
+                            )
+                        }
+                        IconButton(onClick = onRepeat, modifier = Modifier.size(42.dp)) {
+                            Icon(
+                                if (repeatMode == 2) Icons.Default.RepeatOne else Icons.Default.Repeat,
+                                contentDescription = "Repeat",
+                                tint = if (repeatMode > 0) Color.White else Color.White.copy(alpha = 0.45f),
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    }
+
+                    // Expandable extra controls panel
+                    AnimatedVisibility(
+                        visible = showMoreControls,
+                        enter = fadeIn(tween(150)) + expandVertically(tween(200)),
+                        exit = fadeOut(tween(120)) + shrinkVertically(tween(180))
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp)
+                                .padding(bottom = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Surface(
+                                color = Color.White.copy(alpha = 0.08f),
+                                shape = RoundedCornerShape(22.dp),
+                                border = BorderStroke(1.dp, MochyColors.Hairline),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        PlayerActionButton(Icons.Default.Replay10, "-10s", onSeekBack, Modifier.weight(1f))
+                                        PlayerActionButton(Icons.Default.Speed, "${playbackSpeed}×", onSpeed, Modifier.weight(1f))
+                                        PlayerActionButton(Icons.Default.Forward10, "+10s", onSeekForward, Modifier.weight(1f))
+                                        PlayerActionButton(Icons.Default.Share, "Share", onShare, Modifier.weight(1f))
+                                    }
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        PlayerActionButton(Icons.Default.PlaylistAdd, "Playlist", onAddToPlaylist, Modifier.weight(1f))
+                                        PlayerActionButton(Icons.Default.Download, "Save", onDownload, Modifier.weight(1f))
+                                        if (canShowVideoToggle) {
+                                            PlayerActionButton(
+                                                Icons.Default.OndemandVideo,
+                                                if (videoMode) "Audio" else "Video",
+                                                onVideo,
+                                                Modifier.weight(1f),
+                                                highlighted = videoMode
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            Surface(
+                                color = Color.White.copy(alpha = 0.08f),
+                                shape = RoundedCornerShape(22.dp),
+                                border = BorderStroke(1.dp, MochyColors.Hairline),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(Icons.Default.VolumeUp, null, tint = Color.White, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("Device volume", modifier = Modifier.weight(1f), fontWeight = FontWeight.Medium, color = Color.White, fontSize = 13.sp)
+                                        Text("${(deviceVolume * 100).toInt()}%", fontSize = 11.sp, color = MochyColors.TextSecondary)
+                                    }
+                                    Slider(
+                                        value = deviceVolume,
+                                        onValueChange = onDeviceVolume,
+                                        modifier = Modifier.fillMaxWidth(),
+                                        colors = SliderDefaults.colors(
+                                            thumbColor = Color.White,
+                                            activeTrackColor = Color.White,
+                                            inactiveTrackColor = Color.White.copy(alpha = 0.2f)
+                                        )
+                                    )
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(Icons.Default.GraphicEq, null, tint = Color.White, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(8.dp))
+                                        Text("Song volume", modifier = Modifier.weight(1f), fontWeight = FontWeight.Medium, color = Color.White, fontSize = 13.sp)
+                                        Text("${(songVolume * 100).toInt()}%", fontSize = 11.sp, color = MochyColors.TextSecondary)
+                                    }
+                                    Slider(
+                                        value = songVolume,
+                                        onValueChange = onSongVolume,
+                                        modifier = Modifier.fillMaxWidth(),
+                                        colors = SliderDefaults.colors(
+                                            thumbColor = Color.White,
+                                            activeTrackColor = Color.White,
+                                            inactiveTrackColor = Color.White.copy(alpha = 0.2f)
+                                        )
+                                    )
+                                }
+                            }
+
+                            if (showStats) {
+                                Surface(
+                                    color = Color.White.copy(alpha = 0.08f),
+                                    shape = RoundedCornerShape(22.dp),
+                                    border = BorderStroke(1.dp, MochyColors.Hairline),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Text("Track details", fontSize = 12.sp, color = MochyColors.TextSecondary, fontWeight = FontWeight.SemiBold)
+                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                            DetailMetric("Views", formatCount(track.viewCount))
+                                            DetailMetric("Likes", formatCount(track.likeCount))
+                                            DetailMetric("Length", formatDuration(track.durationSeconds))
+                                        }
+                                        if (track.uploadDate.isNotBlank()) {
+                                            Text("Uploaded ${track.uploadDate}", color = MochyColors.TextSecondary, fontSize = 12.sp)
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (track.description.isNotBlank()) {
+                                Surface(
+                                    color = Color.White.copy(alpha = 0.08f),
+                                    shape = RoundedCornerShape(22.dp),
+                                    border = BorderStroke(1.dp, MochyColors.Hairline),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(Modifier.padding(16.dp)) {
+                                        Row(Modifier.fillMaxWidth().clickable(onClick = onDescription), verticalAlignment = Alignment.CenterVertically) {
+                                            Text("About this track", modifier = Modifier.weight(1f), fontWeight = FontWeight.SemiBold, color = Color.White)
+                                            Icon(if (expandedDescription) Icons.Default.ExpandLess else Icons.Default.ExpandMore, null, tint = MochyColors.TextSecondary)
+                                        }
+                                        if (expandedDescription) {
+                                            Spacer(Modifier.height(8.dp))
+                                            Text(
+                                                Html.fromHtml(track.description, Html.FROM_HTML_MODE_COMPACT).toString().trim(),
+                                                color = MochyColors.TextSecondary,
+                                                fontSize = 12.sp
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
-            }
-
-            // Iconic Mochy peeking bottom rounded sheet dock (3 dots + Lyrics / Queue / EQ)
+            // Pinned peeking bottom sheet dock (3 dots + Lyrics / Queue / EQ)
             Surface(
                 color = Color.White.copy(alpha = 0.10f),
                 shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.09f)),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
@@ -4229,9 +4279,8 @@ private fun FullPlayerScreen(
                         .navigationBarsPadding()
                         .padding(horizontal = 20.dp, vertical = 14.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    // 3-dot page indicator matching Mochy player card
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                         Box(Modifier.size(6.dp).clip(CircleShape).background(Color.White))
                         Box(Modifier.size(5.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.35f)))
@@ -4443,9 +4492,13 @@ private fun LyricsScreen(
     lyrics: String,
     timedLyrics: List<TimedLyric>,
     lyricsStatus: String,
+    sourceLabel: String,
+    offsetMs: Long,
     positionState: LongState,
     onBack: (() -> Unit)?,
     onSeekTo: (Long) -> Unit,
+    onAdjustOffset: (Long) -> Unit,
+    onRetry: () -> Unit,
     onLyricsChange: (String) -> Unit
 ) {
     val context = LocalContext.current
@@ -4456,9 +4509,17 @@ private fun LyricsScreen(
         if (timedLyrics.isEmpty() && lyrics.contains('[')) LyricParser.parseSyncedLyrics(lyrics) else emptyList()
     }
     val displayTimed = if (timedLyrics.isNotEmpty()) timedLyrics else parsedFallback
+    val effectivePositionMs by remember(offsetMs) {
+        derivedStateOf { (positionState.longValue + offsetMs).coerceAtLeast(0L) }
+    }
     val activeIndex by remember(displayTimed) {
         derivedStateOf {
-            LyricParser.activeIndex(displayTimed, positionState.longValue).coerceAtLeast(0)
+            LyricParser.activeIndex(displayTimed, effectivePositionMs).coerceAtLeast(0)
+        }
+    }
+    val inIntroGap by remember(displayTimed) {
+        derivedStateOf {
+            displayTimed.isNotEmpty() && displayTimed.first().timeMs - effectivePositionMs > 2_500L
         }
     }
 
@@ -4519,7 +4580,6 @@ private fun LyricsScreen(
                 .statusBarsPadding()
                 .navigationBarsPadding()
         ) {
-            // Centered top drag handle
             if (onBack != null) {
                 Box(
                     modifier = Modifier
@@ -4538,7 +4598,7 @@ private fun LyricsScreen(
                 }
             }
 
-            // Compact left-aligned track header matching Mochy's app-lyrics.webp
+            // Track header + source pill + Edit button
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -4573,50 +4633,141 @@ private fun LyricsScreen(
                     )
                 }
                 MochyCircleIconButton(
+                    icon = Icons.Default.Refresh,
+                    contentDescription = "Refresh lyrics",
+                    onClick = onRetry,
+                    size = 36.dp,
+                    containerColor = Color.White.copy(alpha = 0.12f),
+                    iconTint = Color.White
+                )
+                Spacer(Modifier.width(8.dp))
+                MochyCircleIconButton(
                     icon = if (showEditor) Icons.Default.Check else Icons.Default.EditNote,
                     contentDescription = if (showEditor) "Done editing" else "Paste or edit lyrics",
                     onClick = { showEditor = !showEditor },
-                    size = 38.dp,
+                    size = 36.dp,
                     containerColor = Color.White.copy(alpha = 0.12f),
                     iconTint = Color.White
                 )
             }
 
-            // Left-aligned 3-dot indicator matching Mochy lyrics layout
+            // Source indicator + sync offset adjuster bar (when synced lyrics are active)
             Row(
-                modifier = Modifier.padding(horizontal = 22.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Box(Modifier.size(6.dp).clip(CircleShape).background(Color.White))
-                Box(Modifier.size(5.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.32f)))
-                Box(Modifier.size(5.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.32f)))
+                if (sourceLabel.isNotBlank()) {
+                    Surface(
+                        color = Color.White.copy(alpha = 0.12f),
+                        shape = RoundedCornerShape(50)
+                    ) {
+                        Text(
+                            text = sourceLabel,
+                            color = Color.White.copy(alpha = 0.85f),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                } else {
+                    Spacer(Modifier.width(4.dp))
+                }
+
+                if (displayTimed.isNotEmpty()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Surface(
+                            color = Color.White.copy(alpha = 0.12f),
+                            shape = RoundedCornerShape(50),
+                            modifier = Modifier.clip(RoundedCornerShape(50)).clickable { onAdjustOffset(offsetMs - 500L) }
+                        ) {
+                            Text("-0.5s", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp))
+                        }
+                        if (offsetMs != 0L) {
+                            Surface(
+                                color = Color.White.copy(alpha = 0.2f),
+                                shape = RoundedCornerShape(50),
+                                modifier = Modifier.clip(RoundedCornerShape(50)).clickable { onAdjustOffset(0L) }
+                            ) {
+                                Text(
+                                    text = "${if (offsetMs > 0) "+" else ""}${offsetMs / 1000.0}s",
+                                    color = Color.White,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                        Surface(
+                            color = Color.White.copy(alpha = 0.12f),
+                            shape = RoundedCornerShape(50),
+                            modifier = Modifier.clip(RoundedCornerShape(50)).clickable { onAdjustOffset(offsetMs + 500L) }
+                        ) {
+                            Text("+0.5s", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp))
+                        }
+                    }
+                }
+            }
+
+            if (inIntroGap && displayTimed.isNotEmpty()) {
+                val pulse = rememberInfiniteTransition(label = "InterludePulse")
+                val dotAlpha by pulse.animateFloat(
+                    initialValue = 0.28f,
+                    targetValue = 0.95f,
+                    animationSpec = infiniteRepeatable(tween(700, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+                    label = "InterludeDot"
+                )
+                Row(
+                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    repeat(3) { idx ->
+                        Box(
+                            Modifier
+                                .size(9.dp)
+                                .graphicsLayer { alpha = (dotAlpha - idx * 0.14f).coerceIn(0.25f, 1f) }
+                                .clip(CircleShape)
+                                .background(Color.White)
+                        )
+                    }
+                }
             }
 
             if (displayTimed.isNotEmpty()) {
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 22.dp),
-                    contentPadding = PaddingValues(top = 42.dp, bottom = 140.dp),
+                    contentPadding = PaddingValues(top = 36.dp, bottom = 140.dp),
                     verticalArrangement = Arrangement.spacedBy(20.dp)
                 ) {
                     itemsIndexed(displayTimed, key = { index, line -> "${line.timeMs}_$index" }) { index, line ->
-                        val isActive = index == activeIndex
+                        val isActive = index == activeIndex && !inIntroGap
                         val distance = kotlin.math.abs(index - activeIndex)
                         val targetAlpha = when {
                             isActive -> 1f
-                            distance == 1 -> 0.42f
+                            distance == 1 -> 0.44f
                             distance == 2 -> 0.28f
-                            else -> 0.18f
+                            else -> 0.17f
                         }
-                        val animDuration = if (lowMemory) 140 else 260
+                        val animDuration = if (lowMemory) 140 else 240
                         val alpha by animateFloatAsState(
                             targetValue = targetAlpha,
                             animationSpec = tween(durationMillis = animDuration),
                             label = "lyricAlpha"
                         )
+                        val lineScale by animateFloatAsState(
+                            targetValue = if (isActive) 1.0f else 0.94f,
+                            animationSpec = spring(dampingRatio = 0.8f, stiffness = 320f),
+                            label = "lyricScale"
+                        )
                         val textColor by animateColorAsState(
-                            targetValue = if (isActive) Color.White else Color.White.copy(alpha = 0.88f),
+                            targetValue = if (isActive) Color.White else Color.White.copy(alpha = 0.9f),
                             animationSpec = tween(durationMillis = animDuration),
                             label = "lyricColor"
                         )
@@ -4625,18 +4776,23 @@ private fun LyricsScreen(
                             text = line.text,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .graphicsLayer { this.alpha = alpha }
+                                .graphicsLayer {
+                                    this.alpha = alpha
+                                    transformOrigin = TransformOrigin(0f, 0.5f)
+                                    scaleX = lineScale
+                                    scaleY = lineScale
+                                }
                                 .clip(RoundedCornerShape(10.dp))
-                                .clickable { onSeekTo(line.timeMs) }
+                                .clickable { onSeekTo((line.timeMs - offsetMs).coerceAtLeast(0L)) }
                                 .padding(vertical = 3.dp),
                             textAlign = TextAlign.Start,
-                            fontSize = if (isActive) 26.sp else 23.sp,
+                            fontSize = 25.sp,
                             fontWeight = FontWeight.Bold,
                             color = textColor,
-                            lineHeight = if (isActive) 33.sp else 30.sp,
+                            lineHeight = 32.sp,
                             style = androidx.compose.ui.text.TextStyle(
                                 shadow = if (isActive) Shadow(
-                                    color = Color.White.copy(alpha = 0.42f),
+                                    color = Color.White.copy(alpha = 0.38f),
                                     offset = Offset.Zero,
                                     blurRadius = if (lowMemory) 8f else 18f
                                 ) else null
@@ -4654,11 +4810,11 @@ private fun LyricsScreen(
                 ) {
                     Text(
                         text = lyrics,
-                        fontSize = 23.sp,
+                        fontSize = 22.sp,
                         fontWeight = FontWeight.Bold,
                         color = Color.White.copy(alpha = 0.94f),
                         textAlign = TextAlign.Start,
-                        lineHeight = 32.sp
+                        lineHeight = 31.sp
                     )
                 }
             } else {
@@ -4666,7 +4822,7 @@ private fun LyricsScreen(
                     modifier = Modifier.weight(1f).fillMaxWidth().padding(28.dp),
                     contentAlignment = Alignment.CenterStart
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Icon(
                             Icons.Default.Lyrics,
                             contentDescription = null,
@@ -4679,18 +4835,33 @@ private fun LyricsScreen(
                             fontSize = 18.sp,
                             fontWeight = FontWeight.SemiBold
                         )
-                        Surface(
-                            color = Color.White.copy(alpha = 0.14f),
-                            shape = RoundedCornerShape(50),
-                            modifier = Modifier.clip(RoundedCornerShape(50)).clickable { showEditor = true }
-                        ) {
-                            Text(
-                                text = "Paste lyrics or LRC",
-                                color = Color.White,
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 14.sp,
-                                modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
-                            )
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Surface(
+                                color = Color.White.copy(alpha = 0.14f),
+                                shape = RoundedCornerShape(50),
+                                modifier = Modifier.clip(RoundedCornerShape(50)).clickable { onRetry() }
+                            ) {
+                                Text(
+                                    text = "Retry",
+                                    color = Color.White,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 14.sp,
+                                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
+                                )
+                            }
+                            Surface(
+                                color = Color.White.copy(alpha = 0.14f),
+                                shape = RoundedCornerShape(50),
+                                modifier = Modifier.clip(RoundedCornerShape(50)).clickable { showEditor = true }
+                            ) {
+                                Text(
+                                    text = "Paste lyrics or LRC",
+                                    color = Color.White,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 14.sp,
+                                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
+                                )
+                            }
                         }
                     }
                 }
