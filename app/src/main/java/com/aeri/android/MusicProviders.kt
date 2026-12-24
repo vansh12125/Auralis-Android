@@ -123,7 +123,7 @@ private class NewPipeCatalogProvider(
  * is tried with tight timeouts, per-instance failure cooldowns, and a strict
  * max-attempt budget so slow networks never stall waiting on dead instances.
  */
-private object PipedMusicProvider : MusicProvider {
+internal object PipedMusicProvider : MusicProvider {
     override val id = "piped"
     override val serviceId = 0
 

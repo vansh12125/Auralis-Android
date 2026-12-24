@@ -548,7 +548,7 @@ object DecoupledVideoSession {
                 }
             }
             surface?.release()
-            main.post(onFreed)
+            main.post { onFreed() }
         }
     }
 
@@ -596,7 +596,7 @@ object DecoupledVideoSession {
                     .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true)
                     .clearViewportSizeConstraints()
                     .build()
-                ownerTexture?.let { surfaces[it] }?.let(::setVideoSurface)
+                ownerTexture?.let { surfaces[it] }?.let { setVideoSurface(it) }
                 addListener(listener)
                 addAnalyticsListener(frameWatch)
                 player = this
