@@ -29,9 +29,8 @@ Auralis is an Android music player built with Kotlin and Jetpack Compose. It com
 
 ## Screenshots
 
-The screenshots below are the showcase area for the app. Add real screenshots from your device to `docs/screenshots/` using the filenames shown here. The gallery will display them automatically once the image files are committed.
+The screenshots below show Auralis running on Android, including its main screens and playback features.
 
-<!--
 ### Home and discovery
 ![Auralis home screen](docs/screenshots/home.png)
 
@@ -55,9 +54,7 @@ The screenshots below are the showcase area for the app. Add real screenshots fr
 
 ### Channel page
 ![Auralis channel page](docs/screenshots/channel-page.png)
--->
 
-**Planned screenshot gallery:** Home · Search · Audio player · Video player · Lyrics · Video & data settings · Queue / playlists · Channel page.
 
 ## What's included
 
