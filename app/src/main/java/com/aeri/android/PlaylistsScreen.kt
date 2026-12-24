@@ -99,11 +99,11 @@ import coil.request.CachePolicy
 import coil.request.ImageRequest
 import java.util.Locale
 
-private val PlSurface = Color(0xFF161820)
-private val PlSurfaceElevated = Color(0xFF1E212B)
-private val PlTextPrimary = Color(0xFFF5F6FA)
-private val PlTextSecondary = Color(0xFF989DB0)
-private val PlHairline = Color.White.copy(alpha = 0.06f)
+private val PlSurface = Color(0xFF141416)
+private val PlSurfaceElevated = Color(0xFF1C1C20)
+private val PlTextPrimary = Color(0xFFFFFFFF)
+private val PlTextSecondary = Color(0xFFA0A0A8)
+private val PlHairline = Color(0x14FFFFFF)
 
 private fun formatPlaylistDuration(seconds: Long): String {
     if (seconds <= 0L) return "0 min"
@@ -223,6 +223,7 @@ fun PlaylistCoverArt(
 fun PlaylistsListSection(
     playlists: List<UserPlaylist>,
     lowMemory: Boolean,
+    bottomPadding: Dp = 20.dp,
     modifier: Modifier = Modifier,
     onCreateNew: () -> Unit,
     onImportJson: () -> Unit,
@@ -246,7 +247,8 @@ fun PlaylistsListSection(
             Button(
                 onClick = onCreateNew,
                 modifier = Modifier.weight(1f),
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(50),
+                colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color(0xFF0E0E10)),
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
             ) {
                 Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -256,7 +258,8 @@ fun PlaylistsListSection(
             FilledTonalButton(
                 onClick = onImportSpotify,
                 modifier = Modifier.weight(1f),
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(50),
+                colors = ButtonDefaults.filledTonalButtonColors(containerColor = PlSurfaceElevated, contentColor = Color.White),
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
             ) {
                 Icon(Icons.Default.FileDownload, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -272,8 +275,9 @@ fun PlaylistsListSection(
             OutlinedButton(
                 onClick = onImportJson,
                 modifier = Modifier.weight(1f),
-                shape = RoundedCornerShape(14.dp),
-                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                shape = RoundedCornerShape(50),
+                border = BorderStroke(1.dp, PlHairline),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 9.dp)
             ) {
                 Icon(Icons.Default.FileDownload, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -284,8 +288,9 @@ fun PlaylistsListSection(
                 onClick = onExportAll,
                 enabled = playlists.isNotEmpty(),
                 modifier = Modifier.weight(1f),
-                shape = RoundedCornerShape(14.dp),
-                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                shape = RoundedCornerShape(50),
+                border = BorderStroke(1.dp, PlHairline),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White, disabledContentColor = Color(0xFF71717A)),
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 9.dp)
             ) {
                 Icon(Icons.Default.FileUpload, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -337,7 +342,7 @@ fun PlaylistsListSection(
         } else {
             LazyColumn(
                 modifier = Modifier.weight(1f),
-                contentPadding = PaddingValues(bottom = 20.dp),
+                contentPadding = PaddingValues(bottom = bottomPadding),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 items(playlists, key = { it.id }) { playlist ->
@@ -731,8 +736,8 @@ fun PlaylistDetailScreen(
                     var trackMenuOpen by remember(trackKey) { mutableStateOf(false) }
 
                     Surface(
-                        color = if (isDragged) Color(0xFF232734) else PlSurface,
-                        shape = RoundedCornerShape(14.dp),
+                        color = if (isDragged) Color(0xFF28282D) else PlSurface,
+                        shape = RoundedCornerShape(18.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .animateItem(
@@ -885,7 +890,7 @@ fun AddToPlaylistSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = Color(0xFF13151C),
+        containerColor = Color(0xFF121214),
         contentColor = PlTextPrimary,
         tonalElevation = 0.dp,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)

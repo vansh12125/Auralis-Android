@@ -96,8 +96,8 @@ fun EqualizerScreen(
     ) {
         // Master toggle card
         Surface(
-            color = MaterialTheme.colorScheme.surface,
-            shape = RoundedCornerShape(20.dp),
+            color = MochyColors.Card,
+            shape = RoundedCornerShape(24.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
             Row(
@@ -110,14 +110,14 @@ fun EqualizerScreen(
                 Box(
                     modifier = Modifier
                         .size(44.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
+                        .clip(CircleShape)
+                        .background(MochyColors.IconBadge),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = Icons.Default.Equalizer,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
+                        tint = Color.White,
                         modifier = Modifier.size(22.dp)
                     )
                 }
@@ -127,13 +127,13 @@ fun EqualizerScreen(
                         text = "Equalizer",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface
+                        color = MochyColors.TextPrimary
                     )
                     Text(
                         text = if (!eqState.available) eqState.errorMessage.ifBlank { "Unavailable on this device" }
                         else "${eqState.presetName} · ${if (eqState.enabled) "Active" else "Off"}",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MochyColors.TextSecondary
                     )
                 }
                 Switch(
@@ -141,8 +141,11 @@ fun EqualizerScreen(
                     onCheckedChange = onToggleEnabled,
                     enabled = eqState.available,
                     colors = SwitchDefaults.colors(
-                        checkedThumbColor = Color.White,
-                        checkedTrackColor = MaterialTheme.colorScheme.primary
+                        checkedThumbColor = Color(0xFF0E0E10),
+                        checkedTrackColor = Color.White,
+                        uncheckedThumbColor = MochyColors.TextSecondary,
+                        uncheckedTrackColor = MochyColors.PillActive,
+                        uncheckedBorderColor = Color.Transparent
                     )
                 )
             }
@@ -181,10 +184,10 @@ fun EqualizerScreen(
                     val selected = eqState.presetName == preset.name
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(14.dp))
+                            .clip(RoundedCornerShape(50))
                             .background(
-                                if (selected) MaterialTheme.colorScheme.primary
-                                else MaterialTheme.colorScheme.surface
+                                if (selected) Color.White
+                                else MochyColors.Card
                             )
                             .clickable(enabled = eqState.available) { onSelectPreset(preset) }
                             .padding(horizontal = 16.dp, vertical = 9.dp)
@@ -193,8 +196,8 @@ fun EqualizerScreen(
                             text = preset.name,
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                            color = if (selected) MaterialTheme.colorScheme.onPrimary
-                            else MaterialTheme.colorScheme.onSurfaceVariant
+                            color = if (selected) Color(0xFF0E0E10)
+                            else MochyColors.TextSecondary
                         )
                     }
                 }
@@ -203,8 +206,8 @@ fun EqualizerScreen(
 
         // Frequency bands card — horizontal row of vertical EQ bars
         Surface(
-            color = MaterialTheme.colorScheme.surface,
-            shape = RoundedCornerShape(20.dp),
+            color = MochyColors.Card,
+            shape = RoundedCornerShape(24.dp),
             modifier = Modifier
                 .fillMaxWidth()
                 .alpha(controlsAlpha)
@@ -254,8 +257,8 @@ fun EqualizerScreen(
 
         // Bass boost & surround / virtualizer card
         Surface(
-            color = MaterialTheme.colorScheme.surface,
-            shape = RoundedCornerShape(20.dp),
+            color = MochyColors.Card,
+            shape = RoundedCornerShape(24.dp),
             modifier = Modifier
                 .fillMaxWidth()
                 .alpha(controlsAlpha)

@@ -116,8 +116,8 @@ fun QueueBottomSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = Color(0xFF13151C),
-        contentColor = Color(0xFFF5F6FA),
+        containerColor = Color(0xFF121214),
+        contentColor = Color(0xFFFFFFFF),
         tonalElevation = 0.dp,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
     ) {
@@ -405,7 +405,7 @@ private fun QueueNowPlayingRow(
 ) {
     val track = item.track
     Surface(
-        color = Color(0xFF1E212B),
+        color = Color(0xFF1C1C20),
         shape = RoundedCornerShape(16.dp),
         modifier = Modifier
             .fillMaxWidth()
@@ -529,11 +529,11 @@ private fun SwipeToDeleteQueueRow(
 
         Surface(
             color = if (isDragged) {
-                Color(0xFF232734)
+                Color(0xFF28282D)
             } else {
-                Color(0xFF181B24)
+                Color(0xFF141416)
             },
-            shape = RoundedCornerShape(14.dp),
+            shape = RoundedCornerShape(18.dp),
             modifier = Modifier
                 .fillMaxWidth()
                 .graphicsLayer { translationX = offsetX.value }

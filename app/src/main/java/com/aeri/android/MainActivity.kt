@@ -35,6 +35,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -424,15 +425,15 @@ private suspend fun extractArtworkAccent(imageUrl: String): Color? = withContext
     }.getOrNull()
 }
 
-// Unified dark-only obsidian palette (light mode and multi-theme switcher removed).
-private val AuralisBg = Color(0xFF0D0E12)
-private val AuralisNavBg = Color(0xFF101218)
-private val AuralisSurface = Color(0xFF161820)
-private val AuralisSurfaceElevated = Color(0xFF1E212B)
-private val AuralisTextPrimary = Color(0xFFF5F6FA)
-private val AuralisTextSecondary = Color(0xFF989DB0)
-private val AuralisDefaultAccent = Color(0xFFA992FF)
-private val AuralisHairline = Color.White.copy(alpha = 0.06f)
+// Unified pure AMOLED Mochy Music visual palette.
+private val AuralisBg = Color(0xFF000000)
+private val AuralisNavBg = Color(0xEB0E0E10)
+private val AuralisSurface = Color(0xFF141416)
+private val AuralisSurfaceElevated = Color(0xFF1C1C20)
+private val AuralisTextPrimary = Color(0xFFFFFFFF)
+private val AuralisTextSecondary = Color(0xFFA0A0A8)
+private val AuralisDefaultAccent = Color(0xFFFFFFFF)
+private val AuralisHairline = Color(0x14FFFFFF)
 
 private data class DownloadRecord(
     val id: Long,
@@ -454,10 +455,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // Enforce dark obsidian system bars with crisp light icons across Android versions.
+        // Enforce pure AMOLED black system bars with crisp light icons across Android versions.
         runCatching {
-            window.statusBarColor = 0xFF0D0E12.toInt()
-            window.navigationBarColor = 0xFF101218.toInt()
+            window.statusBarColor = 0xFF000000.toInt()
+            window.navigationBarColor = 0xFF000000.toInt()
             val insetsController = WindowCompat.getInsetsController(window, window.decorView)
             insetsController.isAppearanceLightStatusBars = false
             insetsController.isAppearanceLightNavigationBars = false
@@ -765,8 +766,8 @@ fun AeriApp() {
     var isPlaying by remember { mutableStateOf(false) }
     var isVideoMode by remember { mutableStateOf(false) }
 
-    // Clean, unambiguous navigation state
-    var tab by remember { mutableIntStateOf(0) } // 0 Home, 1 Search, 2 Library
+    // Clean, unambiguous 4-tab Mochy navigation state
+    var tab by remember { mutableIntStateOf(0) } // 0 Home, 1 Search, 2 Library, 3 Settings
     var showAbout by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
     var settingsPage by remember { mutableStateOf("main") } // main, equalizer, display, offline, lyrics
@@ -856,18 +857,19 @@ fun AeriApp() {
         }
     }
 
-    val colorScheme = remember(ambientAccent) {
+    val colorScheme = remember {
         darkColorScheme(
-            primary = ambientAccent,
-            secondary = AuralisDefaultAccent,
-            background = AuralisBg,
-            surface = AuralisSurface,
-            surfaceVariant = AuralisSurfaceElevated,
-            onPrimary = Color(0xFF0D0E12),
-            onBackground = AuralisTextPrimary,
-            onSurface = AuralisTextPrimary,
-            onSurfaceVariant = AuralisTextSecondary,
-            outlineVariant = Color.White.copy(alpha = 0.08f)
+            primary = Color.White,
+            secondary = MochyColors.TextSecondary,
+            background = MochyColors.Bg,
+            surface = MochyColors.Card,
+            surfaceVariant = MochyColors.CardElevated,
+            onPrimary = Color(0xFF0E0E10),
+            onSecondary = Color.White,
+            onBackground = MochyColors.TextPrimary,
+            onSurface = MochyColors.TextPrimary,
+            onSurfaceVariant = MochyColors.TextSecondary,
+            outlineVariant = MochyColors.Hairline
         )
     }
 
@@ -1551,136 +1553,99 @@ fun AeriApp() {
         openPlaylistId?.let { id -> playlists.firstOrNull { it.id == id } }
     }
 
+    val inSettingsView = showSettings || tab == 3
+    val showDockChrome = !showFullPlayer && !showLyricsOverlay && !showEqualizerOverlay &&
+        !showAbout && openPlaylist == null && !(inSettingsView && settingsPage != "main")
+    val bottomClearance = if (showDockChrome) {
+        if (currentTrack != null) 168.dp else 98.dp
+    } else 24.dp
+
     MaterialTheme(colorScheme = colorScheme) {
-        BackHandler(enabled = showEqualizerOverlay || showLyricsOverlay || showSettings || showAbout || showFullPlayer || openPlaylist != null) {
+        BackHandler(enabled = showEqualizerOverlay || showLyricsOverlay || showSettings || showAbout || showFullPlayer || openPlaylist != null || (tab == 3 && settingsPage != "main")) {
             when {
                 showEqualizerOverlay -> showEqualizerOverlay = false
                 showLyricsOverlay -> showLyricsOverlay = false
-                showAbout -> { showAbout = false; showSettings = true }
+                showAbout -> { showAbout = false; tab = 3; showSettings = false; settingsPage = "main" }
                 showFullPlayer -> showFullPlayer = false
                 openPlaylist != null -> openPlaylistId = null
                 settingsPage != "main" -> settingsPage = "main"
-                else -> showSettings = false
+                showSettings -> showSettings = false
             }
         }
 
-        Scaffold(
-            containerColor = AuralisBg,
-            topBar = {
-                if (!showFullPlayer && !showLyricsOverlay && !showEqualizerOverlay && openPlaylist == null) {
-                    TopAppBar(
-                        navigationIcon = {
-                            if (showAbout || showSettings) {
-                                IconButton(onClick = {
-                                    if (showAbout) { showAbout = false; showSettings = true }
-                                    else if (settingsPage != "main") settingsPage = "main"
-                                    else showSettings = false
-                                }) { Icon(Icons.Default.ArrowBack, "Back", tint = AuralisTextPrimary) }
-                            }
-                        },
-                        title = {
-                            when {
-                                showAbout -> Text("About", color = AuralisTextPrimary, fontWeight = FontWeight.SemiBold)
-                                showSettings -> Text(
-                                    when (settingsPage) {
-                                        "equalizer" -> "Equalizer"
-                                        "display" -> "Display & playback"
-                                        "offline" -> "Downloads"
-                                        "lyrics" -> "Lyrics"
-                                        else -> "Settings"
-                                    },
-                                    color = AuralisTextPrimary,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                tab == 0 -> Text("Discover", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = AuralisTextPrimary)
-                                tab == 1 -> Text("Search", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = AuralisTextPrimary)
-                                else -> Text("Library", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = AuralisTextPrimary)
-                            }
-                        },
-                        actions = {
-                            if (!showAbout && !showSettings) {
-                                if (tab == 0) {
-                                    IconButton(onClick = { homeRefreshTrigger++ }) {
-                                        Icon(Icons.Default.Refresh, "Refresh recommendations", tint = AuralisTextSecondary)
-                                    }
-                                }
-                                if (tab != 1) {
-                                    IconButton(onClick = { tab = 1; hasSubmittedSearch = false }) {
-                                        Icon(Icons.Default.Search, "Search", tint = AuralisTextSecondary)
-                                    }
-                                }
-                                IconButton(onClick = { showSettings = true; settingsPage = "main" }) {
-                                    Icon(Icons.Default.Settings, "Settings", tint = AuralisTextSecondary)
-                                }
-                                IconButton(enabled = currentTrack != null, onClick = { showFullPlayer = true }) {
-                                    Icon(Icons.Default.GraphicEq, "Open player", tint = if (currentTrack != null) ambientAccent else AuralisTextSecondary.copy(alpha = 0.4f))
-                                }
-                            }
-                        },
-                        colors = TopAppBarDefaults.topAppBarColors(containerColor = AuralisBg)
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MochyColors.Bg)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(
+                        if (!showFullPlayer && !showLyricsOverlay && tab != 0) Modifier.statusBarsPadding()
+                        else Modifier
                     )
-                }
-            },
-            bottomBar = {
-                if (!showFullPlayer && !showLyricsOverlay && !showEqualizerOverlay && !showAbout && !showSettings) {
-                    Column(Modifier.background(AuralisBg)) {
-                        currentTrack?.let { track ->
-                            MiniPlayerBar(
-                                track = track,
-                                playing = isPlaying,
-                                positionState = positionMsState,
-                                durationState = durationMsState,
-                                lowMemory = liteMode,
-                                onOpen = { showFullPlayer = true },
-                                onNext = { QueueCoordinator.skipNext() },
-                                onPlayPause = { QueueCoordinator.togglePlayPause() },
-                                onDismissAndClear = {
-                                    showFullPlayer = false
-                                    showLyricsOverlay = false
-                                    showEqualizerOverlay = false
-                                    QueueCoordinator.stopAndClearQueue()
+            ) {
+                if (!showFullPlayer && !showLyricsOverlay && !showEqualizerOverlay && openPlaylist == null &&
+                    (showAbout || (inSettingsView && settingsPage != "main" && settingsPage != "lyrics"))
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        MochyCircleIconButton(
+                            icon = Icons.Default.ArrowBack,
+                            contentDescription = "Back",
+                            onClick = {
+                                if (showAbout) {
+                                    showAbout = false
+                                    tab = 3
+                                    showSettings = false
+                                    settingsPage = "main"
+                                } else {
+                                    settingsPage = "main"
                                 }
-                            )
-                        }
-                        Spacer(Modifier.height(6.dp))
-                        HorizontalDivider(color = AuralisHairline)
-                        NavigationBar(containerColor = AuralisNavBg, tonalElevation = 0.dp) {
-                            listOf("Home", "Search", "Library").forEachIndexed { index, label ->
-                                val icon = listOf(Icons.Default.Home, Icons.Default.Search, Icons.Default.LibraryMusic)[index]
-                                NavigationBarItem(
-                                    selected = tab == index,
-                                    onClick = { tab = index; if (index == 1) hasSubmittedSearch = false },
-                                    icon = { Icon(icon, label) },
-                                    label = { Text(label, fontWeight = if (tab == index) FontWeight.SemiBold else FontWeight.Normal) },
-                                    colors = NavigationBarItemDefaults.colors(
-                                        selectedIconColor = Color.White,
-                                        selectedTextColor = Color.White,
-                                        indicatorColor = Color.White.copy(alpha = 0.10f),
-                                        unselectedIconColor = AuralisTextSecondary,
-                                        unselectedTextColor = AuralisTextSecondary
-                                    )
-                                )
-                            }
-                        }
+                            },
+                            containerColor = MochyColors.CardElevated
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Text(
+                            text = when {
+                                showAbout -> "About"
+                                settingsPage == "equalizer" -> "Audio Lab"
+                                settingsPage == "display" -> "Customisation"
+                                settingsPage == "offline" -> "App behaviour"
+                                else -> "Settings"
+                            },
+                            color = MochyColors.TextPrimary,
+                            fontSize = 22.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
-            }
-        ) { padding ->
-            Box(Modifier.fillMaxSize().padding(padding)) {
-                when {
-                    showEqualizerOverlay -> Column(Modifier.fillMaxSize()) {
+                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    when {
+                    showEqualizerOverlay -> Column(Modifier.fillMaxSize().background(MochyColors.Bg).statusBarsPadding()) {
                         Row(
-                            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+                            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            IconButton(onClick = { showEqualizerOverlay = false }) {
-                                Icon(Icons.Default.ArrowBack, "Back to player", tint = AuralisTextPrimary)
-                            }
+                            MochyCircleIconButton(
+                                icon = Icons.Default.ArrowBack,
+                                contentDescription = "Back to player",
+                                onClick = { showEqualizerOverlay = false },
+                                containerColor = MochyColors.CardElevated
+                            )
+                            Spacer(Modifier.width(12.dp))
                             Text(
-                                "Equalizer",
-                                style = MaterialTheme.typography.titleLarge,
+                                "Audio Lab",
+                                fontSize = 22.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = AuralisTextPrimary,
+                                color = MochyColors.TextPrimary,
                                 modifier = Modifier.weight(1f)
                             )
                         }
@@ -1756,9 +1721,10 @@ fun AeriApp() {
                         }
                     )
 
-                    showSettings -> when (settingsPage) {
+                    inSettingsView -> when (settingsPage) {
                         "main" -> SettingsHub(
-                            eqSummary = if (eqState.enabled && eqState.available) "${eqState.presetName} · Active" else "Presets, bands, bass boost & surround",
+                            eqSummary = if (eqState.enabled && eqState.available) "${eqState.presetName} · Active" else "Settings › Audio Lab",
+                            bottomPadding = bottomClearance,
                             onEqualizer = { settingsPage = "equalizer" },
                             onDisplay = { settingsPage = "display" },
                             onDownloads = { settingsPage = "offline" },
@@ -1853,6 +1819,7 @@ fun AeriApp() {
                         player = controller,
                         eqActive = eqState.enabled && eqState.available,
                         hasLyrics = timedLyrics.isNotEmpty() || lyrics.isNotBlank(),
+                        accentColor = ambientAccent,
                         deviceVolume = deviceVolume,
                         songVolume = songVolume,
                         onDeviceVolume = { value ->
@@ -1949,7 +1916,9 @@ fun AeriApp() {
                         sections = homeSections,
                         loading = !homeLoaded,
                         lowMemory = liteMode,
-                        onSearch = { tab = 1 },
+                        bottomPadding = bottomClearance,
+                        onRefresh = { homeRefreshTrigger++ },
+                        onOpenSettings = { tab = 3; showSettings = false; settingsPage = "main" },
                         onPlayTrack = { track -> playSeedFromDiscovery(track) },
                         onPlayNext = { QueueCoordinator.addUserTrack(it, playNext = true) },
                         onAddQueue = { QueueCoordinator.addUserTrack(it, playNext = false) },
@@ -1967,6 +1936,8 @@ fun AeriApp() {
                         suggestionLoading = isSuggesting,
                         showSuggestions = !hasSubmittedSearch,
                         liteMode = liteMode,
+                        bottomPadding = bottomClearance,
+                        onOpenSettings = { tab = 3; showSettings = false; settingsPage = "main" },
                         onSearch = { submittedQuery ->
                             val normalized = submittedQuery.trim()
                             if (normalized.isNotBlank()) {
@@ -2022,6 +1993,8 @@ fun AeriApp() {
                         favoriteTracks = favoriteTracks,
                         filter = libraryFilter,
                         lowMemory = liteMode,
+                        bottomPadding = bottomClearance,
+                        onOpenSettings = { tab = 3; showSettings = false; settingsPage = "main" },
                         onFilterChange = { libraryFilter = it },
                         onImport = {
                             runCatching {
@@ -2069,6 +2042,52 @@ fun AeriApp() {
                     )
                 }
             }
+            }
+
+            if (showDockChrome) {
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(Color.Transparent, Color(0xCC000000), Color(0xF5000000))
+                            )
+                        )
+                        .navigationBarsPadding()
+                        .padding(top = 18.dp, bottom = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    currentTrack?.let { track ->
+                        MiniPlayerBar(
+                            track = track,
+                            playing = isPlaying,
+                            positionState = positionMsState,
+                            durationState = durationMsState,
+                            lowMemory = liteMode,
+                            onOpen = { showFullPlayer = true },
+                            onNext = { QueueCoordinator.skipNext() },
+                            onPlayPause = { QueueCoordinator.togglePlayPause() },
+                            onDismissAndClear = {
+                                showFullPlayer = false
+                                showLyricsOverlay = false
+                                showEqualizerOverlay = false
+                                QueueCoordinator.stopAndClearQueue()
+                            }
+                        )
+                    }
+                    MochyBottomNavBar(
+                        selectedIndex = if (showSettings) 3 else tab,
+                        onSelect = { nextIndex ->
+                            showSettings = false
+                            showAbout = false
+                            if (nextIndex == 3) settingsPage = "main"
+                            if (nextIndex == 1) hasSubmittedSearch = false
+                            tab = nextIndex
+                        }
+                    )
+                }
+            }
         }
 
         if (showQueue) {
@@ -2094,28 +2113,29 @@ fun AeriApp() {
         if (showSpeedDialog) {
             AlertDialog(
                 onDismissRequest = { showSpeedDialog = false },
-                title = { Text("Playback speed") },
+                containerColor = MochyColors.CardElevated,
+                title = { Text("Playback speed", color = MochyColors.TextPrimary, fontWeight = FontWeight.Bold) },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         listOf(0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f).forEach { speed ->
                             Row(
-                                Modifier.fillMaxWidth().clickable {
+                                Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable {
                                     playbackSpeed = speed
                                     controller?.setPlaybackSpeed(speed)
                                     showSpeedDialog = false
-                                }.padding(vertical = 6.dp),
+                                }.padding(horizontal = 8.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text("${speed}×", modifier = Modifier.weight(1f))
+                                Text("${speed}×", color = Color.White, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
                                 if (playbackSpeed == speed) {
-                                    Icon(Icons.Default.Check, null, tint = MaterialTheme.colorScheme.primary)
+                                    Icon(Icons.Default.Check, null, tint = Color.White)
                                 }
                             }
                         }
                     }
                 },
                 confirmButton = {
-                    TextButton(onClick = { showSpeedDialog = false }) { Text("Close") }
+                    TextButton(onClick = { showSpeedDialog = false }) { Text("Close", color = Color.White) }
                 }
             )
         }
@@ -2268,13 +2288,14 @@ fun AeriApp() {
                     localNotice = ""
                     QueueCoordinator.clearNotice()
                 },
-                title = { Text("Auralis") },
-                text = { Text(activeNotice) },
+                containerColor = MochyColors.CardElevated,
+                title = { Text("Auralis", color = MochyColors.TextPrimary, fontWeight = FontWeight.Bold) },
+                text = { Text(activeNotice, color = MochyColors.TextSecondary) },
                 confirmButton = {
                     TextButton(onClick = {
                         localNotice = ""
                         QueueCoordinator.clearNotice()
-                    }) { Text("Got it") }
+                    }) { Text("Got it", color = Color.White, fontWeight = FontWeight.SemiBold) }
                 }
             )
         }
@@ -2351,17 +2372,18 @@ private fun MiniPlayerBar(
     }
 
     Surface(
-        color = AuralisSurfaceElevated,
-        shape = RoundedCornerShape(14.dp),
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.06f)),
+        color = Color(0xEB141416),
+        shape = RoundedCornerShape(22.dp),
+        border = BorderStroke(1.dp, MochyColors.Hairline),
+        shadowElevation = 8.dp,
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 10.dp)
+            .padding(horizontal = 16.dp)
             .graphicsLayer {
                 translationY = offsetY.value
                 alpha = (1f - (offsetY.value / (dismissThresholdPx * 2.2f))).coerceIn(0.25f, 1f)
             }
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(22.dp))
             .pointerInput(track.uri) {
                 detectVerticalDragGestures(
                     onVerticalDrag = { change, dragAmount ->
@@ -2395,43 +2417,30 @@ private fun MiniPlayerBar(
             .clickable(onClick = onOpen)
     ) {
         Column {
-            // Subtle swipe-down handle hint
-            Box(
-                modifier = Modifier.fillMaxWidth().padding(top = 5.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Box(
-                    modifier = Modifier
-                        .width(28.dp)
-                        .height(3.dp)
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(Color.White.copy(alpha = 0.22f))
-                )
-            }
             Row(
-                Modifier.fillMaxWidth().padding(start = 10.dp, end = 6.dp, top = 5.dp, bottom = 7.dp),
+                Modifier.fillMaxWidth().padding(start = 10.dp, end = 6.dp, top = 8.dp, bottom = 7.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                ArtworkView(track.thumbnailUrl, Modifier.size(44.dp), 9.dp, lowMemory)
-                Spacer(Modifier.width(11.dp))
+                ArtworkView(track.thumbnailUrl, Modifier.width(64.dp).height(42.dp), 10.dp, lowMemory)
+                Spacer(Modifier.width(12.dp))
                 Column(
                     Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                    verticalArrangement = Arrangement.spacedBy(1.dp)
                 ) {
                     Text(
                         track.title,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        fontWeight = FontWeight.SemiBold,
-                        color = AuralisTextPrimary,
-                        style = MaterialTheme.typography.bodyMedium
+                        fontWeight = FontWeight.Bold,
+                        color = MochyColors.TextPrimary,
+                        fontSize = 14.sp
                     )
                     Text(
                         track.artist,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        color = AuralisTextSecondary,
-                        style = MaterialTheme.typography.labelSmall
+                        color = MochyColors.TextSecondary,
+                        fontSize = 12.sp
                     )
                 }
                 MiniPlayerAction(
@@ -2440,16 +2449,16 @@ private fun MiniPlayerBar(
                     onPlayPause,
                     Color.White
                 )
-                MiniPlayerAction(Icons.Default.SkipNext, "Next track", onNext, AuralisTextPrimary)
+                MiniPlayerAction(Icons.Default.SkipNext, "Next track", onNext, Color.White.copy(alpha = 0.9f))
             }
-            // Minimal Spotify-style hairline linear progress bar scaled on GPU (zero layout re-measure)
+            // Subtle bottom GPU-scaled playback progress line
             Box(
                 Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 10.dp)
-                    .height(2.5.dp)
+                    .padding(horizontal = 14.dp)
+                    .height(2.dp)
                     .clip(RoundedCornerShape(2.dp))
-                    .background(Color.White.copy(alpha = 0.14f))
+                    .background(Color.White.copy(alpha = 0.12f))
             ) {
                 Box(
                     Modifier
@@ -2471,13 +2480,13 @@ private fun MiniPlayerAction(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     description: String,
     onClick: () -> Unit,
-    tint: Color = MaterialTheme.colorScheme.onSurface
+    tint: Color = Color.White
 ) {
     Box(
         Modifier.size(38.dp).clip(CircleShape).clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
-        Icon(icon, contentDescription = description, tint = tint, modifier = Modifier.size(22.dp))
+        Icon(icon, contentDescription = description, tint = tint, modifier = Modifier.size(23.dp))
     }
 }
 
@@ -2494,6 +2503,8 @@ private fun DiscoverScreen(
     suggestionLoading: Boolean,
     showSuggestions: Boolean,
     liteMode: Boolean,
+    bottomPadding: Dp,
+    onOpenSettings: () -> Unit,
     onSearch: (String) -> Unit,
     onSuggestionPlay: (AeriTrack) -> Unit,
     onPlayTrack: (AeriTrack) -> Unit,
@@ -2506,8 +2517,8 @@ private fun DiscoverScreen(
 ) {
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
-    fun submitSearch() {
-        val text = query.trim()
+    fun submitSearch(overrideQuery: String = query) {
+        val text = overrideQuery.trim()
         if (text.isNotBlank() && !loading) {
             focusManager.clearFocus()
             keyboardController?.hide()
@@ -2516,157 +2527,169 @@ private fun DiscoverScreen(
     }
     val showLiveSuggestions = showSuggestions && query.trim().length >= 2
 
-    Column(Modifier.fillMaxSize().imePadding().padding(horizontal = 16.dp)) {
-        Spacer(Modifier.height(8.dp))
-        Surface(
-            color = AuralisSurfaceElevated,
-            shape = RoundedCornerShape(16.dp),
-            border = BorderStroke(1.dp, AuralisHairline),
-            modifier = Modifier.fillMaxWidth()
-        ) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize().imePadding(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = bottomPadding),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item(key = "search_header") {
             Row(
-                Modifier.padding(start = 16.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
+                modifier = Modifier.fillMaxWidth().padding(bottom = 2.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(Icons.Default.Search, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                Spacer(Modifier.width(10.dp))
-                TextField(
-                    value = query,
-                    onValueChange = onQueryChange,
-                    modifier = Modifier.weight(1f),
-                    placeholder = { Text("Search songs, artists…") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(onSearch = { submitSearch() }),
-                    colors = TextFieldDefaults.colors(
-                        focusedContainerColor = Color.Transparent,
-                        unfocusedContainerColor = Color.Transparent,
-                        disabledContainerColor = Color.Transparent,
-                        focusedIndicatorColor = Color.Transparent,
-                        unfocusedIndicatorColor = Color.Transparent
-                    )
+                Text(
+                    text = "Search",
+                    color = MochyColors.TextPrimary,
+                    fontSize = 32.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    letterSpacing = (-0.5).sp,
+                    modifier = Modifier.weight(1f)
                 )
-                if (query.isNotEmpty()) {
-                    IconButton(onClick = { onQueryChange("") }) {
-                        Icon(Icons.Default.Close, contentDescription = "Clear search")
-                    }
-                }
-                IconButton(onClick = { submitSearch() }, enabled = query.isNotBlank() && !loading) {
-                    Icon(Icons.Default.Search, contentDescription = "Search")
-                }
+                MochyCircleIconButton(
+                    icon = Icons.Default.Person,
+                    contentDescription = "Settings",
+                    onClick = onOpenSettings
+                )
             }
         }
-        AnimatedVisibility(
-            visible = showLiveSuggestions && (suggestionLoading || suggestions.isNotEmpty()),
-            enter = fadeIn(tween(if (liteMode) 90 else 170)) + expandVertically(tween(if (liteMode) 90 else 170)),
-            exit = fadeOut(tween(100)) + shrinkVertically(tween(100))
-        ) {
-            Surface(
-                color = MaterialTheme.colorScheme.surface,
-                shape = RoundedCornerShape(18.dp),
-                modifier = Modifier.fillMaxWidth().padding(top = 8.dp).animateContentSize(tween(if (liteMode) 90 else 170))
-            ) {
-                Column(Modifier.padding(vertical = 6.dp)) {
-                    Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 13.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(Icons.Default.ManageSearch, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(17.dp))
-                        Spacer(Modifier.width(7.dp))
-                        Text(
-                            "QUICK SUGGESTIONS",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 1.sp
-                        )
-                        Spacer(Modifier.weight(1f))
-                        if (suggestionLoading) {
-                            CircularProgressIndicator(modifier = Modifier.size(15.dp), strokeWidth = 1.8.dp)
-                        }
-                    }
-                    suggestions.take(5).forEach { track ->
+
+        item(key = "search_bar") {
+            MochyPillSearchField(
+                value = query,
+                onValueChange = onQueryChange,
+                placeholder = "Search for tracks, artists...",
+                onSubmit = { submitSearch() }
+            )
+        }
+
+        if (showLiveSuggestions && (suggestionLoading || suggestions.isNotEmpty())) {
+            item(key = "live_suggestions") {
+                Surface(
+                    color = MochyColors.Card,
+                    shape = RoundedCornerShape(22.dp),
+                    border = BorderStroke(1.dp, MochyColors.Hairline),
+                    modifier = Modifier.fillMaxWidth().animateContentSize(tween(if (liteMode) 90 else 170))
+                ) {
+                    Column(Modifier.padding(vertical = 8.dp)) {
                         Row(
-                            Modifier.fillMaxWidth()
-                                .clickable {
-                                    focusManager.clearFocus()
-                                    keyboardController?.hide()
-                                    onSuggestionPlay(track)
-                                }
-                                .padding(horizontal = 12.dp, vertical = 7.dp),
+                            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            ArtworkView(track.thumbnailUrl, Modifier.size(40.dp), 10.dp, lowMemory = liteMode)
-                            Spacer(Modifier.width(10.dp))
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(track.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium, style = MaterialTheme.typography.bodyMedium)
-                                Text(track.artist, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
+                            Text(
+                                "Quick suggestions",
+                                fontSize = 13.sp,
+                                color = MochyColors.TextSecondary,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (suggestionLoading) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(14.dp),
+                                    strokeWidth = 1.8.dp,
+                                    color = Color.White
+                                )
                             }
-                            Icon(Icons.Default.PlayArrow, "Play suggestion", tint = MaterialTheme.colorScheme.primary)
                         }
-                    }
-                    if (suggestions.isNotEmpty()) {
-                        TextButton(onClick = { submitSearch() }, modifier = Modifier.align(Alignment.End)) {
-                            Text("See all results")
-                            Spacer(Modifier.width(4.dp))
-                            Icon(Icons.Default.ArrowForward, null, modifier = Modifier.size(16.dp))
+                        suggestions.take(5).forEach { track ->
+                            Row(
+                                Modifier.fillMaxWidth()
+                                    .clickable {
+                                        focusManager.clearFocus()
+                                        keyboardController?.hide()
+                                        onSuggestionPlay(track)
+                                    }
+                                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                ArtworkView(track.thumbnailUrl, Modifier.size(44.dp), 10.dp, lowMemory = liteMode)
+                                Spacer(Modifier.width(12.dp))
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(track.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold, color = MochyColors.TextPrimary, fontSize = 14.sp)
+                                    Text(track.artist, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MochyColors.TextSecondary, fontSize = 12.sp)
+                                }
+                                Icon(Icons.Default.PlayArrow, "Play suggestion", tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(20.dp))
+                            }
+                        }
+                        if (suggestions.isNotEmpty()) {
+                            TextButton(
+                                onClick = { submitSearch() },
+                                modifier = Modifier.align(Alignment.End).padding(end = 6.dp)
+                            ) {
+                                Text("See all results", color = Color.White, fontWeight = FontWeight.SemiBold)
+                                Spacer(Modifier.width(4.dp))
+                                Icon(Icons.Default.ArrowForward, null, tint = Color.White, modifier = Modifier.size(16.dp))
+                            }
                         }
                     }
                 }
             }
         }
-        if (!showLiveSuggestions) {
-            Spacer(Modifier.height(16.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("DISCOVER", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, letterSpacing = 1.6.sp)
-                    Text("Find your next repeat.", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                }
-                Surface(shape = CircleShape, color = MaterialTheme.colorScheme.primary.copy(alpha = 0.13f)) {
-                    Row(Modifier.padding(horizontal = 10.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.MusicNote, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(15.dp))
-                        Spacer(Modifier.width(5.dp))
-                        Text("MUSIC", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
-                    }
-                }
-            }
-            Spacer(Modifier.height(8.dp))
-            Text(status, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-            if (loading) {
-                Spacer(Modifier.height(10.dp))
-                LinearProgressIndicator(Modifier.fillMaxWidth())
+
+        if (loading && !showLiveSuggestions) {
+            item(key = "search_loading") {
+                LinearProgressIndicator(
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp)),
+                    color = Color.White,
+                    trackColor = MochyColors.CardElevated
+                )
             }
         }
+
         if (results.isEmpty() && !showLiveSuggestions) {
-            Column(Modifier.fillMaxWidth().padding(top = 38.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                Icon(Icons.Default.Search, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(42.dp))
-                Spacer(Modifier.height(12.dp))
-                Text("Find your next favourite", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                Text("Search songs, artists, albums and mixes.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            item(key = "moods_heading") {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "Moods & moments",
+                        color = MochyColors.TextPrimary,
+                        fontSize = 19.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    HorizontalDivider(color = MochyColors.Hairline)
+                }
+            }
+            items(defaultMochyMoods.chunked(2), key = { it.first().title }) { pair ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    pair.forEach { mood ->
+                        MochyMoodCard(
+                            mood = mood,
+                            onClick = {
+                                onQueryChange(mood.query)
+                                submitSearch(mood.query)
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    if (pair.size == 1) Spacer(Modifier.weight(1f))
+                }
+            }
+            if (status.isNotBlank() && query.isNotBlank() && !loading) {
+                item(key = "search_status") {
+                    Text(status, color = MochyColors.TextSecondary, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp))
+                }
             }
         } else if (results.isNotEmpty() && !showLiveSuggestions) {
-            Spacer(Modifier.height(12.dp))
-            LazyColumn(
-                modifier = Modifier.weight(1f),
-                contentPadding = PaddingValues(bottom = 20.dp),
-                verticalArrangement = Arrangement.spacedBy(if (compactRows) 7.dp else 10.dp)
-            ) {
-                items(results, key = { canonicalTrackKey(it.uri) }) { track ->
-                    TrackCard(
-                        track = track,
-                        compact = compactRows,
-                        showStats = showStats,
-                        favorite = favoriteKeys.contains(canonicalTrackKey(track.uri)),
-                        lowMemory = liteMode,
-                        onClick = { onPlayTrack(track) },
-                        onPlay = { onPlayTrack(track) },
-                        onDownload = { onDownload(track) },
-                        onFavorite = { onFavorite(track) },
-                        onAddQueue = { onAddQueue(track) },
-                        onPlayNext = { onPlayNext(track) },
-                        onAddToPlaylist = { onAddToPlaylist(track) }
-                    )
-                }
+            item(key = "results_count") {
+                Text(status, color = MochyColors.TextSecondary, fontSize = 13.sp)
+            }
+            items(results, key = { canonicalTrackKey(it.uri) }) { track ->
+                TrackCard(
+                    track = track,
+                    compact = compactRows,
+                    showStats = showStats,
+                    favorite = favoriteKeys.contains(canonicalTrackKey(track.uri)),
+                    lowMemory = liteMode,
+                    onClick = { onPlayTrack(track) },
+                    onPlay = { onPlayTrack(track) },
+                    onDownload = { onDownload(track) },
+                    onFavorite = { onFavorite(track) },
+                    onAddQueue = { onAddQueue(track) },
+                    onPlayNext = { onPlayNext(track) },
+                    onAddToPlaylist = { onAddToPlaylist(track) }
+                )
             }
         }
     }
@@ -2677,68 +2700,189 @@ private fun HomeScreen(
     sections: List<Pair<String, List<AeriTrack>>>,
     loading: Boolean,
     lowMemory: Boolean,
-    onSearch: () -> Unit,
+    bottomPadding: Dp,
+    onRefresh: () -> Unit,
+    onOpenSettings: () -> Unit,
     onPlayTrack: (AeriTrack) -> Unit,
     onPlayNext: (AeriTrack) -> Unit,
     onAddQueue: (AeriTrack) -> Unit,
     onAddToPlaylist: (AeriTrack) -> Unit
 ) {
-    Column(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("YOUR MUSIC, IN MOTION", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, letterSpacing = 1.3.sp)
-                Text("Made for you", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-            }
-            IconButton(onClick = onSearch) { Icon(Icons.Default.Search, "Search music") }
-        }
-        HomeDiscovery(sections, loading, lowMemory, onPlayTrack, onAddQueue, onPlayNext, onAddToPlaylist)
-    }
+    HomeDiscovery(
+        sections = sections,
+        loading = loading,
+        lowMemory = lowMemory,
+        bottomPadding = bottomPadding,
+        onRefresh = onRefresh,
+        onOpenSettings = onOpenSettings,
+        onPlayTrack = onPlayTrack,
+        onAddQueue = onAddQueue,
+        onPlayNext = onPlayNext,
+        onAddToPlaylist = onAddToPlaylist
+    )
 }
+
+private data class SettingsRowModel(
+    val icon: androidx.compose.ui.graphics.vector.ImageVector,
+    val title: String,
+    val subtitle: String,
+    val keywords: String,
+    val onClick: () -> Unit
+)
 
 @Composable
 private fun SettingsHub(
     eqSummary: String,
+    bottomPadding: Dp,
     onEqualizer: () -> Unit,
     onDisplay: () -> Unit,
     onDownloads: () -> Unit,
     onLyrics: () -> Unit,
     onAbout: () -> Unit
 ) {
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp)) {
-        Text("AUDIO & APP", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, letterSpacing = 1.4.sp)
-        Spacer(Modifier.height(2.dp))
-        Text("Sound & preferences", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = AuralisTextPrimary)
-        Text("Tune audio, offline storage, lyrics and layout.", color = AuralisTextSecondary)
-        Spacer(Modifier.height(20.dp))
-        SettingsEntry(Icons.Default.Equalizer, "Equalizer", eqSummary, onEqualizer)
-        SettingsEntry(Icons.Default.Tune, "Display & playback", "Lite mode, compact rows, stats and artwork size", onDisplay)
-        SettingsEntry(Icons.Default.Download, "Downloads", "Manage music saved for offline listening", onDownloads)
-        SettingsEntry(Icons.Default.Lyrics, "Lyrics", "Synced lyrics, manual paste and LRC support", onLyrics)
-        SettingsEntry(Icons.Default.Info, "About Auralis", "Version, updates and app information", onAbout)
+    var searchText by remember { mutableStateOf("") }
+    val rows = remember(eqSummary, onEqualizer, onDisplay, onDownloads, onLyrics, onAbout) {
+        listOf(
+            SettingsRowModel(
+                icon = Icons.Default.Equalizer,
+                title = "Audio Lab",
+                subtitle = eqSummary,
+                keywords = "equalizer eq bass virtualizer sound audio",
+                onClick = onEqualizer
+            ),
+            SettingsRowModel(
+                icon = Icons.Default.Download,
+                title = "App behaviour",
+                subtitle = "Downloads & offline music storage",
+                keywords = "downloads offline storage files music",
+                onClick = onDownloads
+            ),
+            SettingsRowModel(
+                icon = Icons.Default.Palette,
+                title = "Customisation",
+                subtitle = "Lite mode, rows, stats & artwork",
+                keywords = "display layout lite mode compact artwork stats theme",
+                onClick = onDisplay
+            ),
+            SettingsRowModel(
+                icon = Icons.Default.Lyrics,
+                title = "Lyrics",
+                subtitle = "Synced LRCLIB & manual LRC editor",
+                keywords = "lyrics synced lrc text",
+                onClick = onLyrics
+            ),
+            SettingsRowModel(
+                icon = Icons.Default.Info,
+                title = "About & updates",
+                subtitle = "Version, changelog & GitHub updates",
+                keywords = "about version update github release",
+                onClick = onAbout
+            )
+        )
     }
-}
-
-@Composable
-private fun SettingsEntry(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, subtitle: String, onClick: () -> Unit) {
-    Row(
-        Modifier.fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .clickable(onClick = onClick)
-            .padding(vertical = 15.dp, horizontal = 4.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Box(
-            Modifier.size(44.dp).clip(RoundedCornerShape(14.dp)).background(AuralisSurfaceElevated),
-            contentAlignment = Alignment.Center
-        ) { Icon(icon, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp)) }
-        Spacer(Modifier.width(14.dp))
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(title, fontWeight = FontWeight.SemiBold, color = AuralisTextPrimary)
-            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = AuralisTextSecondary)
+    val filtered = remember(searchText, rows) {
+        val q = searchText.trim().lowercase(Locale.ROOT)
+        if (q.isBlank()) rows else rows.filter {
+            it.title.lowercase(Locale.ROOT).contains(q) ||
+                it.subtitle.lowercase(Locale.ROOT).contains(q) ||
+                it.keywords.contains(q)
         }
-        Icon(Icons.Default.ChevronRight, null, tint = AuralisTextSecondary)
     }
-    HorizontalDivider(color = AuralisHairline)
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = bottomPadding),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item(key = "settings_top_row") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                MochyBrandMark(size = 28.dp)
+                MochyCircleIconButton(
+                    icon = Icons.Default.Info,
+                    contentDescription = "About",
+                    onClick = onAbout
+                )
+            }
+        }
+        item(key = "settings_title") {
+            Text(
+                text = "Settings",
+                color = MochyColors.TextPrimary,
+                fontSize = 32.sp,
+                fontWeight = FontWeight.ExtraBold,
+                letterSpacing = (-0.5).sp
+            )
+        }
+        item(key = "settings_search") {
+            MochyPillSearchField(
+                value = searchText,
+                onValueChange = { searchText = it },
+                placeholder = "Search settings"
+            )
+        }
+        if (searchText.isBlank()) {
+            item(key = "settings_recommended") {
+                Surface(
+                    color = MochyColors.Card,
+                    shape = RoundedCornerShape(24.dp),
+                    border = BorderStroke(1.dp, MochyColors.Hairline),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(24.dp))
+                        .clickable(onClick = onEqualizer)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "Recommended item",
+                            color = MochyColors.TextSecondary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(CircleShape)
+                                    .background(MochyColors.IconBadge),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Default.Equalizer, null, tint = Color.White, modifier = Modifier.size(22.dp))
+                            }
+                            Spacer(Modifier.width(14.dp))
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = "Configure Equalizer settings",
+                                    color = Color.White,
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = eqSummary,
+                                    color = MochyColors.TextSecondary,
+                                    fontSize = 12.sp
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        items(filtered, key = { it.title }) { row ->
+            MochySettingsCardRow(
+                icon = row.icon,
+                title = row.title,
+                subtitle = row.subtitle,
+                onClick = row.onClick
+            )
+        }
+    }
 }
 
 @Composable
@@ -2746,114 +2890,297 @@ private fun HomeDiscovery(
     sections: List<Pair<String, List<AeriTrack>>>,
     loading: Boolean,
     lowMemory: Boolean,
+    bottomPadding: Dp,
+    onRefresh: () -> Unit,
+    onOpenSettings: () -> Unit,
     onPlayTrack: (AeriTrack) -> Unit,
     onAddQueue: (AeriTrack) -> Unit,
     onPlayNext: (AeriTrack) -> Unit,
     onAddToPlaylist: (AeriTrack) -> Unit
 ) {
-    if (loading) {
-        Column(Modifier.fillMaxWidth().padding(top = 28.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            CircularProgressIndicator()
-            Spacer(Modifier.height(12.dp))
-            Text("Building your music catalogue…", color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        return
-    }
-    if (sections.isEmpty()) {
-        Column(Modifier.fillMaxWidth().padding(28.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Icon(Icons.Default.Explore, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(42.dp))
-            Spacer(Modifier.height(10.dp))
-            Text("Your next favourite starts here", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-            Text("Search for an artist or song to build your recommendations.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        return
-    }
-    val catalogue = remember(sections) {
-        sections.flatMap { it.second }.distinctBy { canonicalTrackKey(it.uri) }.take(6)
-    }
+    val heroTrack = remember(sections) { sections.firstOrNull()?.second?.firstOrNull() }
+    val heroSubtitle = remember(heroTrack) { heroTrack?.artist?.takeIf { it.isNotBlank() } ?: "your mixes" }
+    val context = LocalContext.current
+
     LazyColumn(
-        Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 22.dp),
+        modifier = Modifier.fillMaxSize().background(MochyColors.Bg),
+        contentPadding = PaddingValues(bottom = bottomPadding),
         verticalArrangement = Arrangement.spacedBy(24.dp)
     ) {
-        if (catalogue.isNotEmpty()) {
-            item(key = "catalogue_grid") {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Quick picks", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = AuralisTextPrimary)
-                    catalogue.chunked(2).forEach { rowTracks ->
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            rowTracks.forEach { track ->
-                                Surface(
-                                    color = AuralisSurfaceElevated,
-                                    shape = RoundedCornerShape(12.dp),
-                                    border = BorderStroke(1.dp, AuralisHairline),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(62.dp)
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .clickable { onPlayTrack(track) }
-                                ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        ArtworkView(track.thumbnailUrl, Modifier.size(62.dp), 0.dp, lowMemory)
-                                        Spacer(Modifier.width(10.dp))
-                                        Text(
-                                            track.title,
-                                            modifier = Modifier.weight(1f).padding(end = 10.dp),
-                                            color = AuralisTextPrimary,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis,
-                                            style = MaterialTheme.typography.labelLarge,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
-                                    }
-                                }
-                            }
-                            if (rowTracks.size < 2) Spacer(Modifier.weight(1f))
+        item(key = "mochy_hero") {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(388.dp)
+                    .background(MochyColors.Bg)
+            ) {
+                if (heroTrack != null && heroTrack.thumbnailUrl.isNotBlank()) {
+                    val heroReq = remember(heroTrack.thumbnailUrl, lowMemory) {
+                        ImageRequest.Builder(context)
+                            .data(heroTrack.thumbnailUrl)
+                            .size(if (lowMemory) 420 else 720, if (lowMemory) 420 else 720)
+                            .crossfade(false)
+                            .memoryCachePolicy(CachePolicy.ENABLED)
+                            .diskCachePolicy(CachePolicy.ENABLED)
+                            .build()
+                    }
+                    AsyncImage(
+                        model = heroReq,
+                        contentDescription = heroTrack.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.linearGradient(
+                                    listOf(Color(0xFF232530), Color(0xFF0E0E12), Color(0xFF000000))
+                                )
+                            )
+                    )
+                }
+                // Top readability scrim + bottom smooth AMOLED fade
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                colorStops = arrayOf(
+                                    0.0f to Color(0x66000000),
+                                    0.28f to Color.Transparent,
+                                    0.58f to Color(0x44000000),
+                                    0.85f to Color(0xCC000000),
+                                    1.0f to Color(0xFF000000)
+                                )
+                            )
+                        )
+                )
+                // Overlaid floating header chrome
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    MochyBrandMark(size = 28.dp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        MochyCircleIconButton(
+                            icon = Icons.Default.Refresh,
+                            contentDescription = "Refresh home",
+                            onClick = onRefresh
+                        )
+                        MochyCircleIconButton(
+                            icon = Icons.Default.Person,
+                            contentDescription = "Settings",
+                            onClick = onOpenSettings
+                        )
+                    }
+                }
+                // Hero editorial copy + light pill CTA button
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .fillMaxWidth()
+                        .padding(horizontal = 18.dp, vertical = 18.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (heroTrack != null) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = "Because you listen to ",
+                                color = Color.White.copy(alpha = 0.72f),
+                                fontSize = 13.sp
+                            )
+                            Text(
+                                text = heroSubtitle,
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
+                        Text(
+                            text = heroTrack.title,
+                            color = Color.White,
+                            fontSize = 26.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            letterSpacing = (-0.4).sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            lineHeight = 30.sp
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Surface(
+                            color = MochyColors.LightPillBg,
+                            shape = RoundedCornerShape(50),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .clickable { onPlayTrack(heroTrack) }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = "View",
+                                    color = MochyColors.LightPillText,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Icon(
+                                    imageVector = Icons.Default.ArrowForward,
+                                    contentDescription = null,
+                                    tint = MochyColors.LightPillText,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                    } else if (loading) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = Color.White)
+                            Text("Curating your home feed…", color = Color.White.copy(alpha = 0.85f), fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                        }
+                    } else {
+                        Text(
+                            text = "Discover your sound",
+                            color = Color.White,
+                            fontSize = 26.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                        Text(
+                            text = "Search for an artist or song to personalise your home feed.",
+                            color = MochyColors.TextSecondary,
+                            fontSize = 14.sp
+                        )
                     }
                 }
             }
         }
+
+        if (!loading && sections.isEmpty()) {
+            item(key = "home_empty") {
+                Box(Modifier.padding(horizontal = 16.dp)) {
+                    EmptyStateCard(
+                        icon = Icons.Default.Explore,
+                        title = "Your next favourite starts here",
+                        subtitle = "Search for an artist or song to build your recommendations."
+                    )
+                }
+            }
+        }
+
         items(sections, key = { it.first }) { (title, tracks) ->
-            Column(verticalArrangement = Arrangement.spacedBy(11.dp)) {
-                Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(13.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = title,
+                        color = MochyColors.TextPrimary,
+                        fontSize = 21.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Icon(
+                        imageVector = Icons.Default.ChevronRight,
+                        contentDescription = null,
+                        tint = MochyColors.TextSecondary,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
                     items(tracks, key = { canonicalTrackKey(it.uri) }) { track ->
                         var menuExpanded by remember(track.uri) { mutableStateOf(false) }
-                        Row(
-                            Modifier.width(292.dp)
-                                .clip(RoundedCornerShape(17.dp))
+                        Column(
+                            modifier = Modifier
+                                .width(148.dp)
+                                .clip(RoundedCornerShape(18.dp))
                                 .clickable { onPlayTrack(track) }
-                                .padding(vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            ArtworkView(track.thumbnailUrl, Modifier.size(68.dp), 13.dp, lowMemory)
-                            Spacer(Modifier.width(11.dp))
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                Text(track.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
-                                Text(track.artist, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-                                Text(formatDuration(track.durationSeconds), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                            Box {
-                                IconButton(onClick = { menuExpanded = true }) { Icon(Icons.Default.MoreVert, "More options") }
-                                DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
-                                    DropdownMenuItem(
-                                        text = { Text("Play next") },
-                                        leadingIcon = { Icon(Icons.Default.SkipNext, null) },
-                                        onClick = { menuExpanded = false; onPlayNext(track) }
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text("Add to queue") },
-                                        leadingIcon = { Icon(Icons.Default.PlaylistAdd, null) },
-                                        onClick = { menuExpanded = false; onAddQueue(track) }
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text("Add to playlist") },
-                                        leadingIcon = { Icon(Icons.Default.PlaylistPlay, null) },
-                                        onClick = { menuExpanded = false; onAddToPlaylist(track) }
-                                    )
+                            Box(modifier = Modifier.size(148.dp)) {
+                                ArtworkView(
+                                    url = track.thumbnailUrl,
+                                    modifier = Modifier.fillMaxSize(),
+                                    radius = 18.dp,
+                                    lowMemory = lowMemory
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(6.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(28.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(0x99000000))
+                                            .clickable { menuExpanded = true },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.MoreVert,
+                                            contentDescription = "Track options",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                    DropdownMenu(
+                                        expanded = menuExpanded,
+                                        onDismissRequest = { menuExpanded = false },
+                                        containerColor = MochyColors.CardElevated
+                                    ) {
+                                        DropdownMenuItem(
+                                            text = { Text("Play next", color = Color.White) },
+                                            leadingIcon = { Icon(Icons.Default.SkipNext, null, tint = Color.White) },
+                                            onClick = { menuExpanded = false; onPlayNext(track) }
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Add to queue", color = Color.White) },
+                                            leadingIcon = { Icon(Icons.Default.PlaylistAdd, null, tint = Color.White) },
+                                            onClick = { menuExpanded = false; onAddQueue(track) }
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Add to playlist", color = Color.White) },
+                                            leadingIcon = { Icon(Icons.Default.PlaylistPlay, null, tint = Color.White) },
+                                            onClick = { menuExpanded = false; onAddToPlaylist(track) }
+                                        )
+                                    }
                                 }
                             }
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                text = track.title,
+                                color = MochyColors.TextPrimary,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = track.artist,
+                                color = MochyColors.TextSecondary,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
                 }
@@ -2879,79 +3206,111 @@ private fun TrackCard(
 ) {
     var menuExpanded by remember(track.uri) { mutableStateOf(false) }
     Surface(
-        color = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(if (compact) 16.dp else 22.dp),
-        modifier = Modifier.fillMaxWidth()
-            .animateContentSize(animationSpec = tween(if (lowMemory) 100 else 170))
+        color = MochyColors.Card,
+        shape = RoundedCornerShape(if (compact) 16.dp else 20.dp),
+        border = BorderStroke(1.dp, Color(0x0AFFFFFF)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(if (compact) 16.dp else 20.dp))
             .clickable(onClick = onClick)
     ) {
         Row(
-            Modifier.padding(if (compact) 9.dp else 12.dp),
+            Modifier.padding(horizontal = if (compact) 10.dp else 12.dp, vertical = if (compact) 8.dp else 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            ArtworkView(track.thumbnailUrl, Modifier.size(if (compact) 56.dp else 70.dp), if (compact) 13.dp else 17.dp, lowMemory)
+            ArtworkView(
+                track.thumbnailUrl,
+                Modifier.size(if (compact) 48.dp else 56.dp),
+                12.dp,
+                lowMemory
+            )
             Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(track.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    track.title,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MochyColors.TextPrimary,
+                    fontSize = 15.sp
+                )
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(track.artist, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                    Text(
+                        track.artist,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        color = MochyColors.TextSecondary,
+                        fontSize = 12.sp
+                    )
                     if (track.uploaderVerified) {
                         Spacer(Modifier.width(3.dp))
-                        Icon(Icons.Default.Verified, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(13.dp))
+                        Icon(Icons.Default.Verified, null, tint = Color.White, modifier = Modifier.size(13.dp))
                     }
                 }
-                if (showStats) {
+                if (showStats && !compact) {
                     Text(
                         listOfNotNull(
                             if (track.viewCount >= 0L) formatCount(track.viewCount) + " views" else null,
                             track.uploadDate.takeIf { it.isNotBlank() },
                             formatDuration(track.durationSeconds).takeIf { it != "—" }
-                        ).joinToString("  ·  "),
+                        ).joinToString(" · "),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.labelSmall
+                        color = MochyColors.TextMuted,
+                        fontSize = 11.sp
                     )
                 }
             }
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                IconButton(onClick = onPlay) {
-                    Icon(Icons.Default.PlayCircle, contentDescription = "Play", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(29.dp))
+            IconButton(onClick = onFavorite, modifier = Modifier.size(34.dp)) {
+                Icon(
+                    if (favorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                    contentDescription = "Favourite",
+                    tint = if (favorite) Color.White else MochyColors.TextSecondary,
+                    modifier = Modifier.size(19.dp)
+                )
+            }
+            IconButton(onClick = onPlay, modifier = Modifier.size(34.dp)) {
+                Icon(
+                    Icons.Default.PlayArrow,
+                    contentDescription = "Play",
+                    tint = Color.White,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+            Box {
+                IconButton(onClick = { menuExpanded = true }, modifier = Modifier.size(34.dp)) {
+                    Icon(
+                        Icons.Default.MoreVert,
+                        contentDescription = "More track actions",
+                        tint = MochyColors.TextSecondary,
+                        modifier = Modifier.size(19.dp)
+                    )
                 }
-                Row {
-                    IconButton(onClick = onFavorite, modifier = Modifier.size(34.dp)) {
-                        Icon(
-                            if (favorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                            contentDescription = "Favourite",
-                            tint = if (favorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                    IconButton(onClick = onDownload, modifier = Modifier.size(34.dp)) {
-                        Icon(Icons.Default.Download, contentDescription = "Download", modifier = Modifier.size(18.dp))
-                    }
-                    Box {
-                        IconButton(onClick = { menuExpanded = true }, modifier = Modifier.size(34.dp)) {
-                            Icon(Icons.Default.MoreVert, contentDescription = "More track actions", modifier = Modifier.size(18.dp))
-                        }
-                        DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
-                            DropdownMenuItem(
-                                text = { Text("Play next") },
-                                leadingIcon = { Icon(Icons.Default.SkipNext, null) },
-                                onClick = { menuExpanded = false; onPlayNext() }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Add to queue") },
-                                leadingIcon = { Icon(Icons.Default.PlaylistAdd, null) },
-                                onClick = { menuExpanded = false; onAddQueue() }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Add to playlist") },
-                                leadingIcon = { Icon(Icons.Default.PlaylistPlay, null) },
-                                onClick = { menuExpanded = false; onAddToPlaylist() }
-                            )
-                        }
-                    }
+                DropdownMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false },
+                    containerColor = MochyColors.CardElevated
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("Play next", color = Color.White) },
+                        leadingIcon = { Icon(Icons.Default.SkipNext, null, tint = Color.White) },
+                        onClick = { menuExpanded = false; onPlayNext() }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Add to queue", color = Color.White) },
+                        leadingIcon = { Icon(Icons.Default.PlaylistAdd, null, tint = Color.White) },
+                        onClick = { menuExpanded = false; onAddQueue() }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Add to playlist", color = Color.White) },
+                        leadingIcon = { Icon(Icons.Default.PlaylistPlay, null, tint = Color.White) },
+                        onClick = { menuExpanded = false; onAddToPlaylist() }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Download", color = Color.White) },
+                        leadingIcon = { Icon(Icons.Default.Download, null, tint = Color.White) },
+                        onClick = { menuExpanded = false; onDownload() }
+                    )
                 }
             }
         }
@@ -2966,6 +3325,8 @@ private fun LibraryScreen(
     favoriteTracks: List<AeriTrack>,
     filter: Int,
     lowMemory: Boolean,
+    bottomPadding: Dp,
+    onOpenSettings: () -> Unit,
     onFilterChange: (Int) -> Unit,
     onImport: () -> Unit,
     onPlayLocal: (Int) -> Unit,
@@ -2985,42 +3346,133 @@ private fun LibraryScreen(
     onEditPlaylist: (UserPlaylist) -> Unit,
     onDeletePlaylist: (UserPlaylist) -> Unit
 ) {
-    val tracks = if (filter == 0) localTracks else favoriteTracks
-    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-        Spacer(Modifier.height(8.dp))
-        Text("YOUR COLLECTION", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, letterSpacing = 1.6.sp)
-        Text("Your library", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(12.dp))
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            item {
-                FilterChip(
-                    selected = filter == 2,
-                    onClick = { onFilterChange(2) },
-                    label = { Text("Playlists (${playlists.size})") },
-                    leadingIcon = { Icon(Icons.Default.PlaylistPlay, null) }
-                )
-            }
-            item {
-                FilterChip(
-                    selected = filter == 1,
-                    onClick = { onFilterChange(1) },
-                    label = { Text("Favourites ($favoritesCount)") },
-                    leadingIcon = { Icon(Icons.Default.Favorite, null) }
-                )
-            }
-            item {
-                FilterChip(
-                    selected = filter == 0,
-                    onClick = { onFilterChange(0) },
-                    label = { Text("On device") },
-                    leadingIcon = { Icon(Icons.Default.FolderOpen, null) }
-                )
-            }
+    var libraryQuery by remember { mutableStateOf("") }
+    val q = libraryQuery.trim().lowercase(Locale.ROOT)
+    val filteredPlaylists = remember(playlists, q) {
+        if (q.isBlank()) playlists else playlists.filter {
+            it.name.lowercase(Locale.ROOT).contains(q) || it.description.lowercase(Locale.ROOT).contains(q)
         }
+    }
+    val baseTracks = if (filter == 0) localTracks else favoriteTracks
+    val filteredTracks = remember(baseTracks, q) {
+        if (q.isBlank()) baseTracks else baseTracks.filter {
+            it.title.lowercase(Locale.ROOT).contains(q) || it.artist.lowercase(Locale.ROOT).contains(q)
+        }
+    }
+    // Map existing libraryFilter ints (2=Playlists, 1=Favourites, 0=Local) to Mochy pill order
+    val selectedSegment = when (filter) {
+        2 -> 0
+        1 -> 1
+        else -> 2
+    }
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp)
+            .padding(top = 12.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Library",
+                color = MochyColors.TextPrimary,
+                fontSize = 32.sp,
+                fontWeight = FontWeight.ExtraBold,
+                letterSpacing = (-0.5).sp,
+                modifier = Modifier.weight(1f)
+            )
+            MochyCircleIconButton(
+                icon = Icons.Default.Person,
+                contentDescription = "Settings",
+                onClick = onOpenSettings
+            )
+        }
+        Spacer(Modifier.height(12.dp))
+        MochyPillSearchField(
+            value = libraryQuery,
+            onValueChange = { libraryQuery = it },
+            placeholder = "Search your library"
+        )
+        Spacer(Modifier.height(12.dp))
+        MochySegmentedPillTabs(
+            labels = listOf("Playlists (${playlists.size})", "Favourites ($favoritesCount)", "Local"),
+            selectedIndex = selectedSegment,
+            onSelect = { seg ->
+                onFilterChange(
+                    when (seg) {
+                        0 -> 2
+                        1 -> 1
+                        else -> 0
+                    }
+                )
+            }
+        )
+        Spacer(Modifier.height(14.dp))
+
+        // Mochy-style colorful "Import your music here!" showcase card
+        if (q.isBlank()) {
+            Surface(
+                color = MochyColors.Card,
+                shape = RoundedCornerShape(24.dp),
+                border = BorderStroke(1.dp, MochyColors.Hairline),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        LibraryImportTile(
+                            color = Color(0xFF1DB954),
+                            icon = Icons.Default.MusicNote,
+                            label = "Spotify",
+                            onClick = onImportSpotify,
+                            modifier = Modifier.weight(1f)
+                        )
+                        LibraryImportTile(
+                            color = Color(0xFF3B82F6),
+                            icon = Icons.Default.FileDownload,
+                            label = "JSON",
+                            onClick = onImportJson,
+                            modifier = Modifier.weight(1f)
+                        )
+                        LibraryImportTile(
+                            color = Color(0xFFFA2D48),
+                            icon = Icons.Default.FolderOpen,
+                            label = "Audio",
+                            onClick = onImport,
+                            modifier = Modifier.weight(1f)
+                        )
+                        LibraryImportTile(
+                            color = MochyColors.PillActive,
+                            icon = Icons.Default.Add,
+                            label = "New",
+                            onClick = onCreatePlaylist,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Text(
+                        text = "Import your music here!",
+                        color = MochyColors.TextPrimary,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+        }
+
         if (filter == 2) {
             PlaylistsListSection(
-                playlists = playlists,
+                playlists = filteredPlaylists,
                 lowMemory = lowMemory,
+                bottomPadding = bottomPadding,
                 modifier = Modifier.weight(1f),
                 onCreateNew = onCreatePlaylist,
                 onImportJson = onImportJson,
@@ -3036,45 +3488,47 @@ private fun LibraryScreen(
                 onDeletePlaylist = onDeletePlaylist
             )
         } else {
-            if (filter == 0) {
-                Spacer(Modifier.height(8.dp))
-                Button(onClick = onImport, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(17.dp)) {
-                    Icon(Icons.Default.Add, null)
-                    Spacer(Modifier.width(8.dp))
-                    Text("Import audio from this device")
-                }
-            }
-            if (tracks.isEmpty()) {
-                Spacer(Modifier.height(18.dp))
+            if (filteredTracks.isEmpty()) {
                 EmptyStateCard(
                     icon = if (filter == 0) Icons.Default.LibraryMusic else Icons.Default.FavoriteBorder,
                     title = if (filter == 0) "Your library is waiting" else "No favourites yet",
-                    subtitle = if (filter == 0) "Import music files from your phone. They stay available in Auralis." else "Tap the heart on a track to keep it here."
+                    subtitle = if (filter == 0) "Tap Audio above to import music files from your phone." else "Tap the heart on a track to keep it here."
                 )
             } else {
                 LazyColumn(
                     Modifier.weight(1f),
-                    contentPadding = PaddingValues(vertical = 12.dp),
+                    contentPadding = PaddingValues(bottom = bottomPadding),
                     verticalArrangement = Arrangement.spacedBy(9.dp)
                 ) {
-                    itemsIndexed(tracks, key = { _, track -> canonicalTrackKey(track.uri) }) { index, track ->
-                        Surface(color = MaterialTheme.colorScheme.surface, shape = RoundedCornerShape(20.dp)) {
-                            Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                                ArtworkView(track.thumbnailUrl, Modifier.size(58.dp), 14.dp, lowMemory)
-                                Spacer(Modifier.width(11.dp))
+                    itemsIndexed(filteredTracks, key = { _, track -> canonicalTrackKey(track.uri) }) { _, track ->
+                        val originalIndex = baseTracks.indexOfFirst { canonicalTrackKey(it.uri) == canonicalTrackKey(track.uri) }
+                            .coerceAtLeast(0)
+                        Surface(
+                            color = MochyColors.Card,
+                            shape = RoundedCornerShape(20.dp),
+                            border = BorderStroke(1.dp, Color(0x0AFFFFFF))
+                        ) {
+                            Row(
+                                Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                ArtworkView(track.thumbnailUrl, Modifier.size(52.dp), 12.dp, lowMemory)
+                                Spacer(Modifier.width(12.dp))
                                 Column(Modifier.weight(1f)) {
-                                    Text(track.title, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text(track.artist, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(track.title, fontWeight = FontWeight.SemiBold, color = MochyColors.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(track.artist, color = MochyColors.TextSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                                 IconButton(onClick = { onAddToPlaylist(track) }) {
-                                    Icon(Icons.Default.PlaylistAdd, "Add to playlist", tint = AuralisTextSecondary)
+                                    Icon(Icons.Default.PlaylistAdd, "Add to playlist", tint = MochyColors.TextSecondary)
                                 }
                                 IconButton(onClick = {
-                                    if (filter == 0) onPlayLocal(index) else onPlayFavorite(track)
-                                }) { Icon(Icons.Default.PlayArrow, "Play", tint = MaterialTheme.colorScheme.primary) }
+                                    if (filter == 0) onPlayLocal(originalIndex) else onPlayFavorite(track)
+                                }) {
+                                    Icon(Icons.Default.PlayArrow, "Play", tint = Color.White)
+                                }
                                 if (filter == 0) {
                                     IconButton(onClick = { onRemoveLocal(track) }) {
-                                        Icon(Icons.Default.Close, "Remove from library")
+                                        Icon(Icons.Default.Close, "Remove from library", tint = MochyColors.TextSecondary)
                                     }
                                 }
                             }
@@ -3087,6 +3541,46 @@ private fun LibraryScreen(
 }
 
 @Composable
+private fun LibraryImportTile(
+    color: Color,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(60.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .background(color),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = Color.White,
+                modifier = Modifier.size(26.dp)
+            )
+        }
+        Text(
+            text = label,
+            color = MochyColors.TextSecondary,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
 private fun DownloadsScreen(
     downloads: List<DownloadRecord>,
     onPlay: (DownloadRecord) -> Unit,
@@ -3094,54 +3588,67 @@ private fun DownloadsScreen(
     onRefresh: () -> Unit
 ) {
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(6.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text("OFFLINE LISTENING", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, letterSpacing = 1.5.sp)
-                Text("Your downloads", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                Text("Your downloads", color = MochyColors.TextPrimary, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                Text("Saved in Auralis's offline Music folder.", color = MochyColors.TextSecondary, fontSize = 13.sp)
             }
-            IconButton(onClick = onRefresh) { Icon(Icons.Default.Refresh, "Refresh downloads") }
+            MochyCircleIconButton(
+                icon = Icons.Default.Refresh,
+                contentDescription = "Refresh downloads",
+                onClick = onRefresh,
+                containerColor = MochyColors.CardElevated
+            )
         }
-        Text("Saved in Auralis's app-specific Music folder.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(14.dp))
         if (downloads.isEmpty()) {
             EmptyStateCard(
                 icon = Icons.Default.Download,
                 title = "Take your music offline",
-                subtitle = "Use the download icon on a search result or on the player. Downloads continue through Android's download service."
+                subtitle = "Use the download option on a track or inside the player to save it for offline listening."
             )
         } else {
             LazyColumn(
                 Modifier.weight(1f),
-                contentPadding = PaddingValues(bottom = 20.dp),
-                verticalArrangement = Arrangement.spacedBy(9.dp)
+                contentPadding = PaddingValues(bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 items(downloads, key = { it.id }) { item ->
                     val success = item.status == DownloadManager.STATUS_SUCCESSFUL
                     val progress = if (item.totalBytes > 0L) {
                         (item.downloadedBytes.toFloat() / item.totalBytes).coerceIn(0f, 1f)
                     } else 0f
-                    Surface(color = MaterialTheme.colorScheme.surface, shape = RoundedCornerShape(20.dp)) {
-                        Row(Modifier.padding(11.dp), verticalAlignment = Alignment.CenterVertically) {
-                            ArtworkView(item.thumbnailUrl, Modifier.size(58.dp), 14.dp)
-                            Spacer(Modifier.width(11.dp))
+                    Surface(
+                        color = MochyColors.Card,
+                        shape = RoundedCornerShape(22.dp),
+                        border = BorderStroke(1.dp, MochyColors.Hairline)
+                    ) {
+                        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            ArtworkView(item.thumbnailUrl, Modifier.size(54.dp), 12.dp)
+                            Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                Text(item.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
-                                Text(item.artist, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Text(downloadStatusLabel(item.status), style = MaterialTheme.typography.labelSmall, color = if (success) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(item.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold, color = MochyColors.TextPrimary)
+                                Text(item.artist, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 12.sp, color = MochyColors.TextSecondary)
+                                Text(downloadStatusLabel(item.status), fontSize = 11.sp, color = if (success) Color.White else MochyColors.TextMuted)
                                 if (item.status == DownloadManager.STATUS_RUNNING || item.status == DownloadManager.STATUS_PENDING) {
-                                    LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
+                                    LinearProgressIndicator(
+                                        progress = { progress },
+                                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp)),
+                                        color = Color.White,
+                                        trackColor = MochyColors.CardElevated
+                                    )
                                 }
                             }
                             IconButton(onClick = { if (success) onPlay(item) }) {
                                 Icon(
                                     if (success) Icons.Default.PlayArrow else Icons.Default.Downloading,
                                     contentDescription = "Play downloaded track",
-                                    tint = if (success) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                    tint = if (success) Color.White else MochyColors.TextMuted
                                 )
                             }
                             IconButton(onClick = { onDelete(item) }) {
-                                Icon(Icons.Default.DeleteOutline, contentDescription = "Delete download")
+                                Icon(Icons.Default.DeleteOutline, contentDescription = "Delete download", tint = MochyColors.TextSecondary)
                             }
                         }
                     }
@@ -3165,26 +3672,24 @@ private fun DisplaySettingsScreen(
     Column(
         Modifier.fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 10.dp),
+            .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text("LAYOUT & PERFORMANCE", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, letterSpacing = 1.5.sp)
-        Text("Display & playback", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = AuralisTextPrimary)
-        Text("Auralis uses a unified dark obsidian theme tuned for music playback.", color = AuralisTextSecondary, style = MaterialTheme.typography.bodySmall)
-        Spacer(Modifier.height(6.dp))
+        Text("Pure AMOLED black theme tuned for crisp legibility and smooth playback.", color = MochyColors.TextSecondary, fontSize = 13.sp)
         Surface(
-            color = AuralisSurface,
-            shape = RoundedCornerShape(20.dp),
+            color = MochyColors.Card,
+            shape = RoundedCornerShape(24.dp),
+            border = BorderStroke(1.dp, MochyColors.Hairline),
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
                 PreferenceSwitch("Lite mode", "Lower image memory use, fewer background updates and gentler animations.", liteMode, onLiteMode)
-                HorizontalDivider(color = AuralisHairline)
+                HorizontalDivider(color = MochyColors.Hairline)
                 PreferenceSwitch("Compact search rows", "Fit more tracks on screen.", compactRows, onCompactRows)
-                HorizontalDivider(color = AuralisHairline)
+                HorizontalDivider(color = MochyColors.Hairline)
                 PreferenceSwitch("Show track statistics", "Views, upload date and duration.", showStats, onShowStats)
-                HorizontalDivider(color = AuralisHairline)
-                PreferenceSwitch("Large player artwork", "Use a full-size cover on the now-playing screen.", largeArtwork, onLargeArtwork)
+                HorizontalDivider(color = MochyColors.Hairline)
+                PreferenceSwitch("Large player artwork", "Use edge-to-edge cover art on the now-playing screen.", largeArtwork, onLargeArtwork)
             }
         }
         Spacer(Modifier.height(24.dp))
@@ -3195,18 +3700,19 @@ private fun DisplaySettingsScreen(
 private fun PreferenceSwitch(title: String, subtitle: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(title, fontWeight = FontWeight.Medium, color = AuralisTextPrimary)
-            Text(subtitle, color = AuralisTextSecondary, style = MaterialTheme.typography.bodySmall)
+            Text(title, fontWeight = FontWeight.SemiBold, color = MochyColors.TextPrimary, fontSize = 15.sp)
+            Text(subtitle, color = MochyColors.TextSecondary, fontSize = 12.sp)
         }
         Spacer(Modifier.width(12.dp))
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,
             colors = SwitchDefaults.colors(
-                checkedThumbColor = Color.White,
-                checkedTrackColor = MaterialTheme.colorScheme.primary,
-                uncheckedThumbColor = AuralisTextSecondary,
-                uncheckedTrackColor = AuralisSurfaceElevated
+                checkedThumbColor = Color(0xFF0E0E10),
+                checkedTrackColor = Color.White,
+                uncheckedThumbColor = MochyColors.TextSecondary,
+                uncheckedTrackColor = MochyColors.PillActive,
+                uncheckedBorderColor = Color.Transparent
             )
         )
     }
@@ -3214,20 +3720,25 @@ private fun PreferenceSwitch(title: String, subtitle: String, checked: Boolean, 
 
 @Composable
 private fun EmptyStateCard(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, subtitle: String) {
-    Surface(color = MaterialTheme.colorScheme.surface, shape = RoundedCornerShape(25.dp), modifier = Modifier.fillMaxWidth()) {
+    Surface(
+        color = MochyColors.Card,
+        shape = RoundedCornerShape(24.dp),
+        border = BorderStroke(1.dp, MochyColors.Hairline),
+        modifier = Modifier.fillMaxWidth()
+    ) {
         Column(
             Modifier.padding(24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Box(
-                Modifier.size(76.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)),
+                Modifier.size(64.dp).clip(CircleShape).background(MochyColors.IconBadge),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(icon, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(34.dp))
+                Icon(icon, null, tint = Color.White, modifier = Modifier.size(30.dp))
             }
-            Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-            Text(subtitle, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+            Text(title, color = MochyColors.TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+            Text(subtitle, color = MochyColors.TextSecondary, fontSize = 13.sp, textAlign = TextAlign.Center)
         }
     }
 }
@@ -3254,6 +3765,7 @@ private fun FullPlayerScreen(
     player: Player?,
     eqActive: Boolean,
     hasLyrics: Boolean,
+    accentColor: Color,
     deviceVolume: Float,
     songVolume: Float,
     onDeviceVolume: (Float) -> Unit,
@@ -3282,66 +3794,127 @@ private fun FullPlayerScreen(
     onShare: () -> Unit
 ) {
     val context = LocalContext.current
-    Box(Modifier.fillMaxSize().background(AuralisBg)) {
-        // Heavily downsampled background artwork isolated in its own GPU layer so scrolling & ticks stay smooth on low-end phones.
-        if (track.thumbnailUrl.isNotBlank() && !videoMode) {
-            val bgRequest = remember(track.thumbnailUrl, lowMemory) {
-                ImageRequest.Builder(context)
-                    .data(track.thumbnailUrl)
-                    .size(if (lowMemory) 96 else 144, if (lowMemory) 96 else 144)
-                    .crossfade(false)
-                    .memoryCachePolicy(CachePolicy.ENABLED)
-                    .diskCachePolicy(CachePolicy.ENABLED)
-                    .build()
-            }
-            AsyncImage(
-                model = bgRequest,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer { alpha = if (lowMemory) 0.24f else 0.30f }
-                    .then(if (lowMemory) Modifier else Modifier.blur(22.dp))
+    var showMoreControls by remember { mutableStateOf(false) }
+
+    // Blend extracted artwork color deeply with obsidian black for Mochy's moody atmospheric player tint.
+    val atmosphericTint = remember(accentColor) {
+        if (accentColor == Color.White) {
+            Color(0xFF14141A)
+        } else {
+            Color(
+                red = (accentColor.red * 0.24f + 0.04f).coerceIn(0f, 1f),
+                green = (accentColor.green * 0.24f + 0.04f).coerceIn(0f, 1f),
+                blue = (accentColor.blue * 0.24f + 0.06f).coerceIn(0f, 1f),
+                alpha = 1f
             )
         }
-        Box(
-            Modifier.fillMaxSize().background(
+    }
+    val badgeText = remember(track.sourceLabel, track.uri) {
+        when {
+            track.sourceLabel.contains("download", ignoreCase = true) -> "OFFLINE"
+            track.sourceLabel.contains("local", ignoreCase = true) || track.uri.startsWith("content://") || track.uri.startsWith("file://") -> "LOCAL"
+            track.sourceLabel.contains("opus", ignoreCase = true) -> "OPUS"
+            track.sourceLabel.contains("flac", ignoreCase = true) -> "FLAC"
+            else -> "STREAM"
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
                 Brush.verticalGradient(
-                    listOf(
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.24f),
-                        AuralisBg.copy(alpha = 0.88f),
-                        AuralisBg
-                    )
+                    colors = listOf(atmosphericTint, Color(0xFF0A0A0E), Color(0xFF000000))
                 )
             )
-        )
-        Column(
-            Modifier.fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 22.dp, vertical = 10.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onBack) {
-                    Icon(Icons.Default.KeyboardArrowDown, "Close player", tint = AuralisTextPrimary, modifier = Modifier.size(30.dp))
-                }
-                Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("NOW PLAYING", style = MaterialTheme.typography.labelSmall, letterSpacing = 1.6.sp, color = AuralisTextSecondary, fontWeight = FontWeight.SemiBold)
-                    Text(
-                        if (loading) statusLine else track.sourceLabel.ifBlank { "Auralis" },
-                        style = MaterialTheme.typography.labelMedium,
-                        color = AuralisTextPrimary,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+    ) {
+        // Edge-to-edge full-bleed artwork occupying upper portion of screen
+        if (!(videoMode && track.videoUrl.isNotBlank())) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .fillMaxHeight(if (largeArtwork) 0.60f else 0.48f)
+                    .align(Alignment.TopCenter)
+            ) {
+                if (track.thumbnailUrl.isNotBlank()) {
+                    val coverReq = remember(track.thumbnailUrl, lowMemory) {
+                        ImageRequest.Builder(context)
+                            .data(track.thumbnailUrl)
+                            .size(if (lowMemory) 512 else 960, if (lowMemory) 512 else 960)
+                            .crossfade(false)
+                            .memoryCachePolicy(CachePolicy.ENABLED)
+                            .diskCachePolicy(CachePolicy.ENABLED)
+                            .build()
+                    }
+                    AsyncImage(
+                        model = coverReq,
+                        contentDescription = track.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .then(
+                                if (largeArtwork) Modifier
+                                else Modifier.statusBarsPadding().padding(horizontal = 24.dp, vertical = 32.dp).clip(RoundedCornerShape(24.dp))
+                            )
                     )
+                } else {
+                    Box(
+                        modifier = Modifier.fillMaxSize().background(MochyColors.CardElevated),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Default.MusicNote, null, tint = Color.White.copy(alpha = 0.4f), modifier = Modifier.size(72.dp))
+                    }
                 }
-                IconButton(onClick = onShare) {
-                    Icon(Icons.Default.Share, "Share track", tint = AuralisTextPrimary, modifier = Modifier.size(22.dp))
-                }
+                // Seamless multi-stop fade from artwork into atmospheric dark tint
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                colorStops = arrayOf(
+                                    0.0f to Color(0x55000000),
+                                    0.22f to Color.Transparent,
+                                    0.58f to atmosphericTint.copy(alpha = 0.25f),
+                                    0.86f to atmosphericTint.copy(alpha = 0.88f),
+                                    1.0f to atmosphericTint
+                                )
+                            )
+                        )
+                )
             }
-            Spacer(Modifier.height(16.dp))
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+        ) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+            // Centered top drag handle (tap closes player)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onBack)
+                    .padding(top = 10.dp, bottom = 10.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(38.dp)
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(Color.White.copy(alpha = 0.34f))
+                )
+            }
+
             if (videoMode && track.videoUrl.isNotBlank()) {
+                Spacer(Modifier.height(14.dp))
                 AndroidView(
                     factory = { viewContext ->
                         PlayerView(viewContext).apply {
@@ -3350,224 +3923,348 @@ private fun FullPlayerScreen(
                         }
                     },
                     update = { it.player = player },
-                    modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(20.dp))
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 18.dp)
+                        .aspectRatio(16f / 9f)
+                        .clip(RoundedCornerShape(22.dp))
                 )
+                Spacer(Modifier.height(100.dp))
             } else {
-                ArtworkView(
-                    track.thumbnailUrl,
-                    Modifier.fillMaxWidth()
-                        .then(if (largeArtwork) Modifier.aspectRatio(1f) else Modifier.height(220.dp)),
-                    22.dp
-                )
+                Spacer(Modifier.height(if (largeArtwork) 310.dp else 250.dp))
             }
-            Spacer(Modifier.height(24.dp))
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        track.title,
-                        style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = AuralisTextPrimary,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            track.artist,
-                            style = MaterialTheme.typography.titleMedium,
-                            color = AuralisTextSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        if (track.uploaderVerified) {
-                            Spacer(Modifier.width(5.dp))
-                            Icon(Icons.Default.Verified, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
-                        }
-                    }
-                }
-                IconButton(onClick = onFavorite) {
-                    Icon(
-                        if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                        contentDescription = "Add to favourites",
-                        tint = if (isFavorite) MaterialTheme.colorScheme.primary else AuralisTextSecondary,
-                        modifier = Modifier.size(26.dp)
-                    )
-                }
-            }
-            Spacer(Modifier.height(16.dp))
-            // Simple Spotify-style linear progress bar (no waveform)
-            PlayerTimeline(
-                positionState = positionState,
-                durationState = durationState,
-                scrubbing = scrubbing,
-                scrubPositionState = scrubPositionState,
-                onSeekStart = onSeekStart,
-                onSeekChange = onSeekChange,
-                onSeekFinish = onSeekFinish
-            )
-            Spacer(Modifier.height(10.dp))
+
+            // Metadata row over gradient seam (Title + outlined format badge + Heart & Expand buttons)
             Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(onClick = onShuffle) {
-                    Icon(
-                        Icons.Default.Shuffle,
-                        "Shuffle",
-                        tint = if (shuffleEnabled) MaterialTheme.colorScheme.primary else AuralisTextSecondary,
-                        modifier = Modifier.size(24.dp)
-                    )
-                }
-                IconButton(onClick = onPrevious, modifier = Modifier.size(48.dp)) {
-                    Icon(Icons.Default.SkipPrevious, "Previous", tint = AuralisTextPrimary, modifier = Modifier.size(36.dp))
-                }
-                FilledIconButton(
-                    onClick = onPlayPause,
-                    enabled = !loading,
-                    modifier = Modifier.size(68.dp),
-                    shape = CircleShape,
-                    colors = IconButtonDefaults.filledIconButtonColors(
-                        containerColor = Color.White,
-                        contentColor = AuralisBg,
-                        disabledContainerColor = Color.White.copy(alpha = 0.6f),
-                        disabledContentColor = AuralisBg
-                    )
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
-                    if (loading) {
-                        CircularProgressIndicator(modifier = Modifier.size(26.dp), strokeWidth = 2.5.dp, color = AuralisBg)
-                    } else {
-                        Icon(if (playing) Icons.Default.Pause else Icons.Default.PlayArrow, "Play or pause", modifier = Modifier.size(36.dp))
-                    }
-                }
-                IconButton(onClick = onNext, modifier = Modifier.size(48.dp)) {
-                    Icon(Icons.Default.SkipNext, "Next", tint = AuralisTextPrimary, modifier = Modifier.size(36.dp))
-                }
-                IconButton(onClick = onRepeat) {
-                    Icon(
-                        if (repeatMode == 2) Icons.Default.RepeatOne else Icons.Default.Repeat,
-                        "Repeat",
-                        tint = if (repeatMode > 0) MaterialTheme.colorScheme.primary else AuralisTextSecondary,
-                        modifier = Modifier.size(24.dp)
-                    )
-                }
-            }
-            Spacer(Modifier.height(6.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = onSeekBack) {
-                    Icon(Icons.Default.Replay10, null, tint = AuralisTextSecondary, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("10s", color = AuralisTextSecondary, style = MaterialTheme.typography.labelMedium)
-                }
-                Spacer(Modifier.width(12.dp))
-                TextButton(onClick = onSpeed) {
-                    Icon(Icons.Default.Speed, null, tint = AuralisTextSecondary, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("${playbackSpeed}×", color = AuralisTextSecondary, style = MaterialTheme.typography.labelMedium)
-                }
-                Spacer(Modifier.width(12.dp))
-                TextButton(onClick = onSeekForward) {
-                    Text("10s", color = AuralisTextSecondary, style = MaterialTheme.typography.labelMedium)
-                    Spacer(Modifier.width(4.dp))
-                    Icon(Icons.Default.Forward10, null, tint = AuralisTextSecondary, modifier = Modifier.size(18.dp))
-                }
-            }
-            Spacer(Modifier.height(8.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                PlayerActionButton(Icons.Default.QueueMusic, "Queue", onQueue, Modifier.weight(1f), count = upcomingCount)
-                PlayerActionButton(
-                    Icons.Default.Equalizer,
-                    "EQ",
-                    onEqualizer,
-                    Modifier.weight(1f),
-                    highlighted = eqActive
-                )
-                PlayerActionButton(
-                    Icons.Default.Lyrics,
-                    "Lyrics",
-                    onLyrics,
-                    Modifier.weight(1f),
-                    highlighted = hasLyrics
-                )
-                PlayerActionButton(Icons.Default.PlaylistAdd, "Playlist", onAddToPlaylist, Modifier.weight(1f))
-                PlayerActionButton(Icons.Default.Download, "Save", onDownload, Modifier.weight(1f))
-                if (track.videoUrl.isNotBlank()) {
-                    PlayerActionButton(Icons.Default.OndemandVideo, if (videoMode) "Audio" else "Video", onVideo, Modifier.weight(1f))
-                }
-            }
-            Spacer(Modifier.height(14.dp))
-            Surface(color = AuralisSurface, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.VolumeUp, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("Device volume", modifier = Modifier.weight(1f), fontWeight = FontWeight.Medium, color = AuralisTextPrimary, style = MaterialTheme.typography.bodySmall)
-                        Text("${(deviceVolume * 100).toInt()}%", style = MaterialTheme.typography.labelSmall, color = AuralisTextSecondary)
-                    }
-                    Slider(
-                        value = deviceVolume,
-                        onValueChange = onDeviceVolume,
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = SliderDefaults.colors(
-                            thumbColor = Color.White,
-                            activeTrackColor = Color.White,
-                            inactiveTrackColor = Color.White.copy(alpha = 0.16f)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = track.title,
+                            fontSize = 23.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
-                    )
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.GraphicEq, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("Song volume", modifier = Modifier.weight(1f), fontWeight = FontWeight.Medium, color = AuralisTextPrimary, style = MaterialTheme.typography.bodySmall)
-                        Text("${(songVolume * 100).toInt()}%", style = MaterialTheme.typography.labelSmall, color = AuralisTextSecondary)
-                    }
-                    Slider(
-                        value = songVolume,
-                        onValueChange = onSongVolume,
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = SliderDefaults.colors(
-                            thumbColor = Color.White,
-                            activeTrackColor = MaterialTheme.colorScheme.primary,
-                            inactiveTrackColor = Color.White.copy(alpha = 0.16f)
-                        )
-                    )
-                }
-            }
-            if (showStats) {
-                Spacer(Modifier.height(12.dp))
-                Surface(color = AuralisSurface, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                        Text("TRACK DETAILS", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            DetailMetric("Views", formatCount(track.viewCount))
-                            DetailMetric("Likes", formatCount(track.likeCount))
-                            DetailMetric("Length", formatDuration(track.durationSeconds))
-                        }
-                        if (track.uploadDate.isNotBlank()) {
-                            Text("Uploaded  " + track.uploadDate, color = AuralisTextSecondary, style = MaterialTheme.typography.bodySmall)
-                        }
-                    }
-                }
-            }
-            if (track.description.isNotBlank()) {
-                Spacer(Modifier.height(10.dp))
-                Surface(color = AuralisSurface, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(16.dp)) {
-                        Row(Modifier.fillMaxWidth().clickable(onClick = onDescription), verticalAlignment = Alignment.CenterVertically) {
-                            Text("About this track", modifier = Modifier.weight(1f), fontWeight = FontWeight.SemiBold, color = AuralisTextPrimary)
-                            Icon(if (expandedDescription) Icons.Default.ExpandLess else Icons.Default.ExpandMore, null, tint = AuralisTextSecondary)
-                        }
-                        if (expandedDescription) {
-                            Spacer(Modifier.height(8.dp))
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(5.dp))
+                                .border(BorderStroke(1.dp, Color.White.copy(alpha = 0.42f)), RoundedCornerShape(5.dp))
+                                .padding(horizontal = 5.dp, vertical = 1.dp)
+                        ) {
                             Text(
-                                Html.fromHtml(track.description, Html.FROM_HTML_MODE_COMPACT).toString().trim(),
-                                color = AuralisTextSecondary,
-                                style = MaterialTheme.typography.bodySmall
+                                text = badgeText,
+                                color = Color.White.copy(alpha = 0.85f),
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                letterSpacing = 0.5.sp
                             )
                         }
                     }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = if (loading && statusLine.isNotBlank()) statusLine else track.artist,
+                            fontSize = 15.sp,
+                            color = Color.White.copy(alpha = 0.68f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (track.uploaderVerified && !loading) {
+                            Spacer(Modifier.width(5.dp))
+                            Icon(Icons.Default.Verified, null, tint = Color.White.copy(alpha = 0.8f), modifier = Modifier.size(15.dp))
+                        }
+                    }
+                }
+                Spacer(Modifier.width(10.dp))
+                MochyCircleIconButton(
+                    icon = if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                    contentDescription = "Favourite",
+                    onClick = onFavorite,
+                    size = 40.dp,
+                    containerColor = Color.White.copy(alpha = 0.14f),
+                    iconTint = Color.White
+                )
+                Spacer(Modifier.width(8.dp))
+                MochyCircleIconButton(
+                    icon = if (showMoreControls) Icons.Default.ExpandMore else Icons.Default.ExpandLess,
+                    contentDescription = "More controls",
+                    onClick = { showMoreControls = !showMoreControls },
+                    size = 40.dp,
+                    containerColor = Color.White.copy(alpha = 0.14f),
+                    iconTint = Color.White
+                )
+            }
+
+            Spacer(Modifier.height(22.dp))
+
+            Box(Modifier.fillMaxWidth().padding(horizontal = 24.dp)) {
+                PlayerTimeline(
+                    positionState = positionState,
+                    durationState = durationState,
+                    scrubbing = scrubbing,
+                    scrubPositionState = scrubPositionState,
+                    onSeekStart = onSeekStart,
+                    onSeekChange = onSeekChange,
+                    onSeekFinish = onSeekFinish
+                )
+            }
+
+            Spacer(Modifier.height(22.dp))
+
+            // Iconic Mochy giant bare centered transport trio with subtle Shuffle & Repeat flanks
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onShuffle, modifier = Modifier.size(40.dp)) {
+                    Icon(
+                        Icons.Default.Shuffle,
+                        contentDescription = "Shuffle",
+                        tint = if (shuffleEnabled) Color.White else Color.White.copy(alpha = 0.42f),
+                        modifier = Modifier.size(21.dp)
+                    )
+                }
+                IconButton(onClick = onPrevious, modifier = Modifier.size(56.dp)) {
+                    Icon(
+                        Icons.Default.FastRewind,
+                        contentDescription = "Previous",
+                        tint = Color.White,
+                        modifier = Modifier.size(42.dp)
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(74.dp)
+                        .clip(CircleShape)
+                        .clickable(enabled = !loading, onClick = onPlayPause),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (loading) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(30.dp),
+                            strokeWidth = 2.6.dp,
+                            color = Color.White
+                        )
+                    } else {
+                        Icon(
+                            imageVector = if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
+                            contentDescription = "Play or pause",
+                            tint = Color.White,
+                            modifier = Modifier.size(58.dp)
+                        )
+                    }
+                }
+                IconButton(onClick = onNext, modifier = Modifier.size(56.dp)) {
+                    Icon(
+                        Icons.Default.FastForward,
+                        contentDescription = "Next",
+                        tint = Color.White,
+                        modifier = Modifier.size(42.dp)
+                    )
+                }
+                IconButton(onClick = onRepeat, modifier = Modifier.size(40.dp)) {
+                    Icon(
+                        if (repeatMode == 2) Icons.Default.RepeatOne else Icons.Default.Repeat,
+                        contentDescription = "Repeat",
+                        tint = if (repeatMode > 0) Color.White else Color.White.copy(alpha = 0.42f),
+                        modifier = Modifier.size(21.dp)
+                    )
                 }
             }
+
             Spacer(Modifier.height(26.dp))
+
+            // Expandable extra controls panel (volume, speed, 10s seek, save, playlist, video, share, stats, description)
+            AnimatedVisibility(
+                visible = showMoreControls,
+                enter = fadeIn(tween(150)) + expandVertically(tween(200)),
+                exit = fadeOut(tween(120)) + shrinkVertically(tween(180))
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp)
+                        .padding(bottom = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Surface(
+                        color = Color.White.copy(alpha = 0.08f),
+                        shape = RoundedCornerShape(22.dp),
+                        border = BorderStroke(1.dp, MochyColors.Hairline),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                PlayerActionButton(Icons.Default.Replay10, "-10s", onSeekBack, Modifier.weight(1f))
+                                PlayerActionButton(Icons.Default.Speed, "${playbackSpeed}×", onSpeed, Modifier.weight(1f))
+                                PlayerActionButton(Icons.Default.Forward10, "+10s", onSeekForward, Modifier.weight(1f))
+                                PlayerActionButton(Icons.Default.Share, "Share", onShare, Modifier.weight(1f))
+                            }
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                PlayerActionButton(Icons.Default.PlaylistAdd, "Playlist", onAddToPlaylist, Modifier.weight(1f))
+                                PlayerActionButton(Icons.Default.Download, "Save", onDownload, Modifier.weight(1f))
+                                if (track.videoUrl.isNotBlank()) {
+                                    PlayerActionButton(Icons.Default.OndemandVideo, if (videoMode) "Audio" else "Video", onVideo, Modifier.weight(1f), highlighted = videoMode)
+                                }
+                            }
+                        }
+                    }
+
+                    Surface(
+                        color = Color.White.copy(alpha = 0.08f),
+                        shape = RoundedCornerShape(22.dp),
+                        border = BorderStroke(1.dp, MochyColors.Hairline),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.VolumeUp, null, tint = Color.White, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("Device volume", modifier = Modifier.weight(1f), fontWeight = FontWeight.Medium, color = Color.White, fontSize = 13.sp)
+                                Text("${(deviceVolume * 100).toInt()}%", fontSize = 11.sp, color = MochyColors.TextSecondary)
+                            }
+                            Slider(
+                                value = deviceVolume,
+                                onValueChange = onDeviceVolume,
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = SliderDefaults.colors(
+                                    thumbColor = Color.White,
+                                    activeTrackColor = Color.White,
+                                    inactiveTrackColor = Color.White.copy(alpha = 0.2f)
+                                )
+                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.GraphicEq, null, tint = Color.White, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("Song volume", modifier = Modifier.weight(1f), fontWeight = FontWeight.Medium, color = Color.White, fontSize = 13.sp)
+                                Text("${(songVolume * 100).toInt()}%", fontSize = 11.sp, color = MochyColors.TextSecondary)
+                            }
+                            Slider(
+                                value = songVolume,
+                                onValueChange = onSongVolume,
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = SliderDefaults.colors(
+                                    thumbColor = Color.White,
+                                    activeTrackColor = Color.White,
+                                    inactiveTrackColor = Color.White.copy(alpha = 0.2f)
+                                )
+                            )
+                        }
+                    }
+
+                    if (showStats) {
+                        Surface(
+                            color = Color.White.copy(alpha = 0.08f),
+                            shape = RoundedCornerShape(22.dp),
+                            border = BorderStroke(1.dp, MochyColors.Hairline),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("Track details", fontSize = 12.sp, color = MochyColors.TextSecondary, fontWeight = FontWeight.SemiBold)
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    DetailMetric("Views", formatCount(track.viewCount))
+                                    DetailMetric("Likes", formatCount(track.likeCount))
+                                    DetailMetric("Length", formatDuration(track.durationSeconds))
+                                }
+                                if (track.uploadDate.isNotBlank()) {
+                                    Text("Uploaded ${track.uploadDate}", color = MochyColors.TextSecondary, fontSize = 12.sp)
+                                }
+                            }
+                        }
+                    }
+
+                    if (track.description.isNotBlank()) {
+                        Surface(
+                            color = Color.White.copy(alpha = 0.08f),
+                            shape = RoundedCornerShape(22.dp),
+                            border = BorderStroke(1.dp, MochyColors.Hairline),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(Modifier.padding(16.dp)) {
+                                Row(Modifier.fillMaxWidth().clickable(onClick = onDescription), verticalAlignment = Alignment.CenterVertically) {
+                                    Text("About this track", modifier = Modifier.weight(1f), fontWeight = FontWeight.SemiBold, color = Color.White)
+                                    Icon(if (expandedDescription) Icons.Default.ExpandLess else Icons.Default.ExpandMore, null, tint = MochyColors.TextSecondary)
+                                }
+                                if (expandedDescription) {
+                                    Spacer(Modifier.height(8.dp))
+                                    Text(
+                                        Html.fromHtml(track.description, Html.FROM_HTML_MODE_COMPACT).toString().trim(),
+                                        color = MochyColors.TextSecondary,
+                                        fontSize = 12.sp
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            }
+
+            // Iconic Mochy peeking bottom rounded sheet dock (3 dots + Lyrics / Queue / EQ)
+            Surface(
+                color = Color.White.copy(alpha = 0.10f),
+                shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.09f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 20.dp, vertical = 14.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    // 3-dot page indicator matching Mochy player card
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(6.dp).clip(CircleShape).background(Color.White))
+                        Box(Modifier.size(5.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.35f)))
+                        Box(Modifier.size(5.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.35f)))
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        PlayerActionButton(
+                            Icons.Default.Lyrics,
+                            "Lyrics",
+                            onLyrics,
+                            Modifier.weight(1f),
+                            highlighted = hasLyrics
+                        )
+                        PlayerActionButton(
+                            Icons.Default.QueueMusic,
+                            "Queue",
+                            onQueue,
+                            Modifier.weight(1f),
+                            count = upcomingCount
+                        )
+                        PlayerActionButton(
+                            Icons.Default.Equalizer,
+                            "EQ",
+                            onEqualizer,
+                            Modifier.weight(1f),
+                            highlighted = eqActive
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -3581,11 +4278,11 @@ private fun PlayerActionButton(
     count: Int? = null,
     highlighted: Boolean = false
 ) {
-    val tint = if (highlighted) MaterialTheme.colorScheme.primary else AuralisTextSecondary
+    val tint = if (highlighted) Color.White else Color.White.copy(alpha = 0.72f)
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(14.dp))
-            .background(if (highlighted) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f) else Color.Transparent)
+            .clip(RoundedCornerShape(16.dp))
+            .background(if (highlighted) Color.White.copy(alpha = 0.14f) else Color.Transparent)
             .clickable(onClick = onClick)
             .padding(vertical = 9.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -3598,8 +4295,8 @@ private fun PlayerActionButton(
             softWrap = false,
             overflow = TextOverflow.Ellipsis,
             color = tint,
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = if (highlighted) FontWeight.SemiBold else FontWeight.Normal
+            fontSize = 11.sp,
+            fontWeight = if (highlighted) FontWeight.SemiBold else FontWeight.Medium
         )
     }
 }
@@ -3754,7 +4451,6 @@ private fun LyricsScreen(
     val context = LocalContext.current
     val listState = rememberLazyListState()
     var showEditor by remember { mutableStateOf(false) }
-    val glowColor = MaterialTheme.colorScheme.primary
 
     val parsedFallback = remember(lyrics) {
         if (timedLyrics.isEmpty() && lyrics.contains('[')) LyricParser.parseSyncedLyrics(lyrics) else emptyList()
@@ -3776,13 +4472,13 @@ private fun LyricsScreen(
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize().background(AuralisBg)) {
+    Box(modifier = Modifier.fillMaxSize().background(MochyColors.Bg)) {
         // Full-bleed blurred album artwork background (downsampled for silky low-end smoothness)
         if (artworkUrl.isNotBlank()) {
             val bgRequest = remember(artworkUrl, lowMemory) {
                 ImageRequest.Builder(context)
                     .data(artworkUrl)
-                    .size(if (lowMemory) 110 else 180, if (lowMemory) 110 else 180)
+                    .size(if (lowMemory) 96 else 180, if (lowMemory) 96 else 180)
                     .crossfade(false)
                     .memoryCachePolicy(CachePolicy.ENABLED)
                     .diskCachePolicy(CachePolicy.ENABLED)
@@ -3795,97 +4491,132 @@ private fun LyricsScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
-                        scaleX = 1.12f
-                        scaleY = 1.12f
-                        alpha = if (lowMemory) 0.42f else 0.56f
+                        scaleX = 1.15f
+                        scaleY = 1.15f
+                        alpha = if (lowMemory) 0.34f else 0.52f
                     }
-                    .then(if (lowMemory) Modifier else Modifier.blur(28.dp))
+                    .then(if (lowMemory) Modifier else Modifier.blur(32.dp))
             )
         }
 
-        // Subtle dark atmospheric gradient scrim so glowing white text is always effortless to read
+        // Deep moody atmospheric scrim matching Mochy lyrics view
         Box(
             modifier = Modifier.fillMaxSize().background(
                 Brush.verticalGradient(
                     colors = listOf(
-                        Color(0xB8090A0F),
-                        Color(0x88090A0F),
-                        Color(0xCC090A0F),
-                        Color(0xF0090A0F)
+                        Color(0xB80E0C12),
+                        Color(0x990D0B11),
+                        Color(0xD80A090D),
+                        Color(0xF5060608)
                     )
                 )
             )
         )
 
-        Column(modifier = Modifier.fillMaxSize()) {
-            // Minimal header floating over blurred album art
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+        ) {
+            // Centered top drag handle
+            if (onBack != null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = onBack)
+                        .padding(top = 10.dp, bottom = 6.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(38.dp)
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(Color.White.copy(alpha = 0.32f))
+                    )
+                }
+            }
+
+            // Compact left-aligned track header matching Mochy's app-lyrics.webp
             Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                if (onBack != null) {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Close lyrics", tint = Color.White, modifier = Modifier.size(30.dp))
-                    }
-                } else {
-                    Spacer(Modifier.width(10.dp))
-                }
-                Column(modifier = Modifier.weight(1f), horizontalAlignment = if (onBack != null) Alignment.CenterHorizontally else Alignment.Start) {
+                ArtworkView(
+                    url = artworkUrl,
+                    modifier = Modifier.size(48.dp),
+                    radius = 11.dp,
+                    lowMemory = lowMemory
+                )
+                Spacer(Modifier.width(12.dp))
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
                     Text(
                         text = trackTitle,
-                        style = MaterialTheme.typography.titleMedium,
+                        fontSize = 16.sp,
                         fontWeight = FontWeight.Bold,
                         color = Color.White,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = listOfNotNull(trackArtist.takeIf { it.isNotBlank() }, lyricsStatus).joinToString(" · "),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color.White.copy(alpha = 0.72f),
+                        text = trackArtist.ifBlank { lyricsStatus },
+                        fontSize = 13.sp,
+                        color = Color.White.copy(alpha = 0.65f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                IconButton(onClick = { showEditor = !showEditor }) {
-                    Icon(
-                        if (showEditor) Icons.Default.Check else Icons.Default.EditNote,
-                        contentDescription = if (showEditor) "Done editing" else "Paste or edit lyrics",
-                        tint = Color.White
-                    )
-                }
+                MochyCircleIconButton(
+                    icon = if (showEditor) Icons.Default.Check else Icons.Default.EditNote,
+                    contentDescription = if (showEditor) "Done editing" else "Paste or edit lyrics",
+                    onClick = { showEditor = !showEditor },
+                    size = 38.dp,
+                    containerColor = Color.White.copy(alpha = 0.12f),
+                    iconTint = Color.White
+                )
+            }
+
+            // Left-aligned 3-dot indicator matching Mochy lyrics layout
+            Row(
+                modifier = Modifier.padding(horizontal = 22.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(Modifier.size(6.dp).clip(CircleShape).background(Color.White))
+                Box(Modifier.size(5.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.32f)))
+                Box(Modifier.size(5.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.32f)))
             }
 
             if (displayTimed.isNotEmpty()) {
                 LazyColumn(
                     state = listState,
-                    modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 24.dp),
-                    contentPadding = PaddingValues(top = 120.dp, bottom = 180.dp),
-                    verticalArrangement = Arrangement.spacedBy(22.dp)
+                    modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 22.dp),
+                    contentPadding = PaddingValues(top = 42.dp, bottom = 140.dp),
+                    verticalArrangement = Arrangement.spacedBy(20.dp)
                 ) {
                     itemsIndexed(displayTimed, key = { index, line -> "${line.timeMs}_$index" }) { index, line ->
                         val isActive = index == activeIndex
                         val distance = kotlin.math.abs(index - activeIndex)
-                        val targetScale = if (isActive) 1.05f else if (distance == 1) 0.96f else 0.92f
                         val targetAlpha = when {
                             isActive -> 1f
-                            distance == 1 -> 0.56f
-                            distance == 2 -> 0.36f
-                            else -> 0.22f
+                            distance == 1 -> 0.42f
+                            distance == 2 -> 0.28f
+                            else -> 0.18f
                         }
-                        val animDuration = if (lowMemory) 140 else 280
-                        val scale by animateFloatAsState(
-                            targetValue = targetScale,
-                            animationSpec = tween(durationMillis = animDuration),
-                            label = "lyricScale"
-                        )
+                        val animDuration = if (lowMemory) 140 else 260
                         val alpha by animateFloatAsState(
                             targetValue = targetAlpha,
                             animationSpec = tween(durationMillis = animDuration),
                             label = "lyricAlpha"
                         )
                         val textColor by animateColorAsState(
-                            targetValue = if (isActive) Color.White else Color.White.copy(alpha = 0.92f),
+                            targetValue = if (isActive) Color.White else Color.White.copy(alpha = 0.88f),
                             animationSpec = tween(durationMillis = animDuration),
                             label = "lyricColor"
                         )
@@ -3894,26 +4625,22 @@ private fun LyricsScreen(
                             text = line.text,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .graphicsLayer {
-                                    scaleX = scale
-                                    scaleY = scale
-                                    this.alpha = alpha
-                                    transformOrigin = TransformOrigin(0.5f, 0.5f)
-                                }
-                                .clip(RoundedCornerShape(12.dp))
+                                .graphicsLayer { this.alpha = alpha }
+                                .clip(RoundedCornerShape(10.dp))
                                 .clickable { onSeekTo(line.timeMs) }
-                                .padding(vertical = 4.dp, horizontal = 8.dp),
-                            textAlign = TextAlign.Center,
-                            style = (if (isActive) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleLarge).copy(
-                                shadow = if (isActive) Shadow(
-                                    color = glowColor.copy(alpha = 0.9f),
-                                    offset = Offset.Zero,
-                                    blurRadius = if (lowMemory) 12f else 28f
-                                ) else null
-                            ),
-                            fontWeight = if (isActive) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                .padding(vertical = 3.dp),
+                            textAlign = TextAlign.Start,
+                            fontSize = if (isActive) 26.sp else 23.sp,
+                            fontWeight = FontWeight.Bold,
                             color = textColor,
-                            lineHeight = if (isActive) 32.sp else 28.sp
+                            lineHeight = if (isActive) 33.sp else 30.sp,
+                            style = androidx.compose.ui.text.TextStyle(
+                                shadow = if (isActive) Shadow(
+                                    color = Color.White.copy(alpha = 0.42f),
+                                    offset = Offset.Zero,
+                                    blurRadius = if (lowMemory) 8f else 18f
+                                ) else null
+                            )
                         )
                     }
                 }
@@ -3923,47 +4650,47 @@ private fun LyricsScreen(
                         .weight(1f)
                         .fillMaxWidth()
                         .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 26.dp, vertical = 20.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
+                        .padding(horizontal = 22.dp, vertical = 20.dp)
                 ) {
                     Text(
                         text = lyrics,
-                        style = MaterialTheme.typography.titleLarge.copy(
-                            shadow = Shadow(
-                                color = glowColor.copy(alpha = 0.45f),
-                                offset = Offset.Zero,
-                                blurRadius = if (lowMemory) 8f else 18f
-                            )
-                        ),
-                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 23.sp,
+                        fontWeight = FontWeight.Bold,
                         color = Color.White.copy(alpha = 0.94f),
-                        textAlign = TextAlign.Center,
+                        textAlign = TextAlign.Start,
                         lineHeight = 32.sp
                     )
                 }
             } else {
                 Box(
-                    modifier = Modifier.weight(1f).fillMaxWidth().padding(32.dp),
-                    contentAlignment = Alignment.Center
+                    modifier = Modifier.weight(1f).fillMaxWidth().padding(28.dp),
+                    contentAlignment = Alignment.CenterStart
                 ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Icon(
                             Icons.Default.Lyrics,
                             contentDescription = null,
-                            tint = Color.White.copy(alpha = 0.65f),
-                            modifier = Modifier.size(44.dp)
+                            tint = Color.White.copy(alpha = 0.55f),
+                            modifier = Modifier.size(38.dp)
                         )
                         Text(
                             text = lyricsStatus,
                             color = Color.White.copy(alpha = 0.85f),
-                            style = MaterialTheme.typography.titleMedium,
-                            textAlign = TextAlign.Center
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.SemiBold
                         )
-                        TextButton(onClick = { showEditor = true }) {
-                            Text("Paste lyrics or LRC", color = glowColor, fontWeight = FontWeight.SemiBold)
+                        Surface(
+                            color = Color.White.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(50),
+                            modifier = Modifier.clip(RoundedCornerShape(50)).clickable { showEditor = true }
+                        ) {
+                            Text(
+                                text = "Paste lyrics or LRC",
+                                color = Color.White,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 14.sp,
+                                modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
+                            )
                         }
                     }
                 }
@@ -3980,15 +4707,15 @@ private fun LyricsScreen(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
                     minLines = 3,
                     maxLines = 5,
-                    placeholder = { Text("Paste plain lyrics or [mm:ss.xx] LRC timestamps…", color = Color.White.copy(alpha = 0.55f)) },
-                    shape = RoundedCornerShape(18.dp),
+                    placeholder = { Text("Paste plain lyrics or [mm:ss.xx] LRC timestamps…", color = Color.White.copy(alpha = 0.52f)) },
+                    shape = RoundedCornerShape(20.dp),
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedTextColor = Color.White,
                         unfocusedTextColor = Color.White,
-                        focusedContainerColor = Color(0xBB101218),
-                        unfocusedContainerColor = Color(0x99101218),
-                        focusedBorderColor = glowColor,
-                        unfocusedBorderColor = Color.White.copy(alpha = 0.25f)
+                        focusedContainerColor = Color(0xCC141416),
+                        unfocusedContainerColor = Color(0xAA141416),
+                        focusedBorderColor = Color.White.copy(alpha = 0.55f),
+                        unfocusedBorderColor = Color.White.copy(alpha = 0.2f)
                     )
                 )
             }
