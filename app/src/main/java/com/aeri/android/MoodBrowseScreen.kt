@@ -205,6 +205,19 @@ fun MoodBrowseScreen(
         val (primaryDef, secondaryDef, packDefs) = moodSubQueries(mood)
         val loaded = runCatching {
             coroutineScope {
+                fun mapTrack(item: OnlineTrack): AeriTrack = AeriTrack(
+                    title = item.title,
+                    artist = item.artist,
+                    uri = if (item.serviceId == 0) "youtube:${item.pageUrl}" else "online:${item.serviceId}:${item.pageUrl}",
+                    thumbnailUrl = item.thumbnailUrl,
+                    durationSeconds = item.durationSeconds,
+                    viewCount = item.viewCount,
+                    uploadDate = item.uploadDate,
+                    description = item.shortDescription,
+                    uploaderUrl = item.uploaderUrl,
+                    uploaderVerified = item.uploaderVerified,
+                    sourceLabel = item.sourceLabel
+                )
                 val pJob = async {
                     runCatching { MusicProviderManager.search(primaryDef.second).take(12) }.getOrDefault(emptyList())
                 }
@@ -213,40 +226,15 @@ fun MoodBrowseScreen(
                 }
                 val packJobs = packDefs.map { (packTitle, packQuery) ->
                     async {
-                        val tracks = runCatching { MusicProviderManager.search(packQuery).take(14) }.getOrDefault(emptyList())
+                        val tracks = runCatching { MusicProviderManager.search(packQuery).take(14) }
+                            .getOrDefault(emptyList())
+                            .map(::mapTrack)
+                            .distinctBy { canonicalTrackKey(it.uri) }
                         MoodCommunityPack(packTitle, tracks)
                     }
                 }
-                val pTracks = pJob.await().map { item ->
-                    AeriTrack(
-                        title = item.title,
-                        artist = item.artist,
-                        uri = if (item.serviceId == 0) "youtube:${item.pageUrl}" else "online:${item.serviceId}:${item.pageUrl}",
-                        thumbnailUrl = item.thumbnailUrl,
-                        durationSeconds = item.durationSeconds,
-                        viewCount = item.viewCount,
-                        uploadDate = item.uploadDate,
-                        description = item.shortDescription,
-                        uploaderUrl = item.uploaderUrl,
-                        uploaderVerified = item.uploaderVerified,
-                        sourceLabel = item.sourceLabel
-                    )
-                }
-                val sTracks = sJob.await().map { item ->
-                    AeriTrack(
-                        title = item.title,
-                        artist = item.artist,
-                        uri = if (item.serviceId == 0) "youtube:${item.pageUrl}" else "online:${item.serviceId}:${item.pageUrl}",
-                        thumbnailUrl = item.thumbnailUrl,
-                        durationSeconds = item.durationSeconds,
-                        viewCount = item.viewCount,
-                        uploadDate = item.uploadDate,
-                        description = item.shortDescription,
-                        uploaderUrl = item.uploaderUrl,
-                        uploaderVerified = item.uploaderVerified,
-                        sourceLabel = item.sourceLabel
-                    )
-                }
+                val pTracks = pJob.await().map(::mapTrack).distinctBy { canonicalTrackKey(it.uri) }
+                val sTracks = sJob.await().map(::mapTrack).distinctBy { canonicalTrackKey(it.uri) }
                 val packs = packJobs.mapNotNull { job ->
                     val raw = job.await()
                     if (raw.tracks.isEmpty()) null else raw

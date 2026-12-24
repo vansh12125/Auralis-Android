@@ -40,7 +40,9 @@ object NetworkVideoPolicy {
             cm?.restrictBackgroundStatus == ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED
         }.getOrDefault(false)
 
-        val caps = runCatching { cm?.getNetworkCapabilities(cm.activeNetwork) }.getOrNull()
+        val caps = runCatching {
+            cm?.let { manager -> manager.activeNetwork?.let(manager::getNetworkCapabilities) }
+        }.getOrNull()
         val isWifiOrUnmetered = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == true ||
             caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true ||
             caps?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true

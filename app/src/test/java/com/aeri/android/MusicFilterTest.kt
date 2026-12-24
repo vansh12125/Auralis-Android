@@ -61,7 +61,7 @@ class MusicFilterTest {
                 durationSeconds = 42L
             )
         )
-        assertTrue(
+        assertFalse(
             MusicOnlyFilter.isMusicCandidate(
                 title = "Joe Rogan Podcast Episode 2100",
                 artist = "Podcast Clips",

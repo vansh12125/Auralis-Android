@@ -1437,9 +1437,10 @@ fun AeriApp() {
                             currentTrack?.uri?.let { LyricsEngine.saveOffsetMs(context, it, clamped) }
                         },
                         onRetry = {
-                            val t = currentTrack ?: return@LyricsScreen
-                            LyricsEngine.invalidate(t.uri, t.title, t.artist)
-                            lyricsRetryTick++
+                            currentTrack?.let { t ->
+                                LyricsEngine.invalidate(t.uri, t.title, t.artist)
+                                lyricsRetryTick++
+                            }
                         },
                         onLyricsChange = { rawText ->
                             val t = currentTrack
@@ -1574,9 +1575,10 @@ fun AeriApp() {
                                 currentTrack?.uri?.let { LyricsEngine.saveOffsetMs(context, it, clamped) }
                             },
                             onRetry = {
-                                val t = currentTrack ?: return@LyricsScreen
-                                LyricsEngine.invalidate(t.uri, t.title, t.artist)
-                                lyricsRetryTick++
+                                currentTrack?.let { t ->
+                                    LyricsEngine.invalidate(t.uri, t.title, t.artist)
+                                    lyricsRetryTick++
+                                }
                             },
                             onLyricsChange = { rawText ->
                                 val t = currentTrack
