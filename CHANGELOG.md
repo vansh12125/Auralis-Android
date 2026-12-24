@@ -1,3 +1,33 @@
+## What's New in Auralis v0.4.0
+
+### Video Playback, Low-Data Optimization & Data Saver
+- **Decoupled Audio & Video**: Video now runs separately from the audio player so music keeps playing smoothly even if video buffers or switches quality, staying synced automatically.
+- **Data Saver Mode**: New persisted toggle that caps mobile video to `240p` and Wi-Fi to `360p`, tightens buffer-ahead to save data on skips, and prioritizes compact streams.
+- **Low-Speed Network Optimization**: Auto quality now respects live downstream bandwidth estimates, favors compact WebM/VP9/AV1 lower-bitrate streams, uses faster start buffers, and automatically steps down (all the way to `144p`) when playback stalls.
+- **New `Video & data` Settings Page**: View live connection status, estimated speed, and active auto cap; switch Data Saver, low-data codec priority, compact buffering, auto-lower on slow speed, and pause video off-screen; set default, mobile data, and Wi-Fi max qualities; and clear the video stream cache.
+
+### Redesigned Full-Screen Player (Audio & Video)
+- **9:16 Full-Screen Background**: Vertical playback now fills the screen edge-to-edge for both video and audio, with blurred album-art depth behind controls in audio mode and translucent glass dock (`Lyrics`, `Queue`, `EQ`).
+- **Landscape 16:9 Full-Screen Video**: Added display-cutout support and a `16:9` / `Fill` toggle defaulting to crisp `16:9` aspect fit.
+- **Cleaner Player Controls**: Streamlined pure-white transport controls, always-visible quick actions (`-10s`, speed, `+10s`, `Playlist`, `Save`), Share placed beside Like, duplicate video/menu dots removed, and clickable artist/channel names.
+
+### Multi-Source Lyrics Engine
+- **8 Live Lyrics Sources**: Fetches synced and plain lyrics across **LyricsPlus**, **LRCLIB**, **BetterLyrics**, **JioSaavn**, **NetEase**, **Kugou**, **YouTube Captions (JSON3)**, and **lyrics.ovh** with automatic fallback waves.
+- **Better Track Matching**: Resolves real artist names via JioSaavn and iTunes when YouTube videos are uploaded by record labels, fixing failed/missing lyrics on Bollywood and label releases.
+- **In-Flight Deduplication & Caching**: Cancels outdated lookups when skipping tracks quickly and avoids caching temporary offline errors.
+
+### Search, Channels & Navigation
+- **Channel Suggestions & Pages**: Search now suggests channels alongside songs and topics. Tapping a channel from search or the player opens a dedicated channel page with channel info, songs, and videos.
+- **Refined Bottom Navigation**: Swiping/dragging the bottom bar now switches screens smoothly when you release instead of jumping mid-drag.
+- **UI & Performance Polish**: Improved player options styling/contrast, fixed inconsistent upload-date display, removed the redundant Lyrics section from Settings, and tuned animations for smoother playback.
+
+### Release Checklist
+- **Tag:** `v0.4.0`
+- **APK:** `Auralis-v0.4.0.apk`
+- **Min Android:** 8.0 (API 26)
+
+---
+
 ## What's New in Auralis v0.3.4
 
 ### Playlists & Imports
