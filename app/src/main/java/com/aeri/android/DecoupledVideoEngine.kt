@@ -1,6 +1,7 @@
 package com.aeri.android
 
 import android.content.Context
+import android.graphics.Matrix
 import android.graphics.SurfaceTexture
 import android.net.Uri
 import android.os.Handler
@@ -715,14 +716,53 @@ object DecoupledVideoSession {
     }
 }
 
+private fun applyTextureCrop(view: TextureView, videoAspect: Float, cropToFill: Boolean) {
+    val vw = view.width.toFloat()
+    val vh = view.height.toFloat()
+    if (vw <= 1f || vh <= 1f || videoAspect <= 0.1f) {
+        view.setTransform(null)
+        return
+    }
+    val viewAspect = vw / vh
+    val scaleX: Float
+    val scaleY: Float
+    if (cropToFill) {
+        if (videoAspect > viewAspect) {
+            scaleX = videoAspect / viewAspect
+            scaleY = 1f
+        } else {
+            scaleX = 1f
+            scaleY = viewAspect / videoAspect
+        }
+    } else {
+        if (videoAspect > viewAspect) {
+            scaleX = 1f
+            scaleY = viewAspect / videoAspect
+        } else {
+            scaleX = videoAspect / viewAspect
+            scaleY = 1f
+        }
+    }
+    val matrix = Matrix()
+    matrix.setScale(scaleX, scaleY, vw / 2f, vh / 2f)
+    view.setTransform(matrix)
+}
+
 /**
  * Lightweight TextureView surface bound to [DecoupledVideoSession].
- * Moving between 9:16 portrait and landscape fullscreen pushes/pops the TextureView
+ * Moving between full-bleed portrait hero and landscape fullscreen pushes/pops the TextureView
  * on the session stack with zero video reload or audio interruption.
+ * Uses a GPU Matrix transform so [cropToFill] fills edge-to-edge with zero black bars.
  */
 @Composable
-fun DecoupledVideoSurface(modifier: Modifier = Modifier) {
+fun DecoupledVideoSurface(
+    modifier: Modifier = Modifier,
+    videoAspect: Float = 16f / 9f,
+    cropToFill: Boolean = false
+) {
     val textureHolder = androidx.compose.runtime.remember { arrayOfNulls<SurfaceTexture>(1) }
+    val latestAspect = androidx.compose.runtime.rememberUpdatedState(videoAspect)
+    val latestCrop = androidx.compose.runtime.rememberUpdatedState(cropToFill)
     DisposableEffect(Unit) {
         onDispose {
             textureHolder[0]?.let { tex -> DecoupledVideoSession.detach(tex) }
@@ -737,10 +777,13 @@ fun DecoupledVideoSurface(modifier: Modifier = Modifier) {
                 surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                     override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
                         textureHolder[0] = surface
+                        applyTextureCrop(this@apply, latestAspect.value, latestCrop.value)
                         DecoupledVideoSession.attach(surface)
                     }
 
-                    override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) = Unit
+                    override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {
+                        applyTextureCrop(this@apply, latestAspect.value, latestCrop.value)
+                    }
 
                     override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
                         if (textureHolder[0] === surface) textureHolder[0] = null
@@ -753,6 +796,9 @@ fun DecoupledVideoSurface(modifier: Modifier = Modifier) {
                     override fun onSurfaceTextureUpdated(surface: SurfaceTexture) = Unit
                 }
             }
+        },
+        update = { view ->
+            applyTextureCrop(view, videoAspect, cropToFill)
         }
     )
 }

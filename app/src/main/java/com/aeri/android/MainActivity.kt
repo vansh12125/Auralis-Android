@@ -514,7 +514,7 @@ fun AeriApp() {
     var tab by remember { mutableIntStateOf(0) } // 0 Home, 1 Search, 2 Library, 3 Settings
     var showAbout by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
-    var settingsPage by remember { mutableStateOf("main") } // main, equalizer, display, offline, lyrics
+    var settingsPage by remember { mutableStateOf("main") } // main, equalizer, display, offline
     var showFullPlayer by remember { mutableStateOf(false) }
     var showLyricsOverlay by remember { mutableStateOf(false) }
     var showEqualizerOverlay by remember { mutableStateOf(false) }
@@ -1381,7 +1381,7 @@ fun AeriApp() {
                     )
             ) {
                 if (!showFullPlayer && !showLyricsOverlay && !showEqualizerOverlay && openPlaylist == null &&
-                    (showAbout || (inSettingsView && settingsPage != "main" && settingsPage != "lyrics"))
+                    (showAbout || (inSettingsView && settingsPage != "main"))
                 ) {
                     Row(
                         modifier = Modifier
@@ -1544,7 +1544,6 @@ fun AeriApp() {
                             onEqualizer = { settingsPage = "equalizer" },
                             onDisplay = { settingsPage = "display" },
                             onDownloads = { settingsPage = "offline" },
-                            onLyrics = { settingsPage = "lyrics" },
                             onAbout = { showSettings = false; showAbout = true }
                         )
                         "equalizer" -> EqualizerScreen(
@@ -1592,47 +1591,13 @@ fun AeriApp() {
                             onDelete = { removeDownload(it) },
                             onRefresh = { refreshDownloads() }
                         )
-                        else -> LyricsScreen(
-                            trackTitle = currentTrack?.title ?: "Lyrics",
-                            trackArtist = currentTrack?.artist.orEmpty(),
-                            artworkUrl = currentTrack?.thumbnailUrl.orEmpty(),
-                            lowMemory = liteMode,
-                            lyrics = lyrics,
-                            timedLyrics = timedLyrics,
-                            lyricsStatus = lyricsStatus,
-                            sourceLabel = lyricsSourceLabel,
-                            offsetMs = lyricsOffsetMs,
-                            positionState = positionMsState,
-                            onBack = null,
-                            onSeekTo = { targetMs ->
-                                controller?.seekTo(targetMs)
-                                positionMsState.longValue = targetMs
-                            },
-                            onAdjustOffset = { nextOffset ->
-                                val clamped = nextOffset.coerceIn(-15_000L, 15_000L)
-                                lyricsOffsetMs = clamped
-                                currentTrack?.uri?.let { LyricsEngine.saveOffsetMs(context, it, clamped) }
-                            },
-                            onRetry = {
-                                currentTrack?.let { t ->
-                                    LyricsEngine.invalidate(t.uri, t.title, t.artist)
-                                    lyricsRetryTick++
-                                }
-                            },
-                            onLyricsChange = { rawText ->
-                                val t = currentTrack
-                                if (t != null) {
-                                    val saved = LyricsEngine.saveManualLyrics(context, t.uri, t.title, t.artist, rawText)
-                                    timedLyrics = saved.timedLines
-                                    lyrics = saved.plainText.ifBlank { rawText.take(ImportValidation.MAX_LYRICS_CHARS) }
-                                    lyricsSourceLabel = saved.sourceLabel
-                                    lyricsStatus = saved.statusMessage
-                                } else {
-                                    val safe = rawText.replace("\u0000", "").take(ImportValidation.MAX_LYRICS_CHARS)
-                                    lyrics = safe
-                                    prefs(context).edit().putString("lyrics", safe).apply()
-                                }
-                            }
+                        else -> SettingsHub(
+                            eqSummary = if (eqState.enabled && eqState.available) "${eqState.presetName} · Active" else "EQ, bass boost & presets",
+                            bottomPadding = bottomClearance,
+                            onEqualizer = { settingsPage = "equalizer" },
+                            onDisplay = { settingsPage = "display" },
+                            onDownloads = { settingsPage = "offline" },
+                            onAbout = { showSettings = false; showAbout = true }
                         )
                     }
 
@@ -2925,11 +2890,10 @@ private fun SettingsHub(
     onEqualizer: () -> Unit,
     onDisplay: () -> Unit,
     onDownloads: () -> Unit,
-    onLyrics: () -> Unit,
     onAbout: () -> Unit
 ) {
     var searchText by remember { mutableStateOf("") }
-    val rows = remember(eqSummary, onEqualizer, onDisplay, onDownloads, onLyrics, onAbout) {
+    val rows = remember(eqSummary, onEqualizer, onDisplay, onDownloads, onAbout) {
         listOf(
             SettingsRowModel(
                 icon = Icons.Default.Equalizer,
@@ -2951,13 +2915,6 @@ private fun SettingsHub(
                 subtitle = "Lite mode, layout & artwork",
                 keywords = "display layout lite mode compact artwork stats theme",
                 onClick = onDisplay
-            ),
-            SettingsRowModel(
-                icon = Icons.Default.Lyrics,
-                title = "Lyrics",
-                subtitle = "Synced lyrics & manual editor",
-                keywords = "lyrics synced lrc text",
-                onClick = onLyrics
             ),
             SettingsRowModel(
                 icon = Icons.Default.Info,
@@ -3990,12 +3947,13 @@ private fun FullPlayerScreen(
     }
 
     val artScale by animateFloatAsState(
-        targetValue = if (playing) 1f else 0.94f,
-        animationSpec = spring(dampingRatio = 0.72f, stiffness = 260f),
+        targetValue = if (playing) 1.03f else 1f,
+        animationSpec = spring(dampingRatio = 0.80f, stiffness = 220f),
         label = "PlayerArtScale"
     )
+    val scrollState = rememberScrollState()
 
-    Box(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .graphicsLayer { translationY = dragDismissOffset.value.coerceAtLeast(0f) }
@@ -4005,346 +3963,120 @@ private fun FullPlayerScreen(
                 )
             )
     ) {
-        // Lightweight pre-downsampled artwork backdrop (no heavy RenderEffect blur lag).
-        if (track.thumbnailUrl.isNotBlank()) {
-            val bgReq = remember(track.thumbnailUrl, lowMemory) {
-                ImageRequest.Builder(context)
-                    .data(track.thumbnailUrl)
-                    .size(56, 56)
-                    .crossfade(false)
-                    .memoryCachePolicy(CachePolicy.ENABLED)
-                    .diskCachePolicy(CachePolicy.ENABLED)
-                    .build()
-            }
-            AsyncImage(
-                model = bgReq,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer {
-                        scaleX = 1.25f
-                        scaleY = 1.25f
-                        alpha = if (lowMemory) 0.22f else 0.34f
+        val heroHeight = (maxHeight * 0.58f).coerceIn(380.dp, 560.dp)
+        val vStalled = videoMode && (DecoupledVideoSession.loading || (DecoupledVideoSession.isStalled && playing))
+        val vError = if (videoMode) DecoupledVideoSession.errorMessage else ""
+        val vHasFrame = if (videoMode) DecoupledVideoSession.hasFrame else false
+        val vAspect = if (videoMode) DecoupledVideoSession.aspectRatio.coerceIn(0.45f, 2.4f) else 16f / 9f
+
+        // Layer 1: Full-bleed edge-to-edge hero (y = 0, behind status bar & controls) for BOTH Video and Audio
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(heroHeight)
+                .graphicsLayer { translationY = -(scrollState.value * 0.35f) }
+                .clipToBounds()
+                .background(atmosphericTint)
+        ) {
+            if (videoMode) {
+                if (!vHasFrame && track.thumbnailUrl.isNotBlank()) {
+                    val fallbackReq = remember(track.thumbnailUrl, lowMemory) {
+                        ImageRequest.Builder(context)
+                            .data(track.thumbnailUrl)
+                            .size(if (lowMemory) 480 else 960, if (lowMemory) 480 else 960)
+                            .crossfade(false)
+                            .memoryCachePolicy(CachePolicy.ENABLED)
+                            .diskCachePolicy(CachePolicy.ENABLED)
+                            .build()
                     }
-            )
-            // Deep atmospheric overlay keeping bottom controls readable & rich.
+                    AsyncImage(
+                        model = fallbackReq,
+                        contentDescription = track.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+
+                // Decoupled muted TextureView center-cropped edge-to-edge (no black bars!)
+                DecoupledVideoSurface(
+                    modifier = Modifier.fillMaxSize(),
+                    videoAspect = vAspect,
+                    cropToFill = true
+                )
+            } else {
+                if (track.thumbnailUrl.isNotBlank()) {
+                    val heroReq = remember(track.thumbnailUrl, lowMemory, largeArtwork) {
+                        val dim = if (lowMemory) 560 else if (largeArtwork) 1080 else 900
+                        ImageRequest.Builder(context)
+                            .data(track.thumbnailUrl)
+                            .size(dim, dim)
+                            .crossfade(false)
+                            .memoryCachePolicy(CachePolicy.ENABLED)
+                            .diskCachePolicy(CachePolicy.ENABLED)
+                            .build()
+                    }
+                    AsyncImage(
+                        model = heroReq,
+                        contentDescription = track.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                scaleX = artScale
+                                scaleY = artScale
+                            }
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            Icons.Default.MusicNote,
+                            null,
+                            tint = Color.White.copy(alpha = 0.36f),
+                            modifier = Modifier.size(88.dp)
+                        )
+                    }
+                }
+            }
+
+            // Seamless top dark scrim + bottom vertical gradient dissolving into dominant tint
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(
                         Brush.verticalGradient(
                             colorStops = arrayOf(
-                                0.0f to atmosphericTint.copy(alpha = 0.52f),
-                                0.45f to atmosphericTint.copy(alpha = 0.72f),
-                                0.80f to bottomTint.copy(alpha = 0.90f),
-                                1.0f to Color(0xF208080B)
+                                0.0f to Color.Black.copy(alpha = 0.42f),
+                                0.18f to Color.Transparent,
+                                0.50f to Color.Transparent,
+                                0.74f to atmosphericTint.copy(alpha = 0.72f),
+                                0.90f to atmosphericTint.copy(alpha = 0.94f),
+                                1.0f to atmosphericTint
                             )
                         )
                     )
             )
         }
 
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .statusBarsPadding()
-        ) {
-            // Top bar with drag-to-dismiss handle + close button + prominent Video/Audio side toggle
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .pointerInput(Unit) {
-                        detectVerticalDragGestures(
-                            onVerticalDrag = { change, dragAmount ->
-                                change.consume()
-                                val next = (dragDismissOffset.value + dragAmount).coerceAtLeast(0f)
-                                scope.launch { dragDismissOffset.snapTo(next) }
-                            },
-                            onDragEnd = {
-                                if (dragDismissOffset.value > 140f) {
-                                    onBack()
-                                } else {
-                                    scope.launch {
-                                        dragDismissOffset.animateTo(
-                                            0f,
-                                            spring(dampingRatio = 0.82f, stiffness = 420f)
-                                        )
-                                    }
-                                }
-                            },
-                            onDragCancel = {
-                                scope.launch {
-                                    dragDismissOffset.animateTo(
-                                        0f,
-                                        spring(dampingRatio = 0.82f, stiffness = 420f)
-                                    )
-                                }
-                            }
-                        )
-                    }
-                    .padding(horizontal = 18.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                MochyCircleIconButton(
-                    icon = Icons.Default.KeyboardArrowDown,
-                    contentDescription = "Close player",
-                    onClick = onBack,
-                    size = 38.dp,
-                    containerColor = Color.White.copy(alpha = 0.14f),
-                    iconTint = Color.White
-                )
-
-                Box(
-                    modifier = Modifier.weight(1f),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .width(40.dp)
-                            .height(4.dp)
-                            .clip(RoundedCornerShape(2.dp))
-                            .background(Color.White.copy(alpha = 0.36f))
-                    )
-                }
-
-                // Prominent adaptive Video / Audio toggle pill right on the player side header
-                if (canShowVideoToggle) {
-                    Surface(
-                        color = if (videoMode) Color.White else Color.White.copy(alpha = 0.14f),
-                        shape = RoundedCornerShape(50),
-                        border = BorderStroke(1.dp, Color.White.copy(alpha = if (videoMode) 0.0f else 0.20f)),
-                        modifier = Modifier
-                            .height(36.dp)
-                            .clip(RoundedCornerShape(50))
-                            .clickable(enabled = !loadingVideo, onClick = onVideo)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 13.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            if (loadingVideo) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(14.dp),
-                                    strokeWidth = 2.dp,
-                                    color = if (videoMode) Color.Black else Color.White
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = if (videoMode) Icons.Default.MusicNote else Icons.Default.OndemandVideo,
-                                    contentDescription = if (videoMode) "Switch to audio" else "Play video",
-                                    tint = if (videoMode) Color(0xFF0E0E10) else Color.White,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
-                            Text(
-                                text = when {
-                                    loadingVideo -> "Loading"
-                                    videoMode -> "Audio"
-                                    else -> "Video"
-                                },
-                                color = if (videoMode) Color(0xFF0E0E10) else Color.White,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1
-                            )
-                        }
-                    }
-                } else {
-                    Spacer(Modifier.size(38.dp))
-                }
-            }
-
-            // Main scrollable body filling the viewport gracefully (NO dead black void!)
+        // Layer 2: Scrollable player body + pinned bottom dock
+        Column(modifier = Modifier.fillMaxSize()) {
             Column(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.SpaceEvenly
+                    .verticalScroll(scrollState),
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                // Mochy-style full-bleed 9:16 portrait video fading seamlessly into dominant tint!
-                if (videoMode) {
-                    val vStalled = DecoupledVideoSession.loading || (DecoupledVideoSession.isStalled && playing)
-                    val vError = DecoupledVideoSession.errorMessage
-                    val vHasFrame = DecoupledVideoSession.hasFrame
-                    val vAspect = DecoupledVideoSession.aspectRatio.coerceIn(0.6f, 2.4f)
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(352.dp)
-                            .clipToBounds()
-                            .background(Color.Black)
-                    ) {
-                        // Thumbnail backdrop shown smoothly until the video's first frame arrives
-                        if (!vHasFrame && track.thumbnailUrl.isNotBlank()) {
-                            AsyncImage(
-                                model = ImageRequest.Builder(context)
-                                    .data(track.thumbnailUrl)
-                                    .size(if (lowMemory) 480 else 800, if (lowMemory) 480 else 800)
-                                    .crossfade(false)
-                                    .build(),
-                                contentDescription = track.title,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        }
-
-                        // Decoupled muted TextureView (audio stays untouched on MusicService!)
-                        DecoupledVideoSurface(
-                            modifier = Modifier
-                                .align(Alignment.Center)
-                                .fillMaxWidth()
-                                .aspectRatio(vAspect)
-                        )
-
-                        // Soft top + bottom edge gradients blending video cleanly into the player tint
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(
-                                    Brush.verticalGradient(
-                                        colorStops = arrayOf(
-                                            0.0f to Color.Black.copy(alpha = 0.28f),
-                                            0.18f to Color.Transparent,
-                                            0.68f to Color.Transparent,
-                                            0.90f to atmosphericTint.copy(alpha = 0.72f),
-                                            1.0f to atmosphericTint
-                                        )
-                                    )
-                                )
-                        )
-
-                        if (vStalled) {
-                            Surface(
-                                color = Color(0xA6000000),
-                                shape = RoundedCornerShape(50),
-                                modifier = Modifier
-                                    .align(Alignment.TopCenter)
-                                    .padding(top = 12.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(7.dp)
-                                ) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(13.dp),
-                                        strokeWidth = 2.dp,
-                                        color = Color.White
-                                    )
-                                    Text(
-                                        text = "Buffering video · audio playing",
-                                        color = Color.White,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Medium
-                                    )
-                                }
-                            }
-                        } else if (vError.isNotBlank()) {
-                            Surface(
-                                color = Color(0xB3000000),
-                                shape = RoundedCornerShape(50),
-                                modifier = Modifier
-                                    .align(Alignment.TopCenter)
-                                    .padding(top = 12.dp)
-                            ) {
-                                Text(
-                                    text = vError,
-                                    color = Color.White.copy(alpha = 0.9f),
-                                    fontSize = 11.sp,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                                )
-                            }
-                        }
-
-                        // Quality chip (bottom-left) + Fullscreen landscape button (bottom-right)
-                        Surface(
-                            color = Color(0x99000000),
-                            shape = RoundedCornerShape(50),
-                            modifier = Modifier
-                                .align(Alignment.BottomStart)
-                                .padding(start = 16.dp, bottom = 14.dp)
-                        ) {
-                            Text(
-                                text = DecoupledVideoSession.qualitySummary(),
-                                color = Color.White,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                            )
-                        }
-                        MochyCircleIconButton(
-                            icon = Icons.Default.Fullscreen,
-                            contentDescription = "Fullscreen video",
-                            onClick = onOpenFullscreenVideo,
-                            size = 38.dp,
-                            containerColor = Color(0xB3141418),
-                            iconTint = Color.White,
-                            modifier = Modifier
-                                .align(Alignment.BottomEnd)
-                                .padding(end = 16.dp, bottom = 12.dp)
-                        )
-                    }
-                } else {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = if (largeArtwork) 22.dp else 36.dp, vertical = 10.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Surface(
-                            shape = RoundedCornerShape(28.dp),
-                            color = MochyColors.CardElevated,
-                            shadowElevation = 24.dp,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .aspectRatio(1f)
-                                .graphicsLayer {
-                                    scaleX = artScale
-                                    scaleY = artScale
-                                }
-                        ) {
-                            if (track.thumbnailUrl.isNotBlank()) {
-                                val coverReq = remember(track.thumbnailUrl, lowMemory) {
-                                    ImageRequest.Builder(context)
-                                        .data(track.thumbnailUrl)
-                                        .size(if (lowMemory) 512 else 960, if (lowMemory) 512 else 960)
-                                        .crossfade(false)
-                                        .memoryCachePolicy(CachePolicy.ENABLED)
-                                        .diskCachePolicy(CachePolicy.ENABLED)
-                                        .build()
-                                }
-                                AsyncImage(
-                                    model = coverReq,
-                                    contentDescription = track.title,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                            } else {
-                                Box(
-                                    modifier = Modifier.fillMaxSize(),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        Icons.Default.MusicNote,
-                                        null,
-                                        tint = Color.White.copy(alpha = 0.4f),
-                                        modifier = Modifier.size(72.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
+                // Start Title / Badge / Heart / Share inside the smooth bottom gradient fade zone
+                Spacer(Modifier.height(heroHeight * 0.72f))
 
                 // Controls cluster — clean, airy, high contrast over rich atmospheric gradient
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 12.dp, bottom = 14.dp),
+                        .padding(top = 8.dp, bottom = 14.dp),
                     verticalArrangement = Arrangement.spacedBy(20.dp)
                 ) {
                     // Metadata row (Title + Format badge + Heart + Expand chevron)
@@ -4732,6 +4464,168 @@ private fun FullPlayerScreen(
                         onEqualizer,
                         Modifier.weight(1f),
                         highlighted = eqActive
+                    )
+                }
+            }
+        }
+
+        // Layer 3: Floating top bar directly over the full-bleed hero
+        Row(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .pointerInput(Unit) {
+                    detectVerticalDragGestures(
+                        onVerticalDrag = { change, dragAmount ->
+                            change.consume()
+                            val next = (dragDismissOffset.value + dragAmount).coerceAtLeast(0f)
+                            scope.launch { dragDismissOffset.snapTo(next) }
+                        },
+                        onDragEnd = {
+                            if (dragDismissOffset.value > 140f) {
+                                onBack()
+                            } else {
+                                scope.launch {
+                                    dragDismissOffset.animateTo(
+                                        0f,
+                                        spring(dampingRatio = 0.82f, stiffness = 420f)
+                                    )
+                                }
+                            }
+                        },
+                        onDragCancel = {
+                            scope.launch {
+                                dragDismissOffset.animateTo(
+                                    0f,
+                                    spring(dampingRatio = 0.82f, stiffness = 420f)
+                                )
+                            }
+                        }
+                    )
+                }
+                .padding(horizontal = 18.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            MochyCircleIconButton(
+                icon = Icons.Default.KeyboardArrowDown,
+                contentDescription = "Close player",
+                onClick = onBack,
+                size = 38.dp,
+                containerColor = Color(0x66000000),
+                iconTint = Color.White
+            )
+
+            Box(
+                modifier = Modifier.weight(1f),
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(40.dp)
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(Color.White.copy(alpha = 0.52f))
+                )
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (videoMode) {
+                    MochyCircleIconButton(
+                        icon = Icons.Default.Fullscreen,
+                        contentDescription = "Fullscreen video",
+                        onClick = onOpenFullscreenVideo,
+                        size = 36.dp,
+                        containerColor = Color(0x66000000),
+                        iconTint = Color.White
+                    )
+                }
+
+                if (canShowVideoToggle) {
+                    Surface(
+                        color = if (videoMode) Color.White else Color(0x66000000),
+                        shape = RoundedCornerShape(50),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = if (videoMode) 0.0f else 0.24f)),
+                        modifier = Modifier
+                            .height(36.dp)
+                            .clip(RoundedCornerShape(50))
+                            .clickable(enabled = !loadingVideo, onClick = onVideo)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 13.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            if (loadingVideo) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(14.dp),
+                                    strokeWidth = 2.dp,
+                                    color = if (videoMode) Color.Black else Color.White
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = if (videoMode) Icons.Default.MusicNote else Icons.Default.OndemandVideo,
+                                    contentDescription = if (videoMode) "Switch to audio" else "Play video",
+                                    tint = if (videoMode) Color(0xFF0E0E10) else Color.White,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                            Text(
+                                text = when {
+                                    loadingVideo -> "Loading"
+                                    videoMode -> "Audio"
+                                    else -> "Video"
+                                },
+                                color = if (videoMode) Color(0xFF0E0E10) else Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                } else if (!videoMode) {
+                    Spacer(Modifier.size(38.dp))
+                }
+            }
+        }
+
+        // Layer 4: Subtle video buffering / error indicator floating right below top bar
+        if (videoMode && (vStalled || vError.isNotBlank())) {
+            Surface(
+                color = Color(0xA6000000),
+                shape = RoundedCornerShape(50),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(top = 58.dp)
+            ) {
+                if (vStalled) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(13.dp),
+                            strokeWidth = 2.dp,
+                            color = Color.White
+                        )
+                        Text(
+                            text = "Buffering video · audio playing",
+                            color = Color.White,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                } else {
+                    Text(
+                        text = vError,
+                        color = Color.White.copy(alpha = 0.92f),
+                        fontSize = 11.sp,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                     )
                 }
             }

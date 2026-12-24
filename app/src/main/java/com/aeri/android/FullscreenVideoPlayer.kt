@@ -246,8 +246,9 @@ fun FullscreenVideoPlayer(
         DecoupledVideoSurface(
             modifier = Modifier
                 .align(Alignment.Center)
-                .fillMaxSize()
-                .aspectRatio(videoAspect)
+                .fillMaxSize(),
+            videoAspect = videoAspect,
+            cropToFill = false
         )
 
         // Subtle video-only buffering indicator (audio keeps playing smoothly!)
