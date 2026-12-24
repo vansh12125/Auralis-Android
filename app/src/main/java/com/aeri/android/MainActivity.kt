@@ -69,6 +69,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -97,8 +98,6 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
-import androidx.media3.ui.AspectRatioFrameLayout
-import androidx.media3.ui.PlayerView
 import androidx.palette.graphics.Palette
 import coil.compose.AsyncImage
 import coil.request.CachePolicy
@@ -504,8 +503,9 @@ fun AeriApp() {
     var isDownloadingTrack by remember { mutableStateOf(false) }
     var searchStatus by remember { mutableStateOf("Search songs, artists, albums and mixes.") }
     var isPlaying by remember { mutableStateOf(false) }
-    val isVideoMode by QueueCoordinator.videoMode.collectAsState()
-    val isLoadingVideo by QueueCoordinator.isLoadingVideo.collectAsState()
+    val isVideoMode = DecoupledVideoSession.enabled
+    val isLoadingVideo = DecoupledVideoSession.loading
+    var showFullscreenVideo by remember { mutableStateOf(false) }
     var selectedMood by remember { mutableStateOf<MochyMoodCategory?>(null) }
     var selectedChannel by remember { mutableStateOf<SearchChannelItem?>(null) }
     var searchChannels by remember { mutableStateOf(emptyList<SearchChannelItem>()) }
@@ -572,6 +572,41 @@ fun AeriApp() {
     var isScrubbing by remember { mutableStateOf(false) }
     val scrubPositionState = remember { mutableFloatStateOf(0f) }
     var localNotice by remember { mutableStateOf("") }
+
+    LaunchedEffect(context) {
+        DecoupledVideoSession.initQuality(context)
+    }
+
+    // Keep decoupled muted video synced with the authoritative audio player (audio never stops).
+    LaunchedEffect(DecoupledVideoSession.enabled, currentTrack?.uri) {
+        val active = currentTrack
+        if (active == null) {
+            showFullscreenVideo = false
+            if (DecoupledVideoSession.enabled) DecoupledVideoSession.disable()
+            return@LaunchedEffect
+        }
+        if (DecoupledVideoSession.enabled && DecoupledVideoSession.activeTrackUri != active.uri) {
+            val isYouTube = active.uri.startsWith("youtube:") || active.uri.startsWith("online:0:")
+            if (isYouTube) {
+                DecoupledVideoSession.enable(context, active, controller?.currentPosition ?: 0L, liteMode)
+            } else {
+                showFullscreenVideo = false
+                DecoupledVideoSession.disable()
+            }
+        }
+    }
+
+    LaunchedEffect(DecoupledVideoSession.enabled, showFullPlayer, showFullscreenVideo, playbackSpeed) {
+        if (!DecoupledVideoSession.enabled) return@LaunchedEffect
+        while (DecoupledVideoSession.enabled) {
+            val p = controller
+            val activeVisible = showFullPlayer || showFullscreenVideo
+            val playingNow = activeVisible && (p?.isPlaying == true)
+            val posNow = p?.currentPosition ?: positionMsState.longValue
+            DecoupledVideoSession.sync(posNow, playbackSpeed, playingNow)
+            delay(250L)
+        }
+    }
 
     // Load persisted local tracks, favourites, downloads, playlists, and equalizer settings off the main thread.
     LaunchedEffect(context) {
@@ -1310,15 +1345,16 @@ fun AeriApp() {
     }
 
     val inSettingsView = showSettings || tab == 3
-    val showDockChrome = !showFullPlayer && !showLyricsOverlay && !showEqualizerOverlay &&
+    val showDockChrome = !showFullPlayer && !showFullscreenVideo && !showLyricsOverlay && !showEqualizerOverlay &&
         !showAbout && openPlaylist == null && !(inSettingsView && settingsPage != "main")
     val bottomClearance = if (showDockChrome) {
         if (currentTrack != null) 168.dp else 98.dp
     } else 24.dp
 
     MaterialTheme(colorScheme = colorScheme) {
-        BackHandler(enabled = showEqualizerOverlay || showLyricsOverlay || showSettings || showAbout || showFullPlayer || openPlaylist != null || selectedChannel != null || selectedMood != null || (tab == 3 && settingsPage != "main")) {
+        BackHandler(enabled = showFullscreenVideo || showEqualizerOverlay || showLyricsOverlay || showSettings || showAbout || showFullPlayer || openPlaylist != null || selectedChannel != null || selectedMood != null || (tab == 3 && settingsPage != "main")) {
             when {
+                showFullscreenVideo -> showFullscreenVideo = false
                 showEqualizerOverlay -> showEqualizerOverlay = false
                 showLyricsOverlay -> showLyricsOverlay = false
                 showAbout -> { showAbout = false; tab = 3; showSettings = false; settingsPage = "main" }
@@ -1600,6 +1636,50 @@ fun AeriApp() {
                         )
                     }
 
+                    showFullscreenVideo && currentTrack != null && isVideoMode -> FullscreenVideoPlayer(
+                        track = currentTrack,
+                        playing = isPlaying,
+                        isFavorite = favoriteKeys.contains(canonicalTrackKey(currentTrack.uri)),
+                        positionState = positionMsState,
+                        durationState = durationMsState,
+                        scrubbing = isScrubbing,
+                        scrubPositionState = scrubPositionState,
+                        deviceVolume = deviceVolume,
+                        onDeviceVolume = { value ->
+                            deviceVolume = value.coerceIn(0f, 1f)
+                            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, (deviceVolume * maxDeviceVolume).toInt(), 0)
+                        },
+                        onPlayPause = { QueueCoordinator.togglePlayPause() },
+                        onPrevious = { QueueCoordinator.skipPrevious() },
+                        onNext = { QueueCoordinator.skipNext() },
+                        onSeekBack = { seekBy(-10_000L) },
+                        onSeekForward = { seekBy(10_000L) },
+                        onSeekStart = { isScrubbing = true },
+                        onSeekChange = { scrubPositionState.floatValue = it },
+                        onSeekFinish = { progress ->
+                            val targetMs = (progress * durationMsState.longValue).toLong().coerceAtLeast(0L)
+                            controller?.seekTo(targetMs)
+                            positionMsState.longValue = targetMs
+                            isScrubbing = false
+                            DecoupledVideoSession.sync(targetMs, playbackSpeed, isPlaying)
+                        },
+                        onFavorite = { toggleFavorite(currentTrack) },
+                        onAddToPlaylist = { addToPlaylistTrack = currentTrack },
+                        onSelectQuality = { mode ->
+                            DecoupledVideoSession.setQuality(
+                                context,
+                                mode,
+                                controller?.currentPosition ?: positionMsState.longValue,
+                                liteMode
+                            )
+                        },
+                        onExitFullscreen = { showFullscreenVideo = false },
+                        onExitVideoMode = {
+                            showFullscreenVideo = false
+                            DecoupledVideoSession.disable()
+                        }
+                    )
+
                     showFullPlayer && currentTrack != null -> FullPlayerScreen(
                         track = currentTrack,
                         playing = isPlaying,
@@ -1649,6 +1729,9 @@ fun AeriApp() {
                             controller?.seekTo(targetMs)
                             positionMsState.longValue = targetMs
                             isScrubbing = false
+                            if (DecoupledVideoSession.enabled) {
+                                DecoupledVideoSession.sync(targetMs, playbackSpeed, isPlaying)
+                            }
                         },
                         onShuffle = {
                             val next = !shuffleEnabled
@@ -1669,7 +1752,20 @@ fun AeriApp() {
                         onAddToPlaylist = { addToPlaylistTrack = currentTrack },
                         onDownload = { enqueueDownload(currentTrack) },
                         onQueue = { showQueue = true },
-                        onVideo = { QueueCoordinator.toggleVideoMode() },
+                        onVideo = {
+                            if (DecoupledVideoSession.enabled) {
+                                showFullscreenVideo = false
+                                DecoupledVideoSession.disable()
+                            } else {
+                                DecoupledVideoSession.enable(
+                                    context,
+                                    currentTrack,
+                                    controller?.currentPosition ?: positionMsState.longValue,
+                                    liteMode
+                                )
+                            }
+                        },
+                        onOpenFullscreenVideo = { showFullscreenVideo = true },
                         onDescription = { showDescription = !showDescription },
                         onShare = {
                             val send = Intent(Intent.ACTION_SEND).apply {
@@ -1683,6 +1779,7 @@ fun AeriApp() {
                             }
                         },
                         onOpenChannel = { channel ->
+                            showFullscreenVideo = false
                             showFullPlayer = false
                             showLyricsOverlay = false
                             showEqualizerOverlay = false
@@ -1973,6 +2070,8 @@ fun AeriApp() {
                             onNext = { QueueCoordinator.skipNext() },
                             onPlayPause = { QueueCoordinator.togglePlayPause() },
                             onDismissAndClear = {
+                                showFullscreenVideo = false
+                                DecoupledVideoSession.disable()
                                 showFullPlayer = false
                                 showLyricsOverlay = false
                                 showEqualizerOverlay = false
@@ -3842,6 +3941,7 @@ private fun FullPlayerScreen(
     onDownload: () -> Unit,
     onQueue: () -> Unit,
     onVideo: () -> Unit,
+    onOpenFullscreenVideo: () -> Unit,
     onDescription: () -> Unit,
     onShare: () -> Unit,
     onOpenChannel: (SearchChannelItem) -> Unit
@@ -3872,9 +3972,9 @@ private fun FullPlayerScreen(
         )
     }
 
-    val badgeText = remember(track.sourceLabel, track.uri, videoMode) {
+    val badgeText = remember(track.sourceLabel, track.uri, videoMode, DecoupledVideoSession.playingHeight, DecoupledVideoSession.qualityMode) {
         when {
-            videoMode -> "VIDEO · ${NetworkVideoPolicy.qualityLabel.uppercase(Locale.ROOT)}"
+            videoMode -> "VIDEO · ${DecoupledVideoSession.qualitySummary().uppercase(Locale.ROOT)}"
             track.sourceLabel.contains("download", ignoreCase = true) -> "OFFLINE"
             track.sourceLabel.contains("local", ignoreCase = true) || track.uri.startsWith("content://") || track.uri.startsWith("file://") -> "LOCAL"
             track.sourceLabel.contains("opus", ignoreCase = true) -> "OPUS"
@@ -4065,43 +4165,127 @@ private fun FullPlayerScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.SpaceEvenly
             ) {
-                // Hero Video or Framed Rounded Artwork with crisp shadow & zero text overlap
-                if (videoMode && track.videoUrl.isNotBlank()) {
-                    var videoViewRef by remember { mutableStateOf<PlayerView?>(null) }
-                    DisposableEffect(Unit) {
-                        onDispose {
-                            videoViewRef?.keepScreenOn = false
-                            videoViewRef?.player = null
-                        }
-                    }
+                // Mochy-style full-bleed 9:16 portrait video fading seamlessly into dominant tint!
+                if (videoMode) {
+                    val vStalled = DecoupledVideoSession.loading || (DecoupledVideoSession.isStalled && playing)
+                    val vError = DecoupledVideoSession.errorMessage
+                    val vHasFrame = DecoupledVideoSession.hasFrame
+                    val vAspect = DecoupledVideoSession.aspectRatio.coerceIn(0.6f, 2.4f)
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 20.dp, vertical = 14.dp)
+                            .height(352.dp)
+                            .clipToBounds()
+                            .background(Color.Black)
                     ) {
-                        AndroidView(
-                            factory = { viewContext ->
-                                PlayerView(viewContext).apply {
-                                    useController = false
-                                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                                    keepScreenOn = true
-                                    this.player = player
-                                    videoViewRef = this
-                                }
-                            },
-                            update = { view ->
-                                view.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                                view.keepScreenOn = true
-                                if (view.player !== player) {
-                                    view.player = player
-                                }
-                                videoViewRef = view
-                            },
+                        // Thumbnail backdrop shown smoothly until the video's first frame arrives
+                        if (!vHasFrame && track.thumbnailUrl.isNotBlank()) {
+                            AsyncImage(
+                                model = ImageRequest.Builder(context)
+                                    .data(track.thumbnailUrl)
+                                    .size(if (lowMemory) 480 else 800, if (lowMemory) 480 else 800)
+                                    .crossfade(false)
+                                    .build(),
+                                contentDescription = track.title,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+
+                        // Decoupled muted TextureView (audio stays untouched on MusicService!)
+                        DecoupledVideoSurface(
                             modifier = Modifier
+                                .align(Alignment.Center)
                                 .fillMaxWidth()
-                                .aspectRatio(16f / 9f)
-                                .clip(RoundedCornerShape(22.dp))
-                                .background(Color.Black)
+                                .aspectRatio(vAspect)
+                        )
+
+                        // Soft top + bottom edge gradients blending video cleanly into the player tint
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(
+                                    Brush.verticalGradient(
+                                        colorStops = arrayOf(
+                                            0.0f to Color.Black.copy(alpha = 0.28f),
+                                            0.18f to Color.Transparent,
+                                            0.68f to Color.Transparent,
+                                            0.90f to atmosphericTint.copy(alpha = 0.72f),
+                                            1.0f to atmosphericTint
+                                        )
+                                    )
+                                )
+                        )
+
+                        if (vStalled) {
+                            Surface(
+                                color = Color(0xA6000000),
+                                shape = RoundedCornerShape(50),
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .padding(top = 12.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                                ) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(13.dp),
+                                        strokeWidth = 2.dp,
+                                        color = Color.White
+                                    )
+                                    Text(
+                                        text = "Buffering video · audio playing",
+                                        color = Color.White,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                }
+                            }
+                        } else if (vError.isNotBlank()) {
+                            Surface(
+                                color = Color(0xB3000000),
+                                shape = RoundedCornerShape(50),
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .padding(top = 12.dp)
+                            ) {
+                                Text(
+                                    text = vError,
+                                    color = Color.White.copy(alpha = 0.9f),
+                                    fontSize = 11.sp,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+
+                        // Quality chip (bottom-left) + Fullscreen landscape button (bottom-right)
+                        Surface(
+                            color = Color(0x99000000),
+                            shape = RoundedCornerShape(50),
+                            modifier = Modifier
+                                .align(Alignment.BottomStart)
+                                .padding(start = 16.dp, bottom = 14.dp)
+                        ) {
+                            Text(
+                                text = DecoupledVideoSession.qualitySummary(),
+                                color = Color.White,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            )
+                        }
+                        MochyCircleIconButton(
+                            icon = Icons.Default.Fullscreen,
+                            contentDescription = "Fullscreen video",
+                            onClick = onOpenFullscreenVideo,
+                            size = 38.dp,
+                            containerColor = Color(0xB3141418),
+                            iconTint = Color.White,
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(end = 16.dp, bottom = 12.dp)
                         )
                     }
                 } else {
@@ -4514,52 +4698,41 @@ private fun FullPlayerScreen(
                 }
             }
 
-            // Pinned peeking bottom sheet dock (3 dots + Lyrics / Queue / EQ)
+            // Pinned bottom dock (Lyrics / Queue / EQ) — 3 dots removed per request
             Surface(
                 color = Color.White.copy(alpha = 0.10f),
                 shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
                 border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .navigationBarsPadding()
-                        .padding(horizontal = 20.dp, vertical = 14.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                        .padding(horizontal = 20.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.size(6.dp).clip(CircleShape).background(Color.White))
-                        Box(Modifier.size(5.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.35f)))
-                        Box(Modifier.size(5.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.35f)))
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        PlayerActionButton(
-                            Icons.Default.Lyrics,
-                            "Lyrics",
-                            onLyrics,
-                            Modifier.weight(1f),
-                            highlighted = hasLyrics
-                        )
-                        PlayerActionButton(
-                            Icons.Default.QueueMusic,
-                            "Queue",
-                            onQueue,
-                            Modifier.weight(1f),
-                            count = upcomingCount
-                        )
-                        PlayerActionButton(
-                            Icons.Default.Equalizer,
-                            "EQ",
-                            onEqualizer,
-                            Modifier.weight(1f),
-                            highlighted = eqActive
-                        )
-                    }
+                    PlayerActionButton(
+                        Icons.Default.Lyrics,
+                        "Lyrics",
+                        onLyrics,
+                        Modifier.weight(1f),
+                        highlighted = hasLyrics
+                    )
+                    PlayerActionButton(
+                        Icons.Default.QueueMusic,
+                        "Queue",
+                        onQueue,
+                        Modifier.weight(1f),
+                        count = upcomingCount
+                    )
+                    PlayerActionButton(
+                        Icons.Default.Equalizer,
+                        "EQ",
+                        onEqualizer,
+                        Modifier.weight(1f),
+                        highlighted = eqActive
+                    )
                 }
             }
         }

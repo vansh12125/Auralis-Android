@@ -395,6 +395,59 @@ private object PipedMusicProvider : MusicProvider {
         }
     }
 
+    suspend fun resolveVideoCatalog(pageUrl: String): VideoCatalog? = withInstance { base ->
+        val videoId = extractVideoId(pageUrl)
+        if (videoId.isBlank()) return@withInstance null
+        val info = requestJson(base, "/streams/$videoId")
+        val videoStreams = info.optJSONArray("videoStreams") ?: JSONArray()
+        val variants = (0 until videoStreams.length())
+            .mapNotNull { videoStreams.optJSONObject(it) }
+            .mapNotNull { obj ->
+                val url = obj.optString("url")
+                if (!url.startsWith("http")) return@mapNotNull null
+                val h = snapVideoHeight(
+                    obj.optInt("width", 0),
+                    obj.optInt("height", 0),
+                    obj.optString("quality")
+                )
+                VideoStreamVariant(
+                    url = url,
+                    height = h,
+                    width = obj.optInt("width", 0),
+                    fps = obj.optInt("fps", 30).takeIf { it > 0 } ?: 30,
+                    mimeType = obj.optString("mimeType"),
+                    isHls = false,
+                    isVideoOnly = obj.optBoolean("videoOnly", false)
+                )
+            }
+            .groupBy { it.height }
+            .values
+            .map { group ->
+                group.sortedWith(
+                    compareByDescending<VideoStreamVariant> { it.mimeType.contains("mp4", ignoreCase = true) }
+                        .thenByDescending { it.isVideoOnly }
+                        .thenByDescending { it.fps <= 30 }
+                ).first()
+            }
+            .sortedByDescending { it.height }
+
+        val hls = info.optString("hls").takeIf { it.startsWith("http") }?.let { url ->
+            VideoStreamVariant(
+                url = url,
+                height = 720,
+                mimeType = "application/x-mpegURL",
+                isHls = true,
+                isVideoOnly = false
+            )
+        }
+        if (variants.isEmpty() && hls == null) return@withInstance null
+        VideoCatalog(
+            pageUrl = pageUrl,
+            variants = variants,
+            hlsVariant = hls
+        )
+    }
+
     private fun extractVideoId(value: String): String {
         val match = Regex("(?:v=|youtu\\.be/|/shorts/|/embed/)([A-Za-z0-9_-]{11})")
             .find(value)
