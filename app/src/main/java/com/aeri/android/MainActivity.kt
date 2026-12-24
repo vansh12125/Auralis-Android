@@ -3907,24 +3907,24 @@ private fun FullPlayerScreen(
     val scope = rememberCoroutineScope()
     val dragDismissOffset = remember { Animatable(0f) }
 
-    // Rich deep tint derived from album art (eliminates harsh dead-black void under controls).
+    // Rich, warm luminous tint derived from album art (matches Mochy atmospheric glow, no dead-black void).
     val atmosphericTint = remember(accentColor) {
         if (accentColor == Color.White) {
-            Color(0xFF1A1A22)
+            Color(0xFF282630)
         } else {
             Color(
-                red = (accentColor.red * 0.34f + 0.05f).coerceIn(0f, 1f),
-                green = (accentColor.green * 0.34f + 0.05f).coerceIn(0f, 1f),
-                blue = (accentColor.blue * 0.34f + 0.07f).coerceIn(0f, 1f),
+                red = (accentColor.red * 0.46f + 0.06f).coerceIn(0f, 1f),
+                green = (accentColor.green * 0.44f + 0.05f).coerceIn(0f, 1f),
+                blue = (accentColor.blue * 0.44f + 0.06f).coerceIn(0f, 1f),
                 alpha = 1f
             )
         }
     }
     val bottomTint = remember(atmosphericTint) {
         Color(
-            red = (atmosphericTint.red * 0.42f).coerceIn(0f, 1f),
-            green = (atmosphericTint.green * 0.42f).coerceIn(0f, 1f),
-            blue = (atmosphericTint.blue * 0.45f).coerceIn(0f, 1f),
+            red = (atmosphericTint.red * 0.52f).coerceIn(0f, 1f),
+            green = (atmosphericTint.green * 0.50f).coerceIn(0f, 1f),
+            blue = (atmosphericTint.blue * 0.52f).coerceIn(0f, 1f),
             alpha = 1f
         )
     }
@@ -3957,17 +3957,32 @@ private fun FullPlayerScreen(
         modifier = Modifier
             .fillMaxSize()
             .graphicsLayer { translationY = dragDismissOffset.value.coerceAtLeast(0f) }
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(atmosphericTint, bottomTint, Color(0xFF070709))
-                )
-            )
+            .background(atmosphericTint)
     ) {
-        val heroHeight = (maxHeight * 0.58f).coerceIn(380.dp, 560.dp)
+        val heroHeight = (maxHeight * 0.57f).coerceIn(380.dp, 580.dp)
+        val heroFrac = (heroHeight / maxHeight).coerceIn(0.45f, 0.72f)
+        val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+        val dockReserve = 78.dp
+        val firstPageMinHeight = (maxHeight - dockReserve - navBarBottom).coerceAtLeast(520.dp)
         val vStalled = videoMode && (DecoupledVideoSession.loading || (DecoupledVideoSession.isStalled && playing))
         val vError = if (videoMode) DecoupledVideoSession.errorMessage else ""
         val vHasFrame = if (videoMode) DecoupledVideoSession.hasFrame else false
         val vAspect = if (videoMode) DecoupledVideoSession.aspectRatio.coerceIn(0.45f, 2.4f) else 16f / 9f
+
+        // Layer 0b: Seamless lower gradient wash starting strictly at heroFrac (zero seam ever!)
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        colorStops = arrayOf(
+                            0.0f to Color.Transparent,
+                            heroFrac to Color.Transparent,
+                            1.0f to bottomTint
+                        )
+                    )
+                )
+        )
 
         // Layer 1: Full-bleed edge-to-edge hero (y = 0, behind status bar & controls) for BOTH Video and Audio
         Box(
@@ -4041,18 +4056,19 @@ private fun FullPlayerScreen(
                 }
             }
 
-            // Seamless top dark scrim + bottom vertical gradient dissolving into dominant tint
+            // Seamless top dark scrim + silky bottom fade dissolving identically into atmosphericTint
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(
                         Brush.verticalGradient(
                             colorStops = arrayOf(
-                                0.0f to Color.Black.copy(alpha = 0.42f),
-                                0.18f to Color.Transparent,
-                                0.50f to Color.Transparent,
-                                0.74f to atmosphericTint.copy(alpha = 0.72f),
-                                0.90f to atmosphericTint.copy(alpha = 0.94f),
+                                0.0f to Color.Black.copy(alpha = 0.40f),
+                                0.16f to Color.Transparent,
+                                0.52f to Color.Transparent,
+                                0.70f to atmosphericTint.copy(alpha = 0.40f),
+                                0.84f to atmosphericTint.copy(alpha = 0.84f),
+                                0.94f to atmosphericTint,
                                 1.0f to atmosphericTint
                             )
                         )
@@ -4060,142 +4076,148 @@ private fun FullPlayerScreen(
             )
         }
 
-        // Layer 2: Scrollable player body + pinned bottom dock
-        Column(modifier = Modifier.fillMaxSize()) {
+        // Layer 2: Seamless scrollable player body + floating glass bottom dock
+        val formattedUploadDate = remember(track.uploadDate) {
+            NewPipeSource.formatUploadDate(track.uploadDate)
+        }
+        Box(modifier = Modifier.fillMaxSize()) {
             Column(
                 modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
+                    .fillMaxSize()
                     .verticalScroll(scrollState),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                // Start Title / Badge / Heart / Share inside the smooth bottom gradient fade zone
-                Spacer(Modifier.height(heroHeight * 0.72f))
-
-                // Controls cluster — clean, airy, high contrast over rich atmospheric gradient
+                // First viewport framed cleanly like Mochy — zero clipped cards behind bottom dock!
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 8.dp, bottom = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(20.dp)
+                        .heightIn(min = firstPageMinHeight),
+                    verticalArrangement = Arrangement.SpaceBetween
                 ) {
-                    // Metadata row (Title + Format badge + Heart + Expand chevron)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 24.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                    // Top block: Hero overlap + Metadata + Seekbar
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Spacer(Modifier.height(heroHeight * 0.69f))
+
+                        // Metadata row (Title + Format badge + Heart + Share)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 24.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                Text(
-                                    text = track.title,
-                                    fontSize = 23.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = Color.White,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f, fill = false)
-                                )
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(5.dp))
-                                        .border(BorderStroke(1.dp, Color.White.copy(alpha = 0.42f)), RoundedCornerShape(5.dp))
-                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     Text(
-                                        text = badgeText,
-                                        color = Color.White.copy(alpha = 0.9f),
-                                        fontSize = 9.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        letterSpacing = 0.5.sp
+                                        text = track.title,
+                                        fontSize = 23.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = Color.White,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
                                     )
-                                }
-                            }
-                            val canOpenArtistChannel = remember(track.artist, track.uploaderUrl, loading) {
-                                !loading &&
-                                    track.artist.isNotBlank() &&
-                                    !track.artist.equals("On this device", ignoreCase = true) &&
-                                    !track.artist.equals("Unknown artist", ignoreCase = true)
-                            }
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .clickable(enabled = canOpenArtistChannel) {
-                                        onOpenChannel(
-                                            SearchChannelItem(
-                                                name = track.artist,
-                                                url = track.uploaderUrl,
-                                                thumbnailUrl = track.thumbnailUrl,
-                                                verified = track.uploaderVerified
-                                            )
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(5.dp))
+                                            .border(BorderStroke(1.dp, Color.White.copy(alpha = 0.44f)), RoundedCornerShape(5.dp))
+                                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                                    ) {
+                                        Text(
+                                            text = badgeText,
+                                            color = Color.White.copy(alpha = 0.92f),
+                                            fontSize = 9.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            letterSpacing = 0.5.sp
                                         )
                                     }
-                                    .padding(vertical = 2.dp)
-                            ) {
-                                Text(
-                                    text = if (loading && statusLine.isNotBlank()) statusLine else track.artist,
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = Color.White.copy(alpha = 0.78f),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f, fill = false)
-                                )
-                                if (track.uploaderVerified && !loading) {
-                                    Spacer(Modifier.width(5.dp))
-                                    Icon(Icons.Default.Verified, null, tint = Color.White.copy(alpha = 0.88f), modifier = Modifier.size(15.dp))
                                 }
-                                if (canOpenArtistChannel) {
-                                    Icon(Icons.Default.ChevronRight, "Open channel", tint = Color.White.copy(alpha = 0.56f), modifier = Modifier.size(16.dp))
+                                val canOpenArtistChannel = remember(track.artist, track.uploaderUrl, loading) {
+                                    !loading &&
+                                        track.artist.isNotBlank() &&
+                                        !track.artist.equals("On this device", ignoreCase = true) &&
+                                        !track.artist.equals("Unknown artist", ignoreCase = true)
+                                }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable(enabled = canOpenArtistChannel) {
+                                            onOpenChannel(
+                                                SearchChannelItem(
+                                                    name = track.artist,
+                                                    url = track.uploaderUrl,
+                                                    thumbnailUrl = track.thumbnailUrl,
+                                                    verified = track.uploaderVerified
+                                                )
+                                            )
+                                        }
+                                        .padding(vertical = 2.dp)
+                                ) {
+                                    Text(
+                                        text = if (loading && statusLine.isNotBlank()) statusLine else track.artist,
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = Color.White.copy(alpha = 0.80f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+                                    if (track.uploaderVerified && !loading) {
+                                        Spacer(Modifier.width(5.dp))
+                                        Icon(Icons.Default.Verified, null, tint = Color.White.copy(alpha = 0.88f), modifier = Modifier.size(15.dp))
+                                    }
+                                    if (canOpenArtistChannel) {
+                                        Icon(Icons.Default.ChevronRight, "Open channel", tint = Color.White.copy(alpha = 0.56f), modifier = Modifier.size(16.dp))
+                                    }
                                 }
                             }
+                            Spacer(Modifier.width(10.dp))
+                            MochyCircleIconButton(
+                                icon = if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                                contentDescription = "Favourite",
+                                onClick = onFavorite,
+                                size = 40.dp,
+                                containerColor = Color.White.copy(alpha = 0.14f),
+                                iconTint = if (isFavorite) Color(0xFFFF6B81) else Color.White
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            MochyCircleIconButton(
+                                icon = Icons.Default.Share,
+                                contentDescription = "Share track",
+                                onClick = onShare,
+                                size = 40.dp,
+                                containerColor = Color.White.copy(alpha = 0.14f),
+                                iconTint = Color.White
+                            )
                         }
-                        Spacer(Modifier.width(10.dp))
-                        MochyCircleIconButton(
-                            icon = if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                            contentDescription = "Favourite",
-                            onClick = onFavorite,
-                            size = 40.dp,
-                            containerColor = Color.White.copy(alpha = 0.14f),
-                            iconTint = if (isFavorite) Color(0xFFFF6B81) else Color.White
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        MochyCircleIconButton(
-                            icon = Icons.Default.Share,
-                            contentDescription = "Share track",
-                            onClick = onShare,
-                            size = 40.dp,
-                            containerColor = Color.White.copy(alpha = 0.14f),
-                            iconTint = Color.White
-                        )
+
+                        Spacer(Modifier.height(16.dp))
+
+                        // Slim white timeline
+                        Box(Modifier.fillMaxWidth().padding(horizontal = 24.dp)) {
+                            PlayerTimeline(
+                                positionState = positionState,
+                                durationState = durationState,
+                                scrubbing = scrubbing,
+                                scrubPositionState = scrubPositionState,
+                                onSeekStart = onSeekStart,
+                                onSeekChange = onSeekChange,
+                                onSeekFinish = onSeekFinish
+                            )
+                        }
                     }
 
-                    // Slim white timeline
-                    Box(Modifier.fillMaxWidth().padding(horizontal = 24.dp)) {
-                        PlayerTimeline(
-                            positionState = positionState,
-                            durationState = durationState,
-                            scrubbing = scrubbing,
-                            scrubPositionState = scrubPositionState,
-                            onSeekStart = onSeekStart,
-                            onSeekChange = onSeekChange,
-                            onSeekFinish = onSeekFinish
-                        )
-                    }
-
-                    // Giant centered transport trio with Shuffle & Repeat flanks
+                    // Middle block: Giant airy pure-white Mochy transport controls (no heavy white circle!)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 20.dp),
+                            .padding(horizontal = 20.dp, vertical = 14.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -4203,89 +4225,82 @@ private fun FullPlayerScreen(
                             Icon(
                                 Icons.Default.Shuffle,
                                 contentDescription = "Shuffle",
-                                tint = if (shuffleEnabled) Color.White else Color.White.copy(alpha = 0.45f),
+                                tint = if (shuffleEnabled) Color.White else Color.White.copy(alpha = 0.42f),
                                 modifier = Modifier.size(22.dp)
                             )
                         }
-                        IconButton(onClick = onPrevious, modifier = Modifier.size(58.dp)) {
+                        IconButton(onClick = onPrevious, modifier = Modifier.size(62.dp)) {
                             Icon(
                                 Icons.Default.FastRewind,
                                 contentDescription = "Previous",
                                 tint = Color.White,
-                                modifier = Modifier.size(42.dp)
+                                modifier = Modifier.size(48.dp)
                             )
                         }
                         Box(
                             modifier = Modifier
                                 .size(76.dp)
                                 .clip(CircleShape)
-                                .background(Color.White)
                                 .clickable(enabled = !loading, onClick = onPlayPause),
                             contentAlignment = Alignment.Center
                         ) {
                             if (loading) {
                                 CircularProgressIndicator(
-                                    modifier = Modifier.size(28.dp),
-                                    strokeWidth = 2.6.dp,
-                                    color = Color(0xFF0E0E10)
+                                    modifier = Modifier.size(34.dp),
+                                    strokeWidth = 3.dp,
+                                    color = Color.White
                                 )
                             } else {
                                 Icon(
                                     imageVector = if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
                                     contentDescription = "Play or pause",
-                                    tint = Color(0xFF0E0E10),
-                                    modifier = Modifier.size(44.dp)
+                                    tint = Color.White,
+                                    modifier = Modifier.size(64.dp)
                                 )
                             }
                         }
-                        IconButton(onClick = onNext, modifier = Modifier.size(58.dp)) {
+                        IconButton(onClick = onNext, modifier = Modifier.size(62.dp)) {
                             Icon(
                                 Icons.Default.FastForward,
                                 contentDescription = "Next",
                                 tint = Color.White,
-                                modifier = Modifier.size(42.dp)
+                                modifier = Modifier.size(48.dp)
                             )
                         }
                         IconButton(onClick = onRepeat, modifier = Modifier.size(42.dp)) {
                             Icon(
                                 if (repeatMode == 2) Icons.Default.RepeatOne else Icons.Default.Repeat,
                                 contentDescription = "Repeat",
-                                tint = if (repeatMode > 0) Color.White else Color.White.copy(alpha = 0.45f),
+                                tint = if (repeatMode > 0) Color.White else Color.White.copy(alpha = 0.42f),
                                 modifier = Modifier.size(22.dp)
                             )
                         }
                     }
 
-                    // Always-visible player options (no expand button, no duplicate Video or Share)
-                    val formattedUploadDate = remember(track.uploadDate) {
-                        NewPipeSource.formatUploadDate(track.uploadDate)
-                    }
-                    Column(
+                    // Bottom strip of resting viewport: sleek borderless quick actions (always visible, zero heavy card!)
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 20.dp)
-                            .padding(bottom = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                            .padding(top = 4.dp, bottom = 14.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Surface(
-                            color = Color.White.copy(alpha = 0.08f),
-                            shape = RoundedCornerShape(22.dp),
-                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                PlayerActionButton(Icons.Default.Replay10, "-10s", onSeekBack, Modifier.weight(1f))
-                                PlayerActionButton(Icons.Default.Speed, "${playbackSpeed}×", onSpeed, Modifier.weight(1f))
-                                PlayerActionButton(Icons.Default.Forward10, "+10s", onSeekForward, Modifier.weight(1f))
-                                PlayerActionButton(Icons.Default.PlaylistAdd, "Playlist", onAddToPlaylist, Modifier.weight(1f))
-                                PlayerActionButton(Icons.Default.Download, "Save", onDownload, Modifier.weight(1f))
-                            }
-                        }
+                        PlayerActionButton(Icons.Default.Replay10, "-10s", onSeekBack, Modifier.weight(1f))
+                        PlayerActionButton(Icons.Default.Speed, "${playbackSpeed}×", onSpeed, Modifier.weight(1f))
+                        PlayerActionButton(Icons.Default.Forward10, "+10s", onSeekForward, Modifier.weight(1f))
+                        PlayerActionButton(Icons.Default.PlaylistAdd, "Playlist", onAddToPlaylist, Modifier.weight(1f))
+                        PlayerActionButton(Icons.Default.Download, "Save", onDownload, Modifier.weight(1f))
+                    }
+                }
+
+                // Below-the-fold cards (scroll down smoothly — zero clipping behind floating dock on resting screen!)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp)
+                        .padding(top = 24.dp, bottom = dockReserve + navBarBottom + 24.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
 
                         Surface(
                             color = Color.White.copy(alpha = 0.08f),
@@ -4426,23 +4441,25 @@ private fun FullPlayerScreen(
                                 }
                             }
                         }
-                    }
                 }
             }
 
-            // Pinned bottom dock (Lyrics / Queue / EQ) — 3 dots removed per request
+            // Sleek floating glass bottom dock (Lyrics / Queue / EQ) matching Mochy bottom sheet aesthetic
             Surface(
-                color = Color.White.copy(alpha = 0.10f),
-                shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+                color = bottomTint.copy(alpha = 0.82f),
+                shape = RoundedCornerShape(24.dp),
                 border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .navigationBarsPadding()
-                        .padding(horizontal = 20.dp, vertical = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     PlayerActionButton(
                         Icons.Default.Lyrics,
