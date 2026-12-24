@@ -11,8 +11,8 @@ android {
         applicationId = "com.aeri.android"
         minSdk = 26
         targetSdk = 35
-        versionCode = 10
-        versionName = "0.3.4"
+        versionCode = 11
+        versionName = "0.4.0"
     }
 
     buildFeatures { compose = true }
