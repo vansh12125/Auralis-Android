@@ -21,6 +21,8 @@ data class AeriTrack(
     val sourceLabel: String = "YouTube",
     val streamUrl: String = "",
     val videoUrl: String = "",
+    val videoIsOnly: Boolean = false,
+    val videoMimeType: String = "",
     val streamProvider: String = "",
     val audioMimeType: String = ""
 )

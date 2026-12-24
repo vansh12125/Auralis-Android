@@ -256,14 +256,17 @@ fun MochyBottomNavBar(
     val leadPos = remember { Animatable(safeSelected.toFloat()) }
     val trailPos = remember { Animatable(safeSelected.toFloat()) }
     val lift = remember { Animatable(0f) }
+    // Read strictly inside drawBehind during drags for zero recomposition & zero coroutine spam.
+    val dragFrac = remember { mutableFloatStateOf(safeSelected.toFloat()) }
+    var isCurrentlyDragging by remember { mutableIntStateOf(0) }
     var lastHapticTab by remember { mutableIntStateOf(safeSelected) }
     var draggingTab by remember { mutableIntStateOf(-1) }
 
-    val leadSpring = remember { spring<Float>(dampingRatio = 0.78f, stiffness = 520f) }
-    val trailSpring = remember { spring<Float>(dampingRatio = 0.86f, stiffness = 300f) }
+    val leadSpring = remember { spring<Float>(dampingRatio = 0.78f, stiffness = 540f) }
+    val trailSpring = remember { spring<Float>(dampingRatio = 0.86f, stiffness = 320f) }
 
     LaunchedEffect(safeSelected) {
-        if (draggingTab >= 0) return@LaunchedEffect
+        if (isCurrentlyDragging == 1) return@LaunchedEffect
         val target = safeSelected.toFloat()
         val mid = (leadPos.value + trailPos.value) / 2f
         val movingRight = target >= mid
@@ -305,27 +308,36 @@ fun MochyBottomNavBar(
                         var isDragging = false
                         var targetTab = indexAt(down.position.x)
                         lastHapticTab = latestSelected.value
+                        dragFrac.floatValue = latestSelected.value.toFloat()
 
-                        scope.launch { lift.animateTo(0.45f, spring(stiffness = 600f)) }
+                        scope.launch { lift.animateTo(0.45f, spring(stiffness = 620f)) }
 
                         try {
                             while (true) {
                                 val event = awaitPointerEvent()
                                 val change = event.changes.firstOrNull { it.id == down.id } ?: break
                                 if (!change.pressed) {
-                                    // Released finger: pick destination tab & snap spring pill cleanly.
+                                    // Commit screen change strictly ONCE when the user releases finger.
                                     val finalTab = if (isDragging) targetTab else indexAt(change.position.x)
+                                    val startFrac = if (isDragging) dragFrac.floatValue else leadPos.value
+                                    isCurrentlyDragging = 0
                                     draggingTab = -1
-                                    if (finalTab != latestSelected.value) {
-                                        latestOnSelect.value(finalTab)
-                                    }
                                     val target = finalTab.toFloat()
                                     scope.launch {
-                                        lift.animateTo(0f, spring(stiffness = 480f))
+                                        leadPos.snapTo(startFrac)
+                                        trailPos.snapTo(startFrac)
+                                        launch { lift.animateTo(0f, spring(stiffness = 500f)) }
+                                        val movingRight = target >= startFrac
+                                        if (movingRight) {
+                                            launch { leadPos.animateTo(target, leadSpring) }
+                                            launch { trailPos.animateTo(target, trailSpring) }
+                                        } else {
+                                            launch { trailPos.animateTo(target, leadSpring) }
+                                            launch { leadPos.animateTo(target, trailSpring) }
+                                        }
                                     }
-                                    scope.launch {
-                                        launch { leadPos.animateTo(target, leadSpring) }
-                                        launch { trailPos.animateTo(target, trailSpring) }
+                                    if (finalTab != latestSelected.value) {
+                                        latestOnSelect.value(finalTab)
                                     }
                                     break
                                 }
@@ -333,34 +345,42 @@ fun MochyBottomNavBar(
                                 totalDx += delta.x
                                 if (!isDragging && abs(totalDx) > slop) {
                                     isDragging = true
-                                    scope.launch { lift.animateTo(1f, spring(stiffness = 500f)) }
+                                    isCurrentlyDragging = 1
+                                    scope.launch { lift.animateTo(1f, spring(stiffness = 520f)) }
                                 }
                                 if (isDragging) {
                                     change.consume()
                                     val frac = fracAt(change.position.x)
+                                    dragFrac.floatValue = frac
                                     targetTab = frac.roundToInt().coerceIn(0, tabCount - 1)
-                                    draggingTab = targetTab
-                                    scope.launch {
-                                        leadPos.snapTo(frac)
-                                        trailPos.snapTo(frac)
+                                    if (targetTab != draggingTab) {
+                                        draggingTab = targetTab
                                     }
                                     if (targetTab != lastHapticTab) {
                                         lastHapticTab = targetTab
                                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        latestOnSelect.value(targetTab)
                                     }
                                 }
                             }
                         } finally {
+                            isCurrentlyDragging = 0
                             draggingTab = -1
-                            scope.launch { lift.animateTo(0f, spring(stiffness = 480f)) }
+                            scope.launch { lift.animateTo(0f, spring(stiffness = 500f)) }
                         }
                     }
                 }
                 .drawBehind {
                     val slotW = size.width / tabCount.toFloat()
-                    val leftEdge = minOf(leadPos.value, trailPos.value)
-                    val rightEdge = maxOf(leadPos.value, trailPos.value)
+                    val leftEdge: Float
+                    val rightEdge: Float
+                    if (isCurrentlyDragging == 1) {
+                        val f = dragFrac.floatValue
+                        leftEdge = f
+                        rightEdge = f
+                    } else {
+                        leftEdge = minOf(leadPos.value, trailPos.value)
+                        rightEdge = maxOf(leadPos.value, trailPos.value)
+                    }
                     val grow = lift.value * 2.5.dp.toPx()
                     val rectLeft = (leftEdge * slotW - grow).coerceAtLeast(0f)
                     val rectRight = ((rightEdge + 1f) * slotW + grow).coerceAtMost(size.width)

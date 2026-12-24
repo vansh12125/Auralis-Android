@@ -22,6 +22,7 @@ import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.session.CommandButton
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
@@ -234,6 +235,7 @@ object QueueCoordinator {
 @UnstableApi
 class MusicService : MediaSessionService() {
     private var exoPlayer: ExoPlayer? = null
+    private var mediaSourceFactory: DefaultMediaSourceFactory? = null
     private var mediaSession: MediaSession? = null
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
@@ -298,14 +300,16 @@ class MusicService : MediaSessionService() {
         artist = resolved.artist.ifBlank { track.artist },
         thumbnailUrl = resolved.thumbnailUrl.ifBlank { track.thumbnailUrl },
         durationSeconds = resolved.durationSeconds.takeIf { it > 0L } ?: track.durationSeconds,
-        viewCount = resolved.viewCount,
-        likeCount = resolved.likeCount,
-        uploadDate = resolved.uploadDate,
-        description = resolved.description,
-        uploaderUrl = resolved.uploaderUrl,
-        uploaderVerified = resolved.uploaderVerified,
+        viewCount = resolved.viewCount.takeIf { it >= 0L } ?: track.viewCount,
+        likeCount = resolved.likeCount.takeIf { it >= 0L } ?: track.likeCount,
+        uploadDate = resolved.uploadDate.ifBlank { track.uploadDate },
+        description = resolved.description.ifBlank { track.description },
+        uploaderUrl = resolved.uploaderUrl.ifBlank { track.uploaderUrl },
+        uploaderVerified = resolved.uploaderVerified || track.uploaderVerified,
         streamUrl = resolved.audioUrl,
-        videoUrl = resolved.videoUrl,
+        videoUrl = resolved.videoUrl.ifBlank { track.videoUrl },
+        videoIsOnly = if (resolved.videoUrl.isNotBlank()) resolved.videoIsOnly else track.videoIsOnly,
+        videoMimeType = if (resolved.videoUrl.isNotBlank()) resolved.videoMimeType else track.videoMimeType,
         sourceLabel = when (resolved.providerName) {
             "NewPipe" -> track.sourceLabel
             "Piped" -> "YouTube · Piped"
@@ -356,9 +360,13 @@ class MusicService : MediaSessionService() {
         val cleanUri = chosenUri.substringBefore('?')
         val mime = if (useVideo && track.videoUrl.isNotBlank()) {
             when {
-                cleanUri.endsWith(".m3u8", ignoreCase = true) -> MimeTypes.APPLICATION_M3U8
-                cleanUri.endsWith(".mp4", ignoreCase = true) -> MimeTypes.VIDEO_MP4
-                cleanUri.endsWith(".webm", ignoreCase = true) -> MimeTypes.VIDEO_WEBM
+                track.videoMimeType.contains("mpegURL", ignoreCase = true) ||
+                    cleanUri.endsWith(".m3u8", ignoreCase = true) -> MimeTypes.APPLICATION_M3U8
+                track.videoMimeType.contains("mp4", ignoreCase = true) ||
+                    cleanUri.endsWith(".mp4", ignoreCase = true) -> MimeTypes.VIDEO_MP4
+                track.videoMimeType.contains("webm", ignoreCase = true) ||
+                    cleanUri.endsWith(".webm", ignoreCase = true) -> MimeTypes.VIDEO_WEBM
+                track.videoMimeType.isNotBlank() -> track.videoMimeType
                 else -> null
             }
         } else {
@@ -583,11 +591,14 @@ class MusicService : MediaSessionService() {
         val shouldPlay = player.playWhenReady || player.isPlaying
         currentVideoMode = useVideo
         QueueCoordinator.publishVideoMode(useVideo)
-        player.replaceMediaItem(
-            player.currentMediaItemIndex.coerceAtLeast(0),
-            buildMediaItem(active, useVideo)
-        )
-        player.seekTo(resumeAt)
+        val factory = mediaSourceFactory
+        if (useVideo && active.track.videoIsOnly && active.track.streamUrl.isNotBlank() && factory != null) {
+            val videoSource = factory.createMediaSource(buildMediaItem(active, useVideo = true))
+            val audioSource = factory.createMediaSource(buildMediaItem(active, useVideo = false))
+            player.setMediaSource(MergingMediaSource(videoSource, audioSource), resumeAt)
+        } else {
+            player.setMediaItem(buildMediaItem(active, useVideo = useVideo), resumeAt)
+        }
         player.prepare()
         if (shouldPlay) player.play()
     }
@@ -615,7 +626,7 @@ class MusicService : MediaSessionService() {
             return true
         }
 
-        // On-demand path: resolve optimal muxed video stream via NewPipe / InnerTubeX.
+        // On-demand path: resolve via NewPipe (muxed -> HLS -> videoOnly), Piped, and InnerTubeX.
         val ref = onlineTrackReference(active.track.uri)
         if (ref == null || ref.first != 0) {
             QueueCoordinator.emitNotice("Video is not available for this track.")
@@ -626,22 +637,22 @@ class MusicService : MediaSessionService() {
         val targetItemId = active.queueItemId
         videoResolveJob = serviceScope.launch {
             try {
-                val url = runCatching { NewPipeSource.resolveVideoOnlyUrl(ref.second) }
-                    .getOrNull()
-                    .takeIf { !it.isNullOrBlank() }
-                    ?: runCatching { InnerTubePlaybackSource.resolveVideoUrl(ref.second) }
-                        .getOrNull()
-                        .orEmpty()
+                val resolvedVideo = MusicProviderManager.resolveVideo(ref.second)
                 if (state.activeItemId != targetItemId) return@launch
-                if (url.isBlank()) {
-                    QueueCoordinator.emitNotice("Could not load video for this track.")
+                if (resolvedVideo == null || resolvedVideo.url.isBlank()) {
+                    QueueCoordinator.emitNotice("Video stream is unavailable for this track right now.")
                     return@launch
                 }
                 val latestItem = state.activeItem ?: return@launch
-                val updatedTrack = latestItem.track.copy(videoUrl = url)
+                val updatedTrack = latestItem.track.copy(
+                    videoUrl = resolvedVideo.url,
+                    videoIsOnly = resolvedVideo.isVideoOnly,
+                    videoMimeType = resolvedVideo.mimeType,
+                    streamUrl = latestItem.track.streamUrl.ifBlank { resolvedVideo.audioFallbackUrl }
+                )
                 val updatedItem = latestItem.copy(track = updatedTrack)
                 updateQueue(QueueReducer.updateTrack(state, targetItemId, updatedTrack))
-                if (player.currentMediaItem != null) {
+                if (player.currentMediaItem != null || updatedTrack.streamUrl.isNotBlank()) {
                     switchActiveMediaMode(updatedItem, useVideo = true)
                     QueueCoordinator.emitNotice("Playing video (${NetworkVideoPolicy.qualityLabel} adaptive)")
                 }
@@ -1294,8 +1305,9 @@ class MusicService : MediaSessionService() {
             .setUpstreamDataSourceFactory(dataSourceFactory)
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
 
-        val mediaSourceFactory = DefaultMediaSourceFactory(this)
+        val factory = DefaultMediaSourceFactory(this)
             .setDataSourceFactory(cachedDataSourceFactory)
+        mediaSourceFactory = factory
 
         val am = getSystemService(ACTIVITY_SERVICE) as? ActivityManager
         val heapMb = Runtime.getRuntime().maxMemory() / (1024L * 1024L)
@@ -1335,7 +1347,7 @@ class MusicService : MediaSessionService() {
             .build()
 
         val realPlayer = ExoPlayer.Builder(this)
-            .setMediaSourceFactory(mediaSourceFactory)
+            .setMediaSourceFactory(factory)
             .setLoadControl(loadControl)
             .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ true)
             .setHandleAudioBecomingNoisy(true)

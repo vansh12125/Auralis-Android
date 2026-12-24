@@ -82,22 +82,38 @@ private class NewPipeCatalogProvider(
             .filter { it.content.startsWith("https://") || it.content.startsWith("http://") }
             .maxByOrNull { it.averageBitrate }
             ?: throw IllegalStateException("$displayName does not provide a playable audio stream.")
-        val video = NetworkVideoPolicy.selectNewPipeVideo(info.videoStreams)
+        val muxedVideo = NetworkVideoPolicy.selectNewPipeVideo(info.videoStreams)
+        val hlsUrl = info.hlsUrl.orEmpty().takeIf { it.startsWith("http") }.orEmpty()
+        val videoOnly = if (muxedVideo == null && hlsUrl.isBlank()) {
+            NetworkVideoPolicy.selectVideoOnlyStream(info.videoOnlyStreams)
+        } else null
+        val chosenVideoUrl = muxedVideo?.content ?: hlsUrl.ifBlank { videoOnly?.content.orEmpty() }
+        val chosenVideoIsOnly = muxedVideo == null && hlsUrl.isBlank() && videoOnly != null
+        val chosenVideoMime = when {
+            muxedVideo != null -> muxedVideo.format?.mimeType.orEmpty()
+            hlsUrl.isNotBlank() -> "application/x-mpegURL"
+            videoOnly != null -> videoOnly.format?.mimeType.orEmpty()
+            else -> ""
+        }
+        val formattedDate = info.textualUploadDate?.takeIf { it.isNotBlank() }
+            ?: runCatching { info.uploadDate?.offsetDateTime()?.toLocalDate()?.toString() }.getOrNull().orEmpty()
 
         ResolvedAudio(
             audioUrl = audio.content,
-            videoUrl = video?.content.orEmpty(),
+            videoUrl = chosenVideoUrl,
             title = info.name,
             artist = info.uploaderName,
             thumbnailUrl = NewPipeSource.bestThumbnail(info.thumbnails),
             durationSeconds = info.duration,
             viewCount = info.viewCount,
             likeCount = info.likeCount,
-            uploadDate = info.textualUploadDate.orEmpty(),
+            uploadDate = NewPipeSource.formatUploadDate(formattedDate),
             description = info.description.content,
             uploaderUrl = info.uploaderUrl,
             uploaderVerified = info.isUploaderVerified,
-            providerName = displayName
+            providerName = displayName,
+            videoIsOnly = chosenVideoIsOnly,
+            videoMimeType = chosenVideoMime
         )
     }
 }
@@ -299,25 +315,84 @@ private object PipedMusicProvider : MusicProvider {
 
         val videoStreams = info.optJSONArray("videoStreams") ?: JSONArray()
         val videoObjects = (0 until videoStreams.length()).mapNotNull { videoStreams.optJSONObject(it) }
-        val selectedVideoUrl = NetworkVideoPolicy.selectPipedVideoUrl(videoObjects)
+        val pipedVideo = NetworkVideoPolicy.selectPipedVideoCandidate(videoObjects)
+        val pipedHls = info.optString("hls").takeIf { it.startsWith("http") }.orEmpty()
+        val resolvedVideoUrl = when {
+            pipedVideo != null && !pipedVideo.second -> pipedVideo.first
+            pipedHls.isNotBlank() -> pipedHls
+            pipedVideo != null -> pipedVideo.first
+            else -> ""
+        }
+        val resolvedVideoIsOnly = pipedVideo != null && pipedVideo.second && pipedHls.isBlank()
+        val resolvedVideoMime = when {
+            pipedVideo != null && !pipedVideo.second -> pipedVideo.third
+            pipedHls.isNotBlank() -> "application/x-mpegURL"
+            pipedVideo != null -> pipedVideo.third
+            else -> ""
+        }
+        val rawDate = info.optString("uploadDate").ifBlank { info.optString("uploadedDate") }
 
         ResolvedAudio(
             audioUrl = selectedAudio.optString("url"),
-            videoUrl = selectedVideoUrl,
+            videoUrl = resolvedVideoUrl,
             title = info.optString("title"),
             artist = info.optString("uploader"),
             thumbnailUrl = info.optString("thumbnailUrl"),
             durationSeconds = info.optLong("duration"),
             viewCount = info.optLong("views", -1L),
             likeCount = info.optLong("likes", -1L),
-            uploadDate = info.optString("uploadDate"),
+            uploadDate = NewPipeSource.formatUploadDate(rawDate),
             description = info.optString("description"),
             uploaderUrl = info.optString("uploaderUrl").let {
-                if (it.startsWith("http")) it else "https://www.youtube.com$it"
+                when {
+                    it.isBlank() -> ""
+                    it.startsWith("http") -> it
+                    else -> "https://www.youtube.com$it"
+                }
             },
             uploaderVerified = info.optBoolean("uploaderVerified"),
-            providerName = "Piped"
+            providerName = "Piped",
+            videoIsOnly = resolvedVideoIsOnly,
+            videoMimeType = resolvedVideoMime
         )
+    }
+
+    suspend fun resolveVideo(pageUrl: String): ResolvedVideo? = withInstance { base ->
+        val videoId = extractVideoId(pageUrl)
+        if (videoId.isBlank()) return@withInstance null
+        val info = requestJson(base, "/streams/$videoId")
+        val streams = info.optJSONArray("audioStreams") ?: JSONArray()
+        val bestAudio = (0 until streams.length())
+            .mapNotNull { streams.optJSONObject(it) }
+            .filter { it.optString("url").startsWith("http") }
+            .maxByOrNull { it.optLong("bitrate") }
+            ?.optString("url")
+            .orEmpty()
+        val videoStreams = info.optJSONArray("videoStreams") ?: JSONArray()
+        val videoObjects = (0 until videoStreams.length()).mapNotNull { videoStreams.optJSONObject(it) }
+        val pipedVideo = NetworkVideoPolicy.selectPipedVideoCandidate(videoObjects)
+        val pipedHls = info.optString("hls").takeIf { it.startsWith("http") }.orEmpty()
+        when {
+            pipedVideo != null && !pipedVideo.second -> ResolvedVideo(
+                url = pipedVideo.first,
+                isVideoOnly = false,
+                mimeType = pipedVideo.third,
+                audioFallbackUrl = bestAudio
+            )
+            pipedHls.isNotBlank() -> ResolvedVideo(
+                url = pipedHls,
+                isVideoOnly = false,
+                mimeType = "application/x-mpegURL",
+                audioFallbackUrl = bestAudio
+            )
+            pipedVideo != null -> ResolvedVideo(
+                url = pipedVideo.first,
+                isVideoOnly = true,
+                mimeType = pipedVideo.third,
+                audioFallbackUrl = bestAudio
+            )
+            else -> null
+        }
     }
 
     private fun extractVideoId(value: String): String {
@@ -466,6 +541,27 @@ object MusicProviderManager {
             "No remaining YouTube playback source succeeded: " + (lastError?.message ?: "all sources exhausted"),
             lastError
         )
+    }
+
+    suspend fun resolveVideo(pageUrl: String): ResolvedVideo? {
+        runCatching { NewPipeSource.resolveVideoStream(pageUrl) }.getOrNull()?.let {
+            if (it.url.isNotBlank()) return it
+        }
+        runCatching { PipedMusicProvider.resolveVideo(pageUrl) }.getOrNull()?.let {
+            if (it.url.isNotBlank()) return it
+        }
+        val innerUrl = runCatching { InnerTubePlaybackSource.resolveVideoUrl(pageUrl) }
+            .getOrNull()
+            .orEmpty()
+        if (innerUrl.isNotBlank()) {
+            val isHls = innerUrl.substringBefore('?').endsWith(".m3u8", ignoreCase = true)
+            return ResolvedVideo(
+                url = innerUrl,
+                isVideoOnly = false,
+                mimeType = if (isHls) "application/x-mpegURL" else ""
+            )
+        }
+        return null
     }
 
     suspend fun resolve(pageUrl: String, serviceId: Int = 0): ResolvedAudio {

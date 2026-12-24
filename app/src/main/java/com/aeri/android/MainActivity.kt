@@ -68,7 +68,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -98,6 +97,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
+import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import androidx.palette.graphics.Palette
 import coil.compose.AsyncImage
@@ -507,6 +507,8 @@ fun AeriApp() {
     val isVideoMode by QueueCoordinator.videoMode.collectAsState()
     val isLoadingVideo by QueueCoordinator.isLoadingVideo.collectAsState()
     var selectedMood by remember { mutableStateOf<MochyMoodCategory?>(null) }
+    var selectedChannel by remember { mutableStateOf<SearchChannelItem?>(null) }
+    var searchChannels by remember { mutableStateOf(emptyList<SearchChannelItem>()) }
 
     // Clean, unambiguous 4-tab Mochy navigation state
     var tab by remember { mutableIntStateOf(0) } // 0 Home, 1 Search, 2 Library, 3 Settings
@@ -1315,13 +1317,14 @@ fun AeriApp() {
     } else 24.dp
 
     MaterialTheme(colorScheme = colorScheme) {
-        BackHandler(enabled = showEqualizerOverlay || showLyricsOverlay || showSettings || showAbout || showFullPlayer || openPlaylist != null || selectedMood != null || (tab == 3 && settingsPage != "main")) {
+        BackHandler(enabled = showEqualizerOverlay || showLyricsOverlay || showSettings || showAbout || showFullPlayer || openPlaylist != null || selectedChannel != null || selectedMood != null || (tab == 3 && settingsPage != "main")) {
             when {
                 showEqualizerOverlay -> showEqualizerOverlay = false
                 showLyricsOverlay -> showLyricsOverlay = false
                 showAbout -> { showAbout = false; tab = 3; showSettings = false; settingsPage = "main" }
                 showFullPlayer -> showFullPlayer = false
                 openPlaylist != null -> openPlaylistId = null
+                selectedChannel != null -> selectedChannel = null
                 selectedMood != null -> selectedMood = null
                 settingsPage != "main" -> settingsPage = "main"
                 showSettings -> showSettings = false
@@ -1337,7 +1340,7 @@ fun AeriApp() {
                 modifier = Modifier
                     .fillMaxSize()
                     .then(
-                        if (!showFullPlayer && !showLyricsOverlay && !showEqualizerOverlay && tab != 0) Modifier.statusBarsPadding()
+                        if (!showFullPlayer && !showLyricsOverlay && !showEqualizerOverlay && selectedChannel == null && tab != 0) Modifier.statusBarsPadding()
                         else Modifier
                     )
             ) {
@@ -1678,6 +1681,12 @@ fun AeriApp() {
                             }.onFailure {
                                 localNotice = "No app available to share this track."
                             }
+                        },
+                        onOpenChannel = { channel ->
+                            showFullPlayer = false
+                            showLyricsOverlay = false
+                            showEqualizerOverlay = false
+                            selectedChannel = channel
                         }
                     )
 
@@ -1713,27 +1722,69 @@ fun AeriApp() {
                     )
 
                     else -> AnimatedContent(
-                        targetState = Triple(tab, selectedMood, hasSubmittedSearch),
+                        targetState = Pair(Triple(tab, selectedMood, hasSubmittedSearch), selectedChannel),
                         transitionSpec = {
-                            val dur = if (liteMode) 110 else 210
-                            if (targetState.first != initialState.first) {
-                                val dir = if (targetState.first > initialState.first) 1 else -1
-                                (fadeIn(tween(dur)) + slideInHorizontally(tween(dur)) { it / 14 * dir })
-                                    .togetherWith(fadeOut(tween(dur - 40)) + slideOutHorizontally(tween(dur)) { -it / 16 * dir })
+                            val dur = if (liteMode) 90 else 155
+                            val outDur = if (liteMode) 70 else 120
+                            val tabChanged = targetState.first.first != initialState.first.first &&
+                                targetState.second == null && initialState.second == null
+                            if (tabChanged && !liteMode) {
+                                val dir = if (targetState.first.first > initialState.first.first) 1 else -1
+                                (fadeIn(tween(dur, easing = FastOutSlowInEasing)) +
+                                    slideInHorizontally(tween(dur, easing = FastOutSlowInEasing)) { it / 24 * dir })
+                                    .togetherWith(
+                                        fadeOut(tween(outDur, easing = FastOutSlowInEasing)) +
+                                            slideOutHorizontally(tween(outDur, easing = FastOutSlowInEasing)) { -it / 28 * dir }
+                                    )
                             } else {
-                                fadeIn(tween(dur)).togetherWith(fadeOut(tween(dur - 40)))
+                                fadeIn(tween(dur, easing = FastOutSlowInEasing))
+                                    .togetherWith(fadeOut(tween(outDur, easing = FastOutSlowInEasing)))
                             }
                         },
                         label = "MainTabTransition"
-                    ) { (activeTab, activeMood, _) ->
+                    ) { (navState, activeChannel) ->
+                        val (activeTab, activeMood, _) = navState
                         when {
+                            activeChannel != null -> ChannelScreen(
+                                channel = activeChannel,
+                                lowMemory = liteMode,
+                                bottomPadding = bottomClearance,
+                                favoriteKeys = favoriteKeys,
+                                onBack = { selectedChannel = null },
+                                onOpenSettings = {
+                                    selectedChannel = null
+                                    tab = 3
+                                    showSettings = false
+                                    settingsPage = "main"
+                                    selectedMood = null
+                                },
+                                onPlayTrack = { track -> playSeedFromDiscovery(track) },
+                                onPlayCollection = { tracks, idx -> playCollection(tracks, idx) },
+                                onPlayNext = { QueueCoordinator.addUserTrack(it, playNext = true) },
+                                onAddQueue = { QueueCoordinator.addUserTrack(it, playNext = false) },
+                                onAddToPlaylist = { addToPlaylistTrack = it },
+                                onFavorite = { toggleFavorite(it) },
+                                onDownload = { enqueueDownload(it) },
+                                onShareChannel = { name, url ->
+                                    val send = Intent(Intent.ACTION_SEND).apply {
+                                        type = "text/plain"
+                                        putExtra(Intent.EXTRA_TEXT, url.ifBlank { name })
+                                    }
+                                    runCatching {
+                                        context.startActivity(Intent.createChooser(send, "Share $name"))
+                                    }.onFailure {
+                                        localNotice = "No app available to share this channel."
+                                    }
+                                }
+                            )
+
                             activeTab == 0 -> HomeScreen(
                                 sections = homeSections,
                                 loading = !homeLoaded,
                                 lowMemory = liteMode,
                                 bottomPadding = bottomClearance,
                                 onRefresh = { homeRefreshTrigger++ },
-                                onOpenSettings = { tab = 3; showSettings = false; settingsPage = "main"; selectedMood = null },
+                                onOpenSettings = { selectedChannel = null; tab = 3; showSettings = false; settingsPage = "main"; selectedMood = null },
                                 onPlayTrack = { track -> playSeedFromDiscovery(track) },
                                 onPlayNext = { QueueCoordinator.addUserTrack(it, playNext = true) },
                                 onAddQueue = { QueueCoordinator.addUserTrack(it, playNext = false) },
@@ -1752,6 +1803,7 @@ fun AeriApp() {
                             activeTab == 1 -> DiscoverScreen(
                                 query = query,
                                 results = searchResults,
+                                searchChannels = searchChannels,
                                 status = if (isResolving) statusMessage else searchStatus,
                                 loading = isSearching || isResolving,
                                 compactRows = compactRows,
@@ -1762,8 +1814,9 @@ fun AeriApp() {
                                 showSuggestions = !hasSubmittedSearch,
                                 liteMode = liteMode,
                                 bottomPadding = bottomClearance,
-                                onOpenSettings = { tab = 3; showSettings = false; settingsPage = "main"; selectedMood = null },
+                                onOpenSettings = { selectedChannel = null; tab = 3; showSettings = false; settingsPage = "main"; selectedMood = null },
                                 onOpenMood = { mood -> selectedMood = mood },
+                                onOpenChannel = { channel -> selectedChannel = channel },
                                 onSearch = { submittedQuery ->
                                     val normalized = submittedQuery.trim()
                                     if (normalized.isNotBlank()) {
@@ -1771,19 +1824,39 @@ fun AeriApp() {
                                         hasSubmittedSearch = true
                                         selectedMood = null
                                         searchResults = emptyList()
+                                        searchChannels = if (suggestionQuery.equals(normalized, ignoreCase = true)) {
+                                            categorizedSuggestions.channels
+                                        } else {
+                                            emptyList()
+                                        }
                                         scope.launch {
                                             isSearching = true
                                             searchStatus = "Searching music…"
                                             try {
-                                                searchResults = if (
-                                                    suggestionQuery.equals(normalized, ignoreCase = true) &&
+                                                val cachedSuggestionMatch = suggestionQuery.equals(normalized, ignoreCase = true) &&
                                                     suggestionTracks.isNotEmpty()
-                                                ) {
-                                                    suggestionTracks
+                                                if (cachedSuggestionMatch) {
+                                                    searchResults = suggestionTracks
+                                                    searchChannels = categorizedSuggestions.channels
                                                 } else {
-                                                    MusicProviderManager.search(normalized).map(::toAeriTrack)
+                                                    coroutineScope {
+                                                        val tracksDef = async {
+                                                            runCatching { MusicProviderManager.search(normalized).map(::toAeriTrack) }
+                                                                .getOrDefault(emptyList())
+                                                        }
+                                                        val catDef = async {
+                                                            runCatching { NewPipeSource.searchCategorized(normalized) }
+                                                                .getOrNull()
+                                                        }
+                                                        val fetchedTracks = tracksDef.await()
+                                                        val fetchedCat = catDef.await()
+                                                        searchResults = fetchedTracks.ifEmpty {
+                                                            fetchedCat?.songs?.map(::toAeriTrack).orEmpty()
+                                                        }
+                                                        searchChannels = fetchedCat?.channels.orEmpty()
+                                                    }
                                                 }
-                                                searchStatus = if (searchResults.isEmpty()) {
+                                                searchStatus = if (searchResults.isEmpty() && searchChannels.isEmpty()) {
                                                     "No music results found. Try another search."
                                                 } else {
                                                     "${searchResults.size} tracks found · tap one to listen"
@@ -1804,6 +1877,7 @@ fun AeriApp() {
                                     query = it
                                     hasSubmittedSearch = false
                                     searchResults = emptyList()
+                                    searchChannels = emptyList()
                                 },
                                 onPlayTrack = { track -> playSeedFromDiscovery(track) },
                                 onDownload = { enqueueDownload(it) },
@@ -1911,6 +1985,7 @@ fun AeriApp() {
                         onSelect = { nextIndex ->
                             showSettings = false
                             showAbout = false
+                            selectedChannel = null
                             if (nextIndex != 1) selectedMood = null
                             if (nextIndex == 3) settingsPage = "main"
                             if (nextIndex == 1 && tab != 1) hasSubmittedSearch = false
@@ -2326,6 +2401,7 @@ private fun DiscoverScreen(
     query: String,
     onQueryChange: (String) -> Unit,
     results: List<AeriTrack>,
+    searchChannels: List<SearchChannelItem>,
     status: String,
     loading: Boolean,
     compactRows: Boolean,
@@ -2338,6 +2414,7 @@ private fun DiscoverScreen(
     bottomPadding: Dp,
     onOpenSettings: () -> Unit,
     onOpenMood: (MochyMoodCategory) -> Unit,
+    onOpenChannel: (SearchChannelItem) -> Unit,
     onSearch: (String) -> Unit,
     onSuggestionPlay: (AeriTrack) -> Unit,
     onPlayTrack: (AeriTrack) -> Unit,
@@ -2506,7 +2583,11 @@ private fun DiscoverScreen(
                             categorizedSuggestions.channels.take(3).forEach { channel ->
                                 Row(
                                     Modifier.fillMaxWidth()
-                                        .clickable { submitSearch(channel.name) }
+                                        .clickable {
+                                            focusManager.clearFocus()
+                                            keyboardController?.hide()
+                                            onOpenChannel(channel)
+                                        }
                                         .padding(horizontal = 14.dp, vertical = 7.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
@@ -2614,25 +2695,90 @@ private fun DiscoverScreen(
                     Text(status, color = MochyColors.TextSecondary, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp))
                 }
             }
-        } else if (results.isNotEmpty() && !showLiveSuggestions) {
-            item(key = "results_count") {
-                Text(status, color = MochyColors.TextSecondary, fontSize = 13.sp)
+        } else if ((results.isNotEmpty() || searchChannels.isNotEmpty()) && !showLiveSuggestions) {
+            if (searchChannels.isNotEmpty()) {
+                item(key = "results_channels_heading") {
+                    Text(
+                        text = "Artists & channels",
+                        color = MochyColors.TextPrimary,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                item(key = "results_channels_shelf") {
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        items(searchChannels, key = { ch -> ch.url.ifBlank { ch.name } }) { channel ->
+                            Surface(
+                                color = MochyColors.Card,
+                                shape = RoundedCornerShape(18.dp),
+                                border = BorderStroke(1.dp, MochyColors.Hairline),
+                                modifier = Modifier
+                                    .width(196.dp)
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .clickable {
+                                        focusManager.clearFocus()
+                                        keyboardController?.hide()
+                                        onOpenChannel(channel)
+                                    }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    ArtworkView(channel.thumbnailUrl, Modifier.size(44.dp), 22.dp, lowMemory = liteMode)
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Text(
+                                                text = channel.name,
+                                                color = MochyColors.TextPrimary,
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false)
+                                            )
+                                            if (channel.verified) {
+                                                Spacer(Modifier.width(3.dp))
+                                                Icon(Icons.Default.Verified, null, tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(12.dp))
+                                            }
+                                        }
+                                        Text(
+                                            text = channel.subscriberText.ifBlank { "Channel" },
+                                            color = MochyColors.TextSecondary,
+                                            fontSize = 11.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
-            items(results, key = { canonicalTrackKey(it.uri) }) { track ->
-                TrackCard(
-                    track = track,
-                    compact = compactRows,
-                    showStats = showStats,
-                    favorite = favoriteKeys.contains(canonicalTrackKey(track.uri)),
-                    lowMemory = liteMode,
-                    onClick = { onPlayTrack(track) },
-                    onPlay = { onPlayTrack(track) },
-                    onDownload = { onDownload(track) },
-                    onFavorite = { onFavorite(track) },
-                    onAddQueue = { onAddQueue(track) },
-                    onPlayNext = { onPlayNext(track) },
-                    onAddToPlaylist = { onAddToPlaylist(track) }
-                )
+            if (results.isNotEmpty()) {
+                item(key = "results_count") {
+                    Text(status, color = MochyColors.TextSecondary, fontSize = 13.sp)
+                }
+                items(results, key = { canonicalTrackKey(it.uri) }) { track ->
+                    TrackCard(
+                        track = track,
+                        compact = compactRows,
+                        showStats = showStats,
+                        favorite = favoriteKeys.contains(canonicalTrackKey(track.uri)),
+                        lowMemory = liteMode,
+                        onClick = { onPlayTrack(track) },
+                        onPlay = { onPlayTrack(track) },
+                        onDownload = { onDownload(track) },
+                        onFavorite = { onFavorite(track) },
+                        onAddQueue = { onAddQueue(track) },
+                        onPlayNext = { onPlayNext(track) },
+                        onAddToPlaylist = { onAddToPlaylist(track) }
+                    )
+                }
             }
         }
     }
@@ -3697,11 +3843,12 @@ private fun FullPlayerScreen(
     onQueue: () -> Unit,
     onVideo: () -> Unit,
     onDescription: () -> Unit,
-    onShare: () -> Unit
+    onShare: () -> Unit,
+    onOpenChannel: (SearchChannelItem) -> Unit
 ) {
     val context = LocalContext.current
-    var showMoreControls by remember { mutableStateOf(false) }
-    var dragDismissOffset by remember { mutableFloatStateOf(0f) }
+    val scope = rememberCoroutineScope()
+    val dragDismissOffset = remember { Animatable(0f) }
 
     // Rich deep tint derived from album art (eliminates harsh dead-black void under controls).
     val atmosphericTint = remember(accentColor) {
@@ -3751,19 +3898,19 @@ private fun FullPlayerScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .graphicsLayer { translationY = dragDismissOffset.coerceAtLeast(0f) }
+            .graphicsLayer { translationY = dragDismissOffset.value.coerceAtLeast(0f) }
             .background(
                 Brush.verticalGradient(
                     colors = listOf(atmosphericTint, bottomTint, Color(0xFF070709))
                 )
             )
     ) {
-        // Subtle full-screen blurred artwork backdrop so the entire player feels cohesive & alive.
+        // Lightweight pre-downsampled artwork backdrop (no heavy RenderEffect blur lag).
         if (track.thumbnailUrl.isNotBlank()) {
             val bgReq = remember(track.thumbnailUrl, lowMemory) {
                 ImageRequest.Builder(context)
                     .data(track.thumbnailUrl)
-                    .size(if (lowMemory) 96 else 180, if (lowMemory) 96 else 180)
+                    .size(56, 56)
                     .crossfade(false)
                     .memoryCachePolicy(CachePolicy.ENABLED)
                     .diskCachePolicy(CachePolicy.ENABLED)
@@ -3776,11 +3923,10 @@ private fun FullPlayerScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
-                        scaleX = 1.2f
-                        scaleY = 1.2f
-                        alpha = if (lowMemory) 0.24f else 0.40f
+                        scaleX = 1.25f
+                        scaleY = 1.25f
+                        alpha = if (lowMemory) 0.22f else 0.34f
                     }
-                    .then(if (lowMemory) Modifier else Modifier.blur(40.dp))
             )
             // Deep atmospheric overlay keeping bottom controls readable & rich.
             Box(
@@ -3789,10 +3935,10 @@ private fun FullPlayerScreen(
                     .background(
                         Brush.verticalGradient(
                             colorStops = arrayOf(
-                                0.0f to atmosphericTint.copy(alpha = 0.55f),
+                                0.0f to atmosphericTint.copy(alpha = 0.52f),
                                 0.45f to atmosphericTint.copy(alpha = 0.72f),
                                 0.80f to bottomTint.copy(alpha = 0.90f),
-                                1.0f to Color(0xF008080B)
+                                1.0f to Color(0xF208080B)
                             )
                         )
                     )
@@ -3812,13 +3958,29 @@ private fun FullPlayerScreen(
                         detectVerticalDragGestures(
                             onVerticalDrag = { change, dragAmount ->
                                 change.consume()
-                                dragDismissOffset = (dragDismissOffset + dragAmount).coerceAtLeast(0f)
+                                val next = (dragDismissOffset.value + dragAmount).coerceAtLeast(0f)
+                                scope.launch { dragDismissOffset.snapTo(next) }
                             },
                             onDragEnd = {
-                                if (dragDismissOffset > 140f) onBack()
-                                dragDismissOffset = 0f
+                                if (dragDismissOffset.value > 140f) {
+                                    onBack()
+                                } else {
+                                    scope.launch {
+                                        dragDismissOffset.animateTo(
+                                            0f,
+                                            spring(dampingRatio = 0.82f, stiffness = 420f)
+                                        )
+                                    }
+                                }
                             },
-                            onDragCancel = { dragDismissOffset = 0f }
+                            onDragCancel = {
+                                scope.launch {
+                                    dragDismissOffset.animateTo(
+                                        0f,
+                                        spring(dampingRatio = 0.82f, stiffness = 420f)
+                                    )
+                                }
+                            }
                         )
                     }
                     .padding(horizontal = 18.dp, vertical = 10.dp),
@@ -3905,6 +4067,13 @@ private fun FullPlayerScreen(
             ) {
                 // Hero Video or Framed Rounded Artwork with crisp shadow & zero text overlap
                 if (videoMode && track.videoUrl.isNotBlank()) {
+                    var videoViewRef by remember { mutableStateOf<PlayerView?>(null) }
+                    DisposableEffect(Unit) {
+                        onDispose {
+                            videoViewRef?.keepScreenOn = false
+                            videoViewRef?.player = null
+                        }
+                    }
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -3914,10 +4083,20 @@ private fun FullPlayerScreen(
                             factory = { viewContext ->
                                 PlayerView(viewContext).apply {
                                     useController = false
+                                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                                    keepScreenOn = true
                                     this.player = player
+                                    videoViewRef = this
                                 }
                             },
-                            update = { it.player = player },
+                            update = { view ->
+                                view.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                                view.keepScreenOn = true
+                                if (view.player !== player) {
+                                    view.player = player
+                                }
+                                videoViewRef = view
+                            },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .aspectRatio(16f / 9f)
@@ -4023,17 +4202,43 @@ private fun FullPlayerScreen(
                                     )
                                 }
                             }
-                            Row(verticalAlignment = Alignment.CenterVertically) {
+                            val canOpenArtistChannel = remember(track.artist, track.uploaderUrl, loading) {
+                                !loading &&
+                                    track.artist.isNotBlank() &&
+                                    !track.artist.equals("On this device", ignoreCase = true) &&
+                                    !track.artist.equals("Unknown artist", ignoreCase = true)
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable(enabled = canOpenArtistChannel) {
+                                        onOpenChannel(
+                                            SearchChannelItem(
+                                                name = track.artist,
+                                                url = track.uploaderUrl,
+                                                thumbnailUrl = track.thumbnailUrl,
+                                                verified = track.uploaderVerified
+                                            )
+                                        )
+                                    }
+                                    .padding(vertical = 2.dp)
+                            ) {
                                 Text(
                                     text = if (loading && statusLine.isNotBlank()) statusLine else track.artist,
                                     fontSize = 15.sp,
-                                    color = Color.White.copy(alpha = 0.74f),
+                                    fontWeight = FontWeight.Medium,
+                                    color = Color.White.copy(alpha = 0.78f),
                                     maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
                                 )
                                 if (track.uploaderVerified && !loading) {
                                     Spacer(Modifier.width(5.dp))
-                                    Icon(Icons.Default.Verified, null, tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(15.dp))
+                                    Icon(Icons.Default.Verified, null, tint = Color.White.copy(alpha = 0.88f), modifier = Modifier.size(15.dp))
+                                }
+                                if (canOpenArtistChannel) {
+                                    Icon(Icons.Default.ChevronRight, "Open channel", tint = Color.White.copy(alpha = 0.56f), modifier = Modifier.size(16.dp))
                                 }
                             }
                         }
@@ -4048,9 +4253,9 @@ private fun FullPlayerScreen(
                         )
                         Spacer(Modifier.width(8.dp))
                         MochyCircleIconButton(
-                            icon = if (showMoreControls) Icons.Default.ExpandMore else Icons.Default.ExpandLess,
-                            contentDescription = "More controls",
-                            onClick = { showMoreControls = !showMoreControls },
+                            icon = Icons.Default.Share,
+                            contentDescription = "Share track",
+                            onClick = onShare,
                             size = 40.dp,
                             containerColor = Color.White.copy(alpha = 0.14f),
                             iconTint = Color.White
@@ -4135,131 +4340,172 @@ private fun FullPlayerScreen(
                         }
                     }
 
-                    // Expandable extra controls panel
-                    AnimatedVisibility(
-                        visible = showMoreControls,
-                        enter = fadeIn(tween(150)) + expandVertically(tween(200)),
-                        exit = fadeOut(tween(120)) + shrinkVertically(tween(180))
+                    // Always-visible player options (no expand button, no duplicate Video or Share)
+                    val formattedUploadDate = remember(track.uploadDate) {
+                        NewPipeSource.formatUploadDate(track.uploadDate)
+                    }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp)
+                            .padding(bottom = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 20.dp)
-                                .padding(bottom = 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        Surface(
+                            color = Color.White.copy(alpha = 0.08f),
+                            shape = RoundedCornerShape(22.dp),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                PlayerActionButton(Icons.Default.Replay10, "-10s", onSeekBack, Modifier.weight(1f))
+                                PlayerActionButton(Icons.Default.Speed, "${playbackSpeed}×", onSpeed, Modifier.weight(1f))
+                                PlayerActionButton(Icons.Default.Forward10, "+10s", onSeekForward, Modifier.weight(1f))
+                                PlayerActionButton(Icons.Default.PlaylistAdd, "Playlist", onAddToPlaylist, Modifier.weight(1f))
+                                PlayerActionButton(Icons.Default.Download, "Save", onDownload, Modifier.weight(1f))
+                            }
+                        }
+
+                        Surface(
+                            color = Color.White.copy(alpha = 0.08f),
+                            shape = RoundedCornerShape(22.dp),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Default.VolumeUp, null, tint = Color.White, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        "Device volume",
+                                        modifier = Modifier.weight(1f),
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = Color.White,
+                                        fontSize = 13.sp
+                                    )
+                                    Text(
+                                        "${(deviceVolume * 100).toInt()}%",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                                        color = Color.White.copy(alpha = 0.72f),
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                }
+                                Slider(
+                                    value = deviceVolume,
+                                    onValueChange = onDeviceVolume,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    colors = SliderDefaults.colors(
+                                        thumbColor = Color.White,
+                                        activeTrackColor = Color.White,
+                                        inactiveTrackColor = Color.White.copy(alpha = 0.22f)
+                                    )
+                                )
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Default.GraphicEq, null, tint = Color.White, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        "Song volume",
+                                        modifier = Modifier.weight(1f),
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = Color.White,
+                                        fontSize = 13.sp
+                                    )
+                                    Text(
+                                        "${(songVolume * 100).toInt()}%",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                                        color = Color.White.copy(alpha = 0.72f),
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                }
+                                Slider(
+                                    value = songVolume,
+                                    onValueChange = onSongVolume,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    colors = SliderDefaults.colors(
+                                        thumbColor = Color.White,
+                                        activeTrackColor = Color.White,
+                                        inactiveTrackColor = Color.White.copy(alpha = 0.22f)
+                                    )
+                                )
+                            }
+                        }
+
+                        if (showStats) {
                             Surface(
                                 color = Color.White.copy(alpha = 0.08f),
                                 shape = RoundedCornerShape(22.dp),
-                                border = BorderStroke(1.dp, MochyColors.Hairline),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        PlayerActionButton(Icons.Default.Replay10, "-10s", onSeekBack, Modifier.weight(1f))
-                                        PlayerActionButton(Icons.Default.Speed, "${playbackSpeed}×", onSpeed, Modifier.weight(1f))
-                                        PlayerActionButton(Icons.Default.Forward10, "+10s", onSeekForward, Modifier.weight(1f))
-                                        PlayerActionButton(Icons.Default.Share, "Share", onShare, Modifier.weight(1f))
+                                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Text(
+                                        "Track details",
+                                        fontSize = 13.sp,
+                                        color = Color.White.copy(alpha = 0.85f),
+                                        fontWeight = FontWeight.SemiBold,
+                                        letterSpacing = 0.2.sp
+                                    )
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                        DetailMetric("Views", formatCount(track.viewCount))
+                                        DetailMetric("Likes", formatCount(track.likeCount))
+                                        DetailMetric("Length", formatDuration(track.durationSeconds))
                                     }
-                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        PlayerActionButton(Icons.Default.PlaylistAdd, "Playlist", onAddToPlaylist, Modifier.weight(1f))
-                                        PlayerActionButton(Icons.Default.Download, "Save", onDownload, Modifier.weight(1f))
-                                        if (canShowVideoToggle) {
-                                            PlayerActionButton(
-                                                Icons.Default.OndemandVideo,
-                                                if (videoMode) "Audio" else "Video",
-                                                onVideo,
-                                                Modifier.weight(1f),
-                                                highlighted = videoMode
-                                            )
-                                        }
+                                    if (formattedUploadDate.isNotBlank()) {
+                                        HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+                                        Text(
+                                            "Uploaded $formattedUploadDate",
+                                            color = Color.White.copy(alpha = 0.70f),
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Medium
+                                        )
                                     }
                                 }
                             }
+                        }
 
+                        if (track.description.isNotBlank()) {
                             Surface(
                                 color = Color.White.copy(alpha = 0.08f),
                                 shape = RoundedCornerShape(22.dp),
-                                border = BorderStroke(1.dp, MochyColors.Hairline),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(Icons.Default.VolumeUp, null, tint = Color.White, modifier = Modifier.size(18.dp))
-                                        Spacer(Modifier.width(8.dp))
-                                        Text("Device volume", modifier = Modifier.weight(1f), fontWeight = FontWeight.Medium, color = Color.White, fontSize = 13.sp)
-                                        Text("${(deviceVolume * 100).toInt()}%", fontSize = 11.sp, color = MochyColors.TextSecondary)
-                                    }
-                                    Slider(
-                                        value = deviceVolume,
-                                        onValueChange = onDeviceVolume,
-                                        modifier = Modifier.fillMaxWidth(),
-                                        colors = SliderDefaults.colors(
-                                            thumbColor = Color.White,
-                                            activeTrackColor = Color.White,
-                                            inactiveTrackColor = Color.White.copy(alpha = 0.2f)
+                                Column(Modifier.padding(16.dp)) {
+                                    Row(
+                                        Modifier.fillMaxWidth().clickable(onClick = onDescription),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            "About this track",
+                                            modifier = Modifier.weight(1f),
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = Color.White,
+                                            fontSize = 14.sp
                                         )
-                                    )
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(Icons.Default.GraphicEq, null, tint = Color.White, modifier = Modifier.size(18.dp))
-                                        Spacer(Modifier.width(8.dp))
-                                        Text("Song volume", modifier = Modifier.weight(1f), fontWeight = FontWeight.Medium, color = Color.White, fontSize = 13.sp)
-                                        Text("${(songVolume * 100).toInt()}%", fontSize = 11.sp, color = MochyColors.TextSecondary)
-                                    }
-                                    Slider(
-                                        value = songVolume,
-                                        onValueChange = onSongVolume,
-                                        modifier = Modifier.fillMaxWidth(),
-                                        colors = SliderDefaults.colors(
-                                            thumbColor = Color.White,
-                                            activeTrackColor = Color.White,
-                                            inactiveTrackColor = Color.White.copy(alpha = 0.2f)
+                                        Icon(
+                                            if (expandedDescription) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                            null,
+                                            tint = Color.White.copy(alpha = 0.72f)
                                         )
-                                    )
-                                }
-                            }
-
-                            if (showStats) {
-                                Surface(
-                                    color = Color.White.copy(alpha = 0.08f),
-                                    shape = RoundedCornerShape(22.dp),
-                                    border = BorderStroke(1.dp, MochyColors.Hairline),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Text("Track details", fontSize = 12.sp, color = MochyColors.TextSecondary, fontWeight = FontWeight.SemiBold)
-                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                            DetailMetric("Views", formatCount(track.viewCount))
-                                            DetailMetric("Likes", formatCount(track.likeCount))
-                                            DetailMetric("Length", formatDuration(track.durationSeconds))
-                                        }
-                                        if (track.uploadDate.isNotBlank()) {
-                                            Text("Uploaded ${track.uploadDate}", color = MochyColors.TextSecondary, fontSize = 12.sp)
-                                        }
                                     }
-                                }
-                            }
-
-                            if (track.description.isNotBlank()) {
-                                Surface(
-                                    color = Color.White.copy(alpha = 0.08f),
-                                    shape = RoundedCornerShape(22.dp),
-                                    border = BorderStroke(1.dp, MochyColors.Hairline),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Column(Modifier.padding(16.dp)) {
-                                        Row(Modifier.fillMaxWidth().clickable(onClick = onDescription), verticalAlignment = Alignment.CenterVertically) {
-                                            Text("About this track", modifier = Modifier.weight(1f), fontWeight = FontWeight.SemiBold, color = Color.White)
-                                            Icon(if (expandedDescription) Icons.Default.ExpandLess else Icons.Default.ExpandMore, null, tint = MochyColors.TextSecondary)
-                                        }
-                                        if (expandedDescription) {
-                                            Spacer(Modifier.height(8.dp))
-                                            Text(
-                                                Html.fromHtml(track.description, Html.FROM_HTML_MODE_COMPACT).toString().trim(),
-                                                color = MochyColors.TextSecondary,
-                                                fontSize = 12.sp
-                                            )
-                                        }
+                                    if (expandedDescription) {
+                                        Spacer(Modifier.height(8.dp))
+                                        Text(
+                                            Html.fromHtml(track.description, Html.FROM_HTML_MODE_COMPACT).toString().trim(),
+                                            color = Color.White.copy(alpha = 0.72f),
+                                            fontSize = 12.sp,
+                                            lineHeight = 18.sp
+                                        )
                                     }
                                 }
                             }
@@ -4479,9 +4725,20 @@ private fun PlayerTimeline(
 
 @Composable
 private fun DetailMetric(label: String, value: String) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(value, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
-        Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
+    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(
+            text = value,
+            color = Color.White,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.Bold,
+            style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum")
+        )
+        Text(
+            text = label,
+            color = Color.White.copy(alpha = 0.65f),
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Medium
+        )
     }
 }
 
@@ -4536,12 +4793,12 @@ private fun LyricsScreen(
     }
 
     Box(modifier = Modifier.fillMaxSize().background(MochyColors.Bg)) {
-        // Full-bleed blurred album artwork background (downsampled for silky low-end smoothness)
+        // Lightweight pre-downsampled artwork background for lag-free lyrics scrolling.
         if (artworkUrl.isNotBlank()) {
             val bgRequest = remember(artworkUrl, lowMemory) {
                 ImageRequest.Builder(context)
                     .data(artworkUrl)
-                    .size(if (lowMemory) 96 else 180, if (lowMemory) 96 else 180)
+                    .size(56, 56)
                     .crossfade(false)
                     .memoryCachePolicy(CachePolicy.ENABLED)
                     .diskCachePolicy(CachePolicy.ENABLED)
@@ -4554,11 +4811,10 @@ private fun LyricsScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
-                        scaleX = 1.15f
-                        scaleY = 1.15f
-                        alpha = if (lowMemory) 0.34f else 0.52f
+                        scaleX = 1.25f
+                        scaleY = 1.25f
+                        alpha = if (lowMemory) 0.26f else 0.42f
                     }
-                    .then(if (lowMemory) Modifier else Modifier.blur(32.dp))
             )
         }
 
