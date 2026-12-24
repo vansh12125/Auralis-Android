@@ -605,7 +605,11 @@ fun AeriApp() {
         while (DecoupledVideoSession.enabled) {
             val p = controller
             val activeVisible = showFullPlayer || showFullscreenVideo
-            val playingNow = activeVisible && (p?.isPlaying == true)
+            val playingNow = if (VideoSettings.pauseOffscreenVideo) {
+                activeVisible && (p?.isPlaying == true)
+            } else {
+                p?.isPlaying == true
+            }
             val posNow = p?.currentPosition ?: positionMsState.longValue
             DecoupledVideoSession.sync(posNow, playbackSpeed, playingNow)
             delay(250L)
@@ -1413,6 +1417,7 @@ fun AeriApp() {
                             text = when {
                                 showAbout -> "About"
                                 settingsPage == "equalizer" -> "Equalizer"
+                                settingsPage == "video" -> "Video & data"
                                 settingsPage == "display" -> "Display"
                                 settingsPage == "offline" -> "Downloads"
                                 else -> "Settings"
@@ -1544,8 +1549,10 @@ fun AeriApp() {
                     inSettingsView -> when (settingsPage) {
                         "main" -> SettingsHub(
                             eqSummary = if (eqState.enabled && eqState.available) "${eqState.presetName} · Active" else "EQ, bass boost & presets",
+                            videoSummary = VideoSettings.summary(DecoupledVideoSession.qualityMode),
                             bottomPadding = bottomClearance,
                             onEqualizer = { settingsPage = "equalizer" },
+                            onVideo = { settingsPage = "video" },
                             onDisplay = { settingsPage = "display" },
                             onDownloads = { settingsPage = "offline" },
                             onAbout = { showSettings = false; showAbout = true }
@@ -1558,6 +1565,29 @@ fun AeriApp() {
                             onBassChange = { EqualizerEngine.setBassStrength(it) },
                             onVirtualizerChange = { EqualizerEngine.setVirtualizerStrength(it) },
                             onReset = { EqualizerEngine.reset() }
+                        )
+                        "video" -> VideoSettingsScreen(
+                            context = context,
+                            liteMode = liteMode,
+                            onApplySettings = {
+                                DecoupledVideoSession.applySettings(
+                                    context,
+                                    controller?.currentPosition ?: 0L,
+                                    liteMode
+                                )
+                            },
+                            onSelectQuality = { mode ->
+                                DecoupledVideoSession.setQuality(
+                                    context,
+                                    mode,
+                                    controller?.currentPosition ?: 0L,
+                                    liteMode
+                                )
+                            },
+                            onClearCache = {
+                                VideoCatalogResolver.clearCache()
+                                localNotice = "Video stream cache cleared."
+                            }
                         )
                         "display" -> DisplaySettingsScreen(
                             compactRows = compactRows,
@@ -1597,8 +1627,10 @@ fun AeriApp() {
                         )
                         else -> SettingsHub(
                             eqSummary = if (eqState.enabled && eqState.available) "${eqState.presetName} · Active" else "EQ, bass boost & presets",
+                            videoSummary = VideoSettings.summary(DecoupledVideoSession.qualityMode),
                             bottomPadding = bottomClearance,
                             onEqualizer = { settingsPage = "equalizer" },
+                            onVideo = { settingsPage = "video" },
                             onDisplay = { settingsPage = "display" },
                             onDownloads = { settingsPage = "offline" },
                             onAbout = { showSettings = false; showAbout = true }
@@ -2890,14 +2922,16 @@ private data class SettingsRowModel(
 @Composable
 private fun SettingsHub(
     eqSummary: String,
+    videoSummary: String,
     bottomPadding: Dp,
     onEqualizer: () -> Unit,
+    onVideo: () -> Unit,
     onDisplay: () -> Unit,
     onDownloads: () -> Unit,
     onAbout: () -> Unit
 ) {
     var searchText by remember { mutableStateOf("") }
-    val rows = remember(eqSummary, onEqualizer, onDisplay, onDownloads, onAbout) {
+    val rows = remember(eqSummary, videoSummary, onEqualizer, onVideo, onDisplay, onDownloads, onAbout) {
         listOf(
             SettingsRowModel(
                 icon = Icons.Default.Equalizer,
@@ -2905,6 +2939,13 @@ private fun SettingsHub(
                 subtitle = eqSummary,
                 keywords = "equalizer eq bass virtualizer sound audio",
                 onClick = onEqualizer
+            ),
+            SettingsRowModel(
+                icon = Icons.Default.OndemandVideo,
+                title = "Video & data",
+                subtitle = videoSummary,
+                keywords = "video data saver quality resolution cellular wifi buffer codec 144p 240p 360p 480p 720p 1080p",
+                onClick = onVideo
             ),
             SettingsRowModel(
                 icon = Icons.Default.Download,
@@ -3804,6 +3845,329 @@ private fun DisplaySettingsScreen(
             }
         }
         Spacer(Modifier.height(24.dp))
+    }
+}
+
+@Composable
+private fun VideoSettingsScreen(
+    context: Context,
+    liteMode: Boolean,
+    onApplySettings: () -> Unit,
+    onSelectQuality: (VideoQualityMode) -> Unit,
+    onClearCache: () -> Unit
+) {
+    var statusRefreshTick by remember { mutableIntStateOf(0) }
+    val dataSaver = VideoSettings.dataSaverMode
+    val cellularCap = VideoSettings.cellularMaxHeight
+    val wifiCap = VideoSettings.wifiMaxHeight
+    val lowDataCodec = VideoSettings.preferLowDataCodec
+    val lowDataBuffer = VideoSettings.lowDataBufferMode
+    val autoLower = VideoSettings.autoLowerOnSlowNetwork
+    val pauseOffscreen = VideoSettings.pauseOffscreenVideo
+    val selectedQuality = DecoupledVideoSession.qualityMode
+
+    LaunchedEffect(statusRefreshTick, liteMode, dataSaver, cellularCap, wifiCap) {
+        VideoSettings.ensureLoaded(context)
+        NetworkVideoPolicy.refresh(context, liteModeOverride = liteMode)
+    }
+
+    val connectionText = remember(statusRefreshTick, dataSaver, cellularCap, wifiCap, liteMode) {
+        NetworkVideoPolicy.connectionSummary
+    }
+    val autoCapHeight = remember(statusRefreshTick, dataSaver, cellularCap, wifiCap, liteMode) {
+        NetworkVideoPolicy.maxHeightPx
+    }
+    val speedLabel = remember(statusRefreshTick, dataSaver, cellularCap, wifiCap, liteMode) {
+        val kbps = NetworkVideoPolicy.estimatedDownKbps
+        when {
+            kbps <= 0 -> null
+            kbps >= 1_000 -> String.format(Locale.US, "%.1f Mbps", kbps / 1000f)
+            else -> "$kbps Kbps"
+        }
+    }
+
+    Column(
+        Modifier.fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text(
+            "Tune video quality, buffering, and Data Saver limits. Audio stays continuous even when video adapts or pauses.",
+            color = MochyColors.TextSecondary,
+            fontSize = 13.sp
+        )
+
+        // Live network summary card
+        Surface(
+            color = MochyColors.Card,
+            shape = RoundedCornerShape(24.dp),
+            border = BorderStroke(1.dp, MochyColors.Hairline),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Box(
+                    Modifier.size(40.dp).clip(CircleShape).background(MochyColors.CardElevated),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (NetworkVideoPolicy.isDataSaverActive) Icons.Default.DataSaverOn else Icons.Default.NetworkCheck,
+                        contentDescription = null,
+                        tint = if (NetworkVideoPolicy.isDataSaverActive) Color(0xFF4ADE80) else MochyColors.TextPrimary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = connectionText,
+                        color = MochyColors.TextPrimary,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 15.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = buildString {
+                            append("Auto cap: ${autoCapHeight}p")
+                            if (speedLabel != null) append(" · Est. $speedLabel")
+                        },
+                        color = MochyColors.TextSecondary,
+                        fontSize = 12.sp
+                    )
+                }
+                IconButton(onClick = { statusRefreshTick++ }) {
+                    Icon(
+                        imageVector = Icons.Default.Refresh,
+                        contentDescription = "Refresh network status",
+                        tint = MochyColors.TextSecondary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+        }
+
+        // Data Saver & optimization card
+        Surface(
+            color = MochyColors.Card,
+            shape = RoundedCornerShape(24.dp),
+            border = BorderStroke(1.dp, MochyColors.Hairline),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                PreferenceSwitch(
+                    title = "Data Saver mode",
+                    subtitle = "Caps mobile video to 240p and Wi-Fi to 360p, cuts buffer-ahead, and prefers compact streams.",
+                    checked = dataSaver,
+                    onCheckedChange = { enabled ->
+                        VideoSettings.setDataSaver(context, enabled)
+                        NetworkVideoPolicy.refresh(context, liteModeOverride = liteMode)
+                        statusRefreshTick++
+                        onApplySettings()
+                    }
+                )
+                HorizontalDivider(color = MochyColors.Hairline)
+                PreferenceSwitch(
+                    title = "Low-data codec priority",
+                    subtitle = if (dataSaver) {
+                        "Active automatically while Data Saver mode is on."
+                    } else {
+                        "Prefer compact WebM/VP9/AV1 and lower-bitrate streams."
+                    },
+                    checked = dataSaver || lowDataCodec,
+                    onCheckedChange = { enabled ->
+                        if (!dataSaver) {
+                            VideoSettings.setPreferLowDataCodecMode(context, enabled)
+                            statusRefreshTick++
+                            onApplySettings()
+                        }
+                    }
+                )
+                HorizontalDivider(color = MochyColors.Hairline)
+                PreferenceSwitch(
+                    title = "Compact buffering",
+                    subtitle = if (dataSaver) {
+                        "Active automatically while Data Saver mode is on."
+                    } else {
+                        "Starts faster and buffers less ahead to save data when skipping."
+                    },
+                    checked = dataSaver || lowDataBuffer,
+                    onCheckedChange = { enabled ->
+                        if (!dataSaver) {
+                            VideoSettings.setLowDataBuffer(context, enabled)
+                            statusRefreshTick++
+                            onApplySettings()
+                        }
+                    }
+                )
+            }
+        }
+
+        // Quality & caps card
+        Surface(
+            color = MochyColors.Card,
+            shape = RoundedCornerShape(24.dp),
+            border = BorderStroke(1.dp, MochyColors.Hairline),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                VideoQualityChipGroup(
+                    title = "Default video quality",
+                    subtitle = "Auto adapts to network speed, Data Saver, and your resolution caps.",
+                    options = VideoQualityMode.entries.map { it.label },
+                    selectedIndex = VideoQualityMode.entries.indexOf(selectedQuality).coerceAtLeast(0),
+                    onSelect = { idx ->
+                        val mode = VideoQualityMode.entries.getOrNull(idx) ?: return@VideoQualityChipGroup
+                        onSelectQuality(mode)
+                        statusRefreshTick++
+                    }
+                )
+                HorizontalDivider(color = MochyColors.Hairline)
+                val mobileCaps = listOf(144, 240, 360, 480, 720, 1080)
+                VideoQualityChipGroup(
+                    title = "Mobile data max quality",
+                    subtitle = if (dataSaver) {
+                        "Limited to 240p max while Data Saver is enabled."
+                    } else {
+                        "Upper limit for Auto quality on cellular or metered networks."
+                    },
+                    options = mobileCaps.map { "${it}p" },
+                    selectedIndex = mobileCaps.indexOf(cellularCap).coerceAtLeast(0),
+                    onSelect = { idx ->
+                        val height = mobileCaps.getOrNull(idx) ?: return@VideoQualityChipGroup
+                        VideoSettings.setCellularCap(context, height)
+                        NetworkVideoPolicy.refresh(context, liteModeOverride = liteMode)
+                        statusRefreshTick++
+                        onApplySettings()
+                    }
+                )
+                HorizontalDivider(color = MochyColors.Hairline)
+                val wifiCaps = listOf(360, 480, 720, 1080)
+                VideoQualityChipGroup(
+                    title = "Wi-Fi max quality",
+                    subtitle = if (dataSaver) {
+                        "Limited to 360p max while Data Saver is enabled."
+                    } else {
+                        "Upper limit for Auto quality on Wi-Fi and unmetered networks."
+                    },
+                    options = wifiCaps.map { "${it}p" },
+                    selectedIndex = wifiCaps.indexOf(wifiCap).coerceAtLeast(0),
+                    onSelect = { idx ->
+                        val height = wifiCaps.getOrNull(idx) ?: return@VideoQualityChipGroup
+                        VideoSettings.setWifiCap(context, height)
+                        NetworkVideoPolicy.refresh(context, liteModeOverride = liteMode)
+                        statusRefreshTick++
+                        onApplySettings()
+                    }
+                )
+            }
+        }
+
+        // Playback & cache card
+        Surface(
+            color = MochyColors.Card,
+            shape = RoundedCornerShape(24.dp),
+            border = BorderStroke(1.dp, MochyColors.Hairline),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                PreferenceSwitch(
+                    title = "Auto-lower on slow speed",
+                    subtitle = "Steps down toward 144p when playback stalls so video catches up smoothly.",
+                    checked = autoLower,
+                    onCheckedChange = { enabled ->
+                        VideoSettings.setAutoLowerSlowNetwork(context, enabled)
+                        statusRefreshTick++
+                    }
+                )
+                HorizontalDivider(color = MochyColors.Hairline)
+                PreferenceSwitch(
+                    title = "Pause video off-screen",
+                    subtitle = "Stops video bandwidth when the player is minimized while audio keeps playing.",
+                    checked = pauseOffscreen,
+                    onCheckedChange = { enabled ->
+                        VideoSettings.setPauseOffscreen(context, enabled)
+                        statusRefreshTick++
+                    }
+                )
+                HorizontalDivider(color = MochyColors.Hairline)
+                Row(
+                    Modifier.fillMaxWidth()
+                        .clickable { onClearCache() }
+                        .padding(vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            "Clear video stream cache",
+                            fontWeight = FontWeight.SemiBold,
+                            color = MochyColors.TextPrimary,
+                            fontSize = 15.sp
+                        )
+                        Text(
+                            "Removes cached stream URLs so the next play resolves fresh qualities.",
+                            color = MochyColors.TextSecondary,
+                            fontSize = 12.sp
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Icon(
+                        imageVector = Icons.Default.DeleteOutline,
+                        contentDescription = "Clear video stream cache",
+                        tint = MochyColors.TextSecondary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(24.dp))
+    }
+}
+
+@Composable
+private fun VideoQualityChipGroup(
+    title: String,
+    subtitle: String,
+    options: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, fontWeight = FontWeight.SemiBold, color = MochyColors.TextPrimary, fontSize = 15.sp)
+            Text(subtitle, color = MochyColors.TextSecondary, fontSize = 12.sp)
+        }
+        LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = PaddingValues(vertical = 2.dp)
+        ) {
+            itemsIndexed(options) { index, label ->
+                val selected = index == selectedIndex
+                Surface(
+                    color = if (selected) MochyColors.TextPrimary else MochyColors.CardElevated,
+                    shape = RoundedCornerShape(50),
+                    border = BorderStroke(
+                        1.dp,
+                        if (selected) MochyColors.TextPrimary else MochyColors.Hairline
+                    ),
+                    modifier = Modifier.clickable { onSelect(index) }
+                ) {
+                    Text(
+                        text = label,
+                        color = if (selected) MochyColors.LightPillText else MochyColors.TextPrimary,
+                        fontSize = 13.sp,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                    )
+                }
+            }
+        }
     }
 }
 

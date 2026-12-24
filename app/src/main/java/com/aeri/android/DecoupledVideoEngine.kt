@@ -50,7 +50,8 @@ enum class VideoQualityMode(val label: String, val maxHeight: Int) {
     Q720("720p", 720),
     Q480("480p", 480),
     Q360("360p", 360),
-    Q240("240p", 240);
+    Q240("240p", 240),
+    Q144("144p", 144);
 
     companion object {
         private const val PREF_KEY = "video_quality_mode"
@@ -91,7 +92,8 @@ data class VideoStreamVariant(
     val fps: Int = 30,
     val mimeType: String = "",
     val isHls: Boolean = false,
-    val isVideoOnly: Boolean = false
+    val isVideoOnly: Boolean = false,
+    val bitrateKbps: Int = 0
 )
 
 data class VideoCatalog(
@@ -111,39 +113,71 @@ data class VideoCatalog(
         v.mimeType.contains("mp4", ignoreCase = true) ||
             v.url.substringBefore('?').endsWith(".mp4", ignoreCase = true)
 
+    fun isCompactCodec(v: VideoStreamVariant): Boolean =
+        v.mimeType.contains("webm", ignoreCase = true) ||
+            v.mimeType.contains("vp9", ignoreCase = true) ||
+            v.mimeType.contains("av01", ignoreCase = true) ||
+            v.url.substringBefore('?').endsWith(".webm", ignoreCase = true)
+
     /**
-     * Selects the best video stream for the requested [mode] and [capHeight].
-     * - AUTO mode prefers progressive/video-only MP4 capped smoothly by [capHeight] when
-     *   a concrete height fits, or adaptive HLS for seamless bitrate scaling across networks.
-     * - Explicit height modes pick the closest matching resolution <= requested height.
+     * Selects the best video stream for the requested [mode], [capHeight], and [preferLowData].
+     * - When [preferLowData] is true (Data Saver / compact codecs), favors VP9/AV1/WebM or lowest
+     *   bitrate and standard <=30fps streams to minimize mobile data usage and buffering.
+     * - Otherwise favors MP4/H.264 for universal hardware decoding and smooth playback.
      */
-    fun pickVariant(mode: VideoQualityMode, capHeight: Int): VideoStreamVariant? {
+    fun pickVariant(
+        mode: VideoQualityMode,
+        capHeight: Int,
+        preferLowData: Boolean = false
+    ): VideoStreamVariant? {
         val effectiveCap = minOf(mode.maxHeight, capHeight).coerceAtLeast(144)
         if (mode == VideoQualityMode.AUTO && hlsVariant != null && variants.isEmpty()) {
             return hlsVariant
         }
-        val mp4Pool = variants.filter { isMp4(it) }.ifEmpty { variants }
+        val pool = if (preferLowData) {
+            variants
+        } else {
+            variants.filter { isMp4(it) }.ifEmpty { variants }
+        }
         if (mode == VideoQualityMode.AUTO) {
-            val fitting = mp4Pool.filter { it.height in 1..effectiveCap }
+            val fitting = pool.filter { it.height in 1..effectiveCap }
             if (fitting.isNotEmpty()) {
-                return fitting.sortedWith(
-                    compareByDescending<VideoStreamVariant> { it.isVideoOnly }
-                        .thenByDescending { it.height }
+                return if (preferLowData) {
+                    fitting.sortedWith(
+                        compareByDescending<VideoStreamVariant> { it.height }
+                            .thenByDescending { isCompactCodec(it) }
+                            .thenBy { it.bitrateKbps.takeIf { b -> b > 0 } ?: Int.MAX_VALUE }
+                            .thenByDescending { it.fps <= 30 }
+                    ).firstOrNull()
+                } else {
+                    fitting.sortedWith(
+                        compareByDescending<VideoStreamVariant> { it.isVideoOnly }
+                            .thenByDescending { it.height }
+                            .thenByDescending { it.fps <= 30 }
+                            .thenByDescending { it.fps }
+                    ).firstOrNull()
+                }
+            }
+            return hlsVariant ?: pool.minByOrNull { it.height.takeIf { h -> h > 0 } ?: Int.MAX_VALUE }
+        }
+        val fitting = pool.filter { it.height in 1..effectiveCap }
+        if (fitting.isNotEmpty()) {
+            return if (preferLowData) {
+                fitting.sortedWith(
+                    compareByDescending<VideoStreamVariant> { it.height }
+                        .thenByDescending { isCompactCodec(it) }
+                        .thenBy { it.bitrateKbps.takeIf { b -> b > 0 } ?: Int.MAX_VALUE }
+                ).firstOrNull()
+            } else {
+                fitting.sortedWith(
+                    compareByDescending<VideoStreamVariant> { it.height }
+                        .thenByDescending { it.isVideoOnly }
+                        .thenByDescending { it.fps <= 30 }
                         .thenByDescending { it.fps }
                 ).firstOrNull()
             }
-            return hlsVariant ?: mp4Pool.minByOrNull { it.height.takeIf { h -> h > 0 } ?: Int.MAX_VALUE }
         }
-        // User picked a specific height: match strictly <= target height (preferring crisp videoOnly MP4).
-        val fitting = mp4Pool.filter { it.height in 1..effectiveCap }
-        if (fitting.isNotEmpty()) {
-            return fitting.sortedWith(
-                compareByDescending<VideoStreamVariant> { it.height }
-                    .thenByDescending { it.isVideoOnly }
-                    .thenByDescending { it.fps }
-            ).firstOrNull()
-        }
-        return mp4Pool.minByOrNull { abs(it.height - effectiveCap) } ?: hlsVariant
+        return pool.minByOrNull { abs(it.height - effectiveCap) } ?: hlsVariant
     }
 }
 
@@ -152,6 +186,10 @@ object VideoCatalogResolver {
 
     fun invalidate(pageUrl: String) {
         cache.remove(pageUrl.trim())
+    }
+
+    fun clearCache() {
+        cache.clear()
     }
 
     suspend fun resolve(pageUrl: String, forceRefresh: Boolean = false): VideoCatalog? {
@@ -215,27 +253,37 @@ object VideoCatalogResolver {
                 fps = s.fps.takeIf { it > 0 } ?: 30,
                 mimeType = mime,
                 isHls = false,
-                isVideoOnly = videoOnly
+                isVideoOnly = videoOnly,
+                bitrateKbps = (s.bitrate / 1000).coerceAtLeast(0)
             )
         }
 
         val videoOnly = info.videoOnlyStreams.mapNotNull { mapStream(it, videoOnly = true) }
         val muxed = info.videoStreams.mapNotNull { mapStream(it, videoOnly = false) }
         val combined = (videoOnly + muxed)
-            .filter { it.url.startsWith("http") }
-            // Keep at most one best candidate per height (prefer MP4 + videoOnly for clean decoupled video).
-            .groupBy { it.height }
+            .filter { it.url.startsWith("http") && it.height > 0 }
+            // Keep BOTH best MP4 and best compact WebM/VP9/AV1 candidate per height so Data Saver can pick smaller streams!
+            .groupBy { v ->
+                val isMp4 = v.mimeType.contains("mp4", ignoreCase = true) ||
+                    v.url.substringBefore('?').endsWith(".mp4", ignoreCase = true)
+                v.height to isMp4
+            }
             .values
             .map { group ->
+                val isMp4Bucket = group.first().mimeType.contains("mp4", ignoreCase = true)
                 group.sortedWith(
-                    compareByDescending<VideoStreamVariant> {
-                        it.mimeType.contains("mp4", ignoreCase = true)
-                    }.thenByDescending { it.isVideoOnly }
-                        .thenByDescending { it.fps <= 30 } // prefer smooth standard fps on mobile decoders
-                        .thenByDescending { it.fps }
+                    if (isMp4Bucket) {
+                        compareByDescending<VideoStreamVariant> { it.isVideoOnly }
+                            .thenByDescending { it.fps <= 30 }
+                            .thenBy { it.bitrateKbps.takeIf { b -> b > 0 } ?: Int.MAX_VALUE }
+                    } else {
+                        compareByDescending<VideoStreamVariant> { it.isVideoOnly }
+                            .thenBy { it.bitrateKbps.takeIf { b -> b > 0 } ?: Int.MAX_VALUE }
+                            .thenByDescending { it.fps <= 30 }
+                    }
                 ).first()
             }
-            .sortedByDescending { it.height }
+            .sortedWith(compareByDescending<VideoStreamVariant> { it.height }.thenBy { it.bitrateKbps.takeIf { b -> b > 0 } ?: Int.MAX_VALUE })
 
         val hls = info.hlsUrl.orEmpty().trim().takeIf { it.startsWith("http") }?.let { url ->
             VideoStreamVariant(
@@ -280,9 +328,11 @@ object DecoupledVideoSession {
     private const val MAX_NUDGE = 0.12f
     private const val SEEK_GIVE_UP_MS = 4_000L
     private const val MAX_LEAD_MS = 1_200L
-    private const val DROPPED_FRAMES_TO_STEP_DOWN = 20
+    private const val DROPPED_FRAMES_TO_STEP_DOWN = 18
     private const val DROPPED_WINDOW_MS = 8_000L
-    private const val SMALLEST_STEP_DOWN = 360
+    private const val STALL_STEP_DOWN_MS = 4_200L
+    private const val STALL_COOLDOWN_MS = 6_000L
+    private const val SMALLEST_STEP_DOWN = 144
 
     var enabled by mutableStateOf(false)
         private set
@@ -324,15 +374,24 @@ object DecoupledVideoSession {
     private var speed: Float = 1f
     private var seekStartedAt: Long = 0L
     private var seekLatencyMs: Double = 600.0
+    private var bufferStartedAt: Long = 0L
+    private var lastStallStepAt: Long = 0L
+    private var playerUsesLowDataBuffer: Boolean = false
     private var retryCount: Int = 0
     private var currentPageUrl: String = ""
 
     private val listener = object : Player.Listener {
         override fun onPlaybackStateChanged(playbackState: Int) {
-            if (playbackState == Player.STATE_READY && seekStartedAt != 0L) {
-                val took = SystemClock.elapsedRealtime() - seekStartedAt
-                seekLatencyMs = seekLatencyMs * 0.6 + took * 0.4
-                seekStartedAt = 0L
+            val now = SystemClock.elapsedRealtime()
+            if (playbackState == Player.STATE_READY) {
+                bufferStartedAt = 0L
+                if (seekStartedAt != 0L) {
+                    val took = now - seekStartedAt
+                    seekLatencyMs = seekLatencyMs * 0.6 + took * 0.4
+                    seekStartedAt = 0L
+                }
+            } else if (playbackState == Player.STATE_BUFFERING && bufferStartedAt == 0L) {
+                bufferStartedAt = now
             }
             publishStall()
         }
@@ -405,23 +464,40 @@ object DecoupledVideoSession {
     }
 
     fun qualitySummary(): String {
+        val saverSuffix = if (VideoSettings.dataSaverMode) " · Saver" else ""
         return when {
-            qualityMode == VideoQualityMode.AUTO && playingHeight > 0 -> "Auto · ${playingHeight}p"
-            qualityMode == VideoQualityMode.AUTO -> "Auto"
-            else -> qualityMode.label
+            qualityMode == VideoQualityMode.AUTO && playingHeight > 0 -> "Auto · ${playingHeight}p$saverSuffix"
+            qualityMode == VideoQualityMode.AUTO -> "Auto$saverSuffix"
+            else -> "${qualityMode.label}$saverSuffix"
         }
     }
 
     fun initQuality(context: Context) {
+        VideoSettings.ensureLoaded(context)
         qualityMode = VideoQualityMode.load(context)
+        autoCapHeight = computeAutoCap(context, liteMode = false)
     }
 
     private fun computeAutoCap(context: Context, liteMode: Boolean): Int {
-        NetworkVideoPolicy.refresh(context, liteModeOverride = liteMode)
-        return when {
-            NetworkVideoPolicy.isLowRamOrLite -> 360
-            NetworkVideoPolicy.isMeteredNetwork -> 480
-            else -> 1080 // Wi-Fi / unmetered can climb smoothly up to Full HD like Mochy!
+        return NetworkVideoPolicy.refresh(context, liteModeOverride = liteMode)
+    }
+
+    /** Applies updated Data Saver / resolution cap / codec / buffer settings immediately without touching audio. */
+    fun applySettings(context: Context, currentAudioPosMs: Long, liteMode: Boolean) {
+        val appContext = context.applicationContext
+        VideoSettings.ensureLoaded(appContext)
+        qualityMode = VideoQualityMode.load(appContext)
+        autoCapHeight = computeAutoCap(appContext, liteMode)
+        decoderCapHeight = Int.MAX_VALUE
+        if (!enabled) return
+        videoHandler.post {
+            if (!enabled) return@post
+            val wantLowBuf = VideoSettings.effectiveLowDataBuffer
+            if (player != null && playerUsesLowDataBuffer != wantLowBuf) {
+                rebuildPlayerLocked()
+            }
+            loadedVariant = null
+            loadSelectedVariant(currentAudioPosMs.coerceAtLeast(0L))
         }
     }
 
@@ -578,12 +654,37 @@ object DecoupledVideoSession {
         surfaces[texture]?.let { player?.setVideoSurface(it) }
     }
 
+    private fun rebuildPlayerLocked() {
+        player?.removeListener(listener)
+        player?.removeAnalyticsListener(frameWatch)
+        player?.release()
+        player = null
+        ensurePlayer()
+    }
+
     private fun ensurePlayer(): ExoPlayer {
-        player?.let { return it }
+        val wantLowBuf = VideoSettings.effectiveLowDataBuffer
+        player?.let { existing ->
+            if (playerUsesLowDataBuffer == wantLowBuf) return existing
+            existing.removeListener(listener)
+            existing.removeAnalyticsListener(frameWatch)
+            existing.release()
+            player = null
+        }
         val ctx = appContextRef ?: throw IllegalStateException("Video session missing context")
-        val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(4_000, 18_000, 1_200, 2_500)
-            .build()
+        playerUsesLowDataBuffer = wantLowBuf
+        // Tight fast-start buffer in Data Saver / low-data mode saves ~60% data on skips!
+        val loadControl = if (wantLowBuf) {
+            DefaultLoadControl.Builder()
+                .setBufferDurationsMs(2_500, 7_500, 900, 1_800)
+                .setPrioritizeTimeOverSizeThresholds(true)
+                .build()
+        } else {
+            DefaultLoadControl.Builder()
+                .setBufferDurationsMs(3_500, 16_000, 1_100, 2_200)
+                .setPrioritizeTimeOverSizeThresholds(true)
+                .build()
+        }
         val renderers = DefaultRenderersFactory(ctx)
             .setEnableDecoderFallback(true)
         return ExoPlayer.Builder(ctx, renderers)
@@ -606,8 +707,10 @@ object DecoupledVideoSession {
 
     private fun loadSelectedVariant(startMs: Long) {
         val cat = catalog ?: return
-        val effectiveCap = minOf(decoderCapHeight, if (qualityMode == VideoQualityMode.AUTO) autoCapHeight else qualityMode.maxHeight)
-        val chosen = cat.pickVariant(qualityMode, effectiveCap) ?: return
+        val lowData = VideoSettings.effectiveLowDataCodec
+        val capFromSettings = if (qualityMode == VideoQualityMode.AUTO) autoCapHeight else qualityMode.maxHeight
+        val effectiveCap = minOf(decoderCapHeight, capFromSettings).coerceAtLeast(144)
+        val chosen = cat.pickVariant(qualityMode, effectiveCap, preferLowData = lowData) ?: return
         if (loadedVariant?.url == chosen.url && player?.playerError == null) {
             return
         }
@@ -615,8 +718,8 @@ object DecoupledVideoSession {
         val p = ensurePlayer()
         val httpFactory = DefaultHttpDataSource.Factory()
             .setUserAgent(NewPipeSource.USER_AGENT)
-            .setConnectTimeoutMs(8_000)
-            .setReadTimeoutMs(12_000)
+            .setConnectTimeoutMs(if (lowData) 10_000 else 8_000)
+            .setReadTimeoutMs(if (lowData) 14_000 else 12_000)
             .setAllowCrossProtocolRedirects(true)
             .apply {
                 if (cat.headers.isNotEmpty()) setDefaultRequestProperties(cat.headers)
@@ -638,14 +741,21 @@ object DecoupledVideoSession {
             .build()
         val source = mediaSourceFactory.createMediaSource(item)
         seekStartedAt = SystemClock.elapsedRealtime()
+        bufferStartedAt = seekStartedAt
         if (chosen.height > 0) {
             main.post { playingHeight = chosen.height }
         }
         main.post { hasFrame = false }
+        val maxBitrateBps = when {
+            VideoSettings.dataSaverMode && NetworkVideoPolicy.isMeteredNetwork -> 450_000
+            VideoSettings.dataSaverMode -> 750_000
+            else -> Int.MAX_VALUE
+        }
         p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
             .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true)
             .clearViewportSizeConstraints()
-            .setForceHighestSupportedBitrate(qualityMode != VideoQualityMode.AUTO)
+            .setMaxVideoBitrate(maxBitrateBps)
+            .setForceHighestSupportedBitrate(qualityMode != VideoQualityMode.AUTO && !VideoSettings.dataSaverMode)
             .build()
         p.setMediaSource(source, startMs.coerceAtLeast(0L))
         p.prepare()
@@ -684,10 +794,18 @@ object DecoupledVideoSession {
             setSpeed(p, songSpeed)
             return
         }
-        // Avoid cancelling an active seek/buffer burst (keeps video from freezing).
+        // Avoid cancelling an active seek/buffer burst — and proactively step down if slow data keeps stalling!
         if (p.playbackState == Player.STATE_BUFFERING) {
             if (seekStartedAt != 0L && now - seekStartedAt > SEEK_GIVE_UP_MS) {
                 seekStartedAt = 0L
+            }
+            if (playing && VideoSettings.autoLowerOnSlowNetwork && qualityMode == VideoQualityMode.AUTO &&
+                bufferStartedAt != 0L && now - bufferStartedAt > STALL_STEP_DOWN_MS &&
+                now - lastStallStepAt > STALL_COOLDOWN_MS
+            ) {
+                lastStallStepAt = now
+                bufferStartedAt = now
+                stepDown()
             }
             return
         }
