@@ -113,31 +113,6 @@ Feature availability depends on the source stream and Android device. Stream for
 
 For previous versions and release notes, visit the **[Auralis Releases page](https://github.com/vansh12125/Auralis-Android/releases)**.
 
-## Add screenshots to this README
-
-You can add screenshots directly from your phone. No image hosting service is needed.
-
-1. Open Auralis on your Android device and navigate to the screen you want to show.
-2. Take a screenshot. Use clean sample content and hide personal information, notifications, account details, and private playlists.
-3. On GitHub, open the repository's **docs** folder, then open **screenshots**. If the folder is not present, create it.
-4. Choose **Add file → Upload files**, select your screenshots, and commit the upload to the `main` branch.
-5. Use the exact filenames below. The README gallery references these paths.
-
-| Filename | What to capture |
-|---|---|
-| `home.png` | Home / Discover screen showing the app layout and music shelves |
-| `search.png` | Search results showing songs and channel suggestions |
-| `audio-player.png` | Full-screen audio player with artwork, controls, and Lyrics / Queue / EQ dock |
-| `video-player.png` | Full-screen video player in landscape, ideally showing the 16:9 / Fill control |
-| `lyrics.png` | Synced lyrics view while a track is playing |
-| `video-data-settings.png` | Video & data page showing Data Saver, quality limits, and connection information |
-| `queue-playlists.png` | Queue or playlist screen showing track management |
-| `channel-page.png` | A channel page showing channel details, songs, and videos |
-
-After uploading the images, edit this README and remove the HTML comment markers around the screenshot gallery in the **Screenshots** section. GitHub will then render the images in the README.
-
-**Screenshot tips:** use the same device resolution for all images, capture the actual app UI (not mockups), keep the status bar tidy, and prefer PNG. Portrait screenshots work best for Home, Search, Player, Lyrics, Settings, and Channel pages. Use a landscape screenshot for the video player.
-
 ## Build from source
 
 ### Requirements
