@@ -2559,7 +2559,7 @@ private fun DiscoverScreen(
         suggestions.isNotEmpty()
     var searchFilter by remember { mutableStateOf(0) } // 0 All, 1 Songs, 2 Videos, 3 Channels
     val isMusicTrack: (AeriTrack) -> Boolean = remember {
-        { t ->
+        { t: AeriTrack ->
             val serviceId = when {
                 t.uri.startsWith("online:1:") -> 1
                 t.uri.startsWith("online:2:") -> 2
@@ -2998,7 +2998,7 @@ private fun DiscoverScreen(
                     2 -> results
                     else -> prioritizedMusic
                 }
-                val secondaryList = if (searchFilter == 0) otherResults else emptyList()
+                val secondaryList: List<AeriTrack> = if (searchFilter == 0) otherResults else emptyList()
 
                 if (searchFilter == 0 && primaryList.isNotEmpty()) {
                     item(key = "results_music_heading") {
@@ -4533,7 +4533,6 @@ private fun FullPlayerScreen(
         val scrollDim = (scrollState.value / 700f).coerceIn(0f, 0.34f)
         val vStalled = videoMode && (DecoupledVideoSession.loading || (DecoupledVideoSession.isStalled && playing))
         val vError = if (videoMode) DecoupledVideoSession.errorMessage else ""
-        val vHasFrame = if (videoMode) DecoupledVideoSession.hasFrame else false
         val vAspect = if (videoMode) DecoupledVideoSession.aspectRatio.coerceIn(0.45f, 2.4f) else 16f / 9f
 
         // Layer 1: TRUE full-screen 9:16 edge-to-edge background (top to bottom) for BOTH Video & Audio!
@@ -5669,7 +5668,7 @@ private fun LyricsScreen(
     var isLocalScrub by remember { mutableStateOf(false) }
     var scrubFrac by remember { mutableFloatStateOf(0f) }
 
-    val parsedFallback = remember(lyrics) {
+    val parsedFallback: List<TimedLyric> = remember(lyrics) {
         if (timedLyrics.isEmpty() && lyrics.contains('[')) LyricParser.parseSyncedLyrics(lyrics) else emptyList()
     }
     val displayTimed = if (timedLyrics.isNotEmpty()) timedLyrics else parsedFallback

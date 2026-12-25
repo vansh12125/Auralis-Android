@@ -674,8 +674,8 @@ object LyricsEngine {
                     .trim()
                 if (text.isBlank()) continue
                 val syllabusArr = obj.optJSONArray("syllabus")
-                val words = if (syllabusArr != null && syllabusArr.length() > 0) {
-                    buildList {
+                val words: List<TimedWord> = if (syllabusArr != null && syllabusArr.length() > 0) {
+                    buildList<TimedWord> {
                         for (j in 0 until syllabusArr.length()) {
                             val wObj = syllabusArr.optJSONObject(j) ?: continue
                             val wStart = wObj.optLong("time", timeMs).coerceAtLeast(0L)
@@ -686,7 +686,9 @@ object LyricsEngine {
                             }
                         }
                     }
-                } else emptyList()
+                } else {
+                    emptyList()
+                }
                 val endMs = when {
                     durationMs > 0L -> timeMs + durationMs
                     words.isNotEmpty() -> words.last().endMs.coerceAtLeast(timeMs)
@@ -847,7 +849,7 @@ object LyricsEngine {
             val timeMs = parseTtmlTimeMs(match.groupValues[1]) ?: continue
             val pEndMs = parseTtmlTimeMs(match.groupValues[2]) ?: 0L
             val innerHtml = match.groupValues[3]
-            val words = buildList {
+            val words: List<TimedWord> = buildList<TimedWord> {
                 for (span in ttmlSpanRegex.findAll(innerHtml)) {
                     val ws = parseTtmlTimeMs(span.groupValues[1]) ?: continue
                     val we = parseTtmlTimeMs(span.groupValues[2]) ?: ws
@@ -1246,7 +1248,7 @@ object LyricsEngine {
 
             root.put(key, entry)
             if (root.length() > MAX_DISK_ENTRIES) {
-                val keys = buildList {
+                val keys = buildList<Pair<String, Long>> {
                     val it = root.keys()
                     while (it.hasNext()) {
                         val k = it.next()
@@ -1264,14 +1266,14 @@ object LyricsEngine {
         val root = JSONObject(prefs.getString(KEY_CACHE_MAP, "{}") ?: "{}")
         val entry = root.optJSONObject(key) ?: return null
         val arr = entry.optJSONArray("timed") ?: JSONArray()
-        val timed = buildList {
+        val timed = buildList<TimedLyric> {
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
                 val text = obj.optString("s")
                 if (text.isBlank()) continue
                 val wArr = obj.optJSONArray("w")
-                val words = if (wArr != null && wArr.length() > 0) {
-                    buildList {
+                val words: List<TimedWord> = if (wArr != null && wArr.length() > 0) {
+                    buildList<TimedWord> {
                         for (j in 0 until wArr.length()) {
                             val wObj = wArr.optJSONObject(j) ?: continue
                             val wt = wObj.optString("w")
@@ -1280,7 +1282,9 @@ object LyricsEngine {
                             }
                         }
                     }
-                } else emptyList()
+                } else {
+                    emptyList()
+                }
                 add(TimedLyric(obj.optLong("t", 0L), text, words = words, endTimeMs = obj.optLong("e", 0L)))
             }
         }
