@@ -6072,7 +6072,7 @@ private fun LyricsScreen(
                 }
 
                 // Bottom fade & toggleable player controls overlay matching 0:00–0:03 of the recording!
-                AnimatedVisibility(
+                androidx.compose.animation.AnimatedVisibility(
                     visible = showControls && !showEditor,
                     enter = fadeIn(tween(200)) + expandVertically(tween(220), expandFrom = Alignment.Bottom),
                     exit = fadeOut(tween(180)) + shrinkVertically(tween(200), shrinkTowards = Alignment.Bottom),
