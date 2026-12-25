@@ -122,7 +122,11 @@ object LyricsEngine {
         "(?i)^[\\[(](?:music|applause|laughter|cheering|singing|instrumental|silence|intro|outro|beats?|vocalizing|humming)[\\])]$"
     )
     private val ttmlLineRegex = Regex(
-        "<p[^>]*begin=\"([^\"]+)\"[^>]*>(.*?)</p>",
+        "<p[^>]*begin=\"([^\"]+)\"[^>]*?(?:end=\"([^\"]+)\"[^>]*)?>(.*?)</p>",
+        setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+    )
+    private val ttmlSpanRegex = Regex(
+        "<span[^>]*begin=\"([^\"]+)\"[^>]*?(?:end=\"([^\"]+)\"[^>]*)?>(.*?)</span>",
         setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
     )
     private val htmlTagRegex = Regex("<[^>]+>")
@@ -664,10 +668,31 @@ object LyricsEngine {
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
                 val timeMs = obj.optLong("time", 0L).coerceAtLeast(0L)
+                val durationMs = obj.optLong("duration", 0L).coerceAtLeast(0L)
                 val text = obj.optString("text")
                     .replace(Regex("\\s+"), " ")
                     .trim()
-                if (text.isNotBlank()) add(TimedLyric(timeMs, text))
+                if (text.isBlank()) continue
+                val syllabusArr = obj.optJSONArray("syllabus")
+                val words = if (syllabusArr != null && syllabusArr.length() > 0) {
+                    buildList {
+                        for (j in 0 until syllabusArr.length()) {
+                            val wObj = syllabusArr.optJSONObject(j) ?: continue
+                            val wStart = wObj.optLong("time", timeMs).coerceAtLeast(0L)
+                            val wDur = wObj.optLong("duration", 0L).coerceAtLeast(0L)
+                            val wText = wObj.optString("text")
+                            if (wText.isNotEmpty()) {
+                                add(TimedWord(wStart, if (wDur > 0L) wStart + wDur else wStart, wText))
+                            }
+                        }
+                    }
+                } else emptyList()
+                val endMs = when {
+                    durationMs > 0L -> timeMs + durationMs
+                    words.isNotEmpty() -> words.last().endMs.coerceAtLeast(timeMs)
+                    else -> 0L
+                }
+                add(TimedLyric(timeMs, text, words = words, endTimeMs = endMs))
             }
         }
         if (rawLines.isEmpty()) return null
@@ -820,7 +845,22 @@ object LyricsEngine {
         val out = mutableListOf<TimedLyric>()
         for (match in ttmlLineRegex.findAll(ttml)) {
             val timeMs = parseTtmlTimeMs(match.groupValues[1]) ?: continue
-            val text = match.groupValues[2]
+            val pEndMs = parseTtmlTimeMs(match.groupValues[2]) ?: 0L
+            val innerHtml = match.groupValues[3]
+            val words = buildList {
+                for (span in ttmlSpanRegex.findAll(innerHtml)) {
+                    val ws = parseTtmlTimeMs(span.groupValues[1]) ?: continue
+                    val we = parseTtmlTimeMs(span.groupValues[2]) ?: ws
+                    val wt = span.groupValues[3]
+                        .replace(htmlTagRegex, "")
+                        .replace("&amp;", "&")
+                        .replace("&apos;", "'")
+                        .replace("&quot;", "\"")
+                        .replace("&#39;", "'")
+                    if (wt.isNotBlank()) add(TimedWord(ws, maxOf(we, ws), wt))
+                }
+            }
+            val text = innerHtml
                 .replace(htmlTagRegex, " ")
                 .replace("&amp;", "&")
                 .replace("&apos;", "'")
@@ -829,7 +869,8 @@ object LyricsEngine {
                 .replace(Regex("\\s+"), " ")
                 .trim()
             if (text.isNotBlank()) {
-                out += TimedLyric(timeMs, text)
+                val endMs = if (pEndMs > timeMs) pEndMs else words.lastOrNull()?.endMs ?: 0L
+                out += TimedLyric(timeMs, text, words = words, endTimeMs = endMs)
             }
         }
         return out.sortedBy { it.timeMs }
@@ -1182,7 +1223,18 @@ object LyricsEngine {
 
             val linesArr = JSONArray()
             result.timedLines.forEach { line ->
-                linesArr.put(JSONObject().put("t", line.timeMs).put("s", line.text))
+                val obj = JSONObject()
+                    .put("t", line.timeMs)
+                    .put("s", line.text)
+                if (line.endTimeMs > 0L) obj.put("e", line.endTimeMs)
+                if (line.words.isNotEmpty()) {
+                    val wArr = JSONArray()
+                    line.words.forEach { w ->
+                        wArr.put(JSONObject().put("b", w.startMs).put("e", w.endMs).put("w", w.text))
+                    }
+                    obj.put("w", wArr)
+                }
+                linesArr.put(obj)
             }
             val entry = JSONObject()
                 .put("timed", linesArr)
@@ -1216,7 +1268,20 @@ object LyricsEngine {
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
                 val text = obj.optString("s")
-                if (text.isNotBlank()) add(TimedLyric(obj.optLong("t", 0L), text))
+                if (text.isBlank()) continue
+                val wArr = obj.optJSONArray("w")
+                val words = if (wArr != null && wArr.length() > 0) {
+                    buildList {
+                        for (j in 0 until wArr.length()) {
+                            val wObj = wArr.optJSONObject(j) ?: continue
+                            val wt = wObj.optString("w")
+                            if (wt.isNotEmpty()) {
+                                add(TimedWord(wObj.optLong("b", 0L), wObj.optLong("e", 0L), wt))
+                            }
+                        }
+                    }
+                } else emptyList()
+                add(TimedLyric(obj.optLong("t", 0L), text, words = words, endTimeMs = obj.optLong("e", 0L)))
             }
         }
         val plain = entry.optString("plain")

@@ -70,7 +70,7 @@ private class NewPipeCatalogProvider(
                 )
             }
             .distinctBy { it.pageUrl }
-        MusicOnlyFilter.filterTracks(tracks, strict = false).take(20)
+        MusicOnlyFilter.prioritizeMusic(tracks, strictOrder = false).take(24)
     }
 
     override suspend fun resolve(pageUrl: String): ResolvedAudio = withContext(Dispatchers.IO) {
@@ -283,7 +283,7 @@ internal object PipedMusicProvider : MusicProvider {
                 )
             }
         }.distinctBy { it.pageUrl }
-        MusicOnlyFilter.filterTracks(tracks, strict = false).take(25)
+        MusicOnlyFilter.prioritizeMusic(tracks, strictOrder = false).take(30)
     }
 
     override suspend fun resolve(pageUrl: String): ResolvedAudio = withInstance { base ->
@@ -502,7 +502,8 @@ object MusicProviderManager {
         }
         val all = listOf(youtube, soundCloudResults, bandcampResults).awaitAll().flatten()
         if (all.isEmpty()) throw IllegalStateException("No music providers returned results.")
-        all.distinctBy { "${it.serviceId}:${it.pageUrl}" }.take(50)
+        val merged = all.distinctBy { "${it.serviceId}:${it.pageUrl}" }
+        MusicOnlyFilter.prioritizeMusic(merged, strictOrder = false).take(50)
     }
 
     suspend fun relatedYouTubeTracks(pageUrl: String, limit: Int = QueueReducer.MAX_RECOMMENDATIONS): List<OnlineTrack> =

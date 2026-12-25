@@ -13,6 +13,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.SystemClock
 import android.provider.OpenableColumns
 import android.text.Html
 import androidx.activity.ComponentActivity
@@ -79,6 +80,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -89,6 +91,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -1467,6 +1470,9 @@ fun AeriApp() {
                         trackTitle = currentTrack?.title ?: "Lyrics",
                         trackArtist = currentTrack?.artist.orEmpty(),
                         artworkUrl = currentTrack?.thumbnailUrl.orEmpty(),
+                        accentColor = ambientAccent,
+                        playing = isPlaying,
+                        isFavorite = currentTrack?.let { favoriteKeys.contains(canonicalTrackKey(it.uri)) } == true,
                         lowMemory = liteMode,
                         lyrics = lyrics,
                         timedLyrics = timedLyrics,
@@ -1474,7 +1480,18 @@ fun AeriApp() {
                         sourceLabel = lyricsSourceLabel,
                         offsetMs = lyricsOffsetMs,
                         positionState = positionMsState,
+                        durationState = durationMsState,
+                        nextTrack = queueState.userQueuedItems.firstOrNull()?.track
+                            ?: queueState.recommendationItems.firstOrNull()?.track,
                         onBack = { showLyricsOverlay = false },
+                        onPlayPause = { QueueCoordinator.togglePlayPause() },
+                        onPrevious = { QueueCoordinator.skipPrevious() },
+                        onNext = { QueueCoordinator.skipNext() },
+                        onFavorite = { currentTrack?.let { toggleFavorite(it) } },
+                        onOpenQueue = {
+                            showLyricsOverlay = false
+                            showQueue = true
+                        },
                         onSeekTo = { targetMs ->
                             controller?.seekTo(targetMs)
                             positionMsState.longValue = targetMs
@@ -2540,6 +2557,29 @@ private fun DiscoverScreen(
         categorizedSuggestions.channels.isNotEmpty() ||
         categorizedSuggestions.topics.isNotEmpty() ||
         suggestions.isNotEmpty()
+    var searchFilter by remember { mutableStateOf(0) } // 0 All, 1 Songs, 2 Videos, 3 Channels
+    val isMusicTrack: (AeriTrack) -> Boolean = remember {
+        { t ->
+            val serviceId = when {
+                t.uri.startsWith("online:1:") -> 1
+                t.uri.startsWith("online:2:") -> 2
+                else -> 0
+            }
+            MusicOnlyFilter.musicScore(
+                title = t.title,
+                artist = t.artist,
+                pageUrl = t.uri,
+                durationSeconds = t.durationSeconds,
+                uploaderVerified = t.uploaderVerified,
+                serviceId = serviceId
+            ) >= 12
+        }
+    }
+    val prioritizedMusic = remember(results) { results.filter(isMusicTrack) }
+    val otherResults = remember(results) { results.filterNot(isMusicTrack) }
+    LaunchedEffect(query) {
+        if (query.isBlank()) searchFilter = 0
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize().imePadding(),
@@ -2796,7 +2836,39 @@ private fun DiscoverScreen(
                 }
             }
         } else if ((results.isNotEmpty() || searchChannels.isNotEmpty()) && !showLiveSuggestions) {
-            if (searchChannels.isNotEmpty()) {
+            // Mochy-style search filter chips: All (music prioritized + rest below), Songs, Videos, Channels
+            item(key = "search_filter_chips") {
+                val filterLabels = listOf("All", "Songs", "Videos", "Channels")
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(vertical = 2.dp)
+                ) {
+                    itemsIndexed(filterLabels) { idx, label ->
+                        val active = searchFilter == idx
+                        Surface(
+                            color = if (active) Color.White else MochyColors.CardElevated,
+                            shape = RoundedCornerShape(50),
+                            border = BorderStroke(
+                                1.dp,
+                                if (active) Color.White else MochyColors.Hairline
+                            ),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .clickable { searchFilter = idx }
+                        ) {
+                            Text(
+                                text = label,
+                                color = if (active) Color(0xFF0E0E10) else MochyColors.TextPrimary,
+                                fontSize = 13.sp,
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                modifier = Modifier.padding(horizontal = 15.dp, vertical = 7.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (searchChannels.isNotEmpty() && (searchFilter == 0 || searchFilter == 3)) {
                 item(key = "results_channels_heading") {
                     Text(
                         text = "Artists & channels",
@@ -2805,65 +2877,161 @@ private fun DiscoverScreen(
                         fontWeight = FontWeight.Bold
                     )
                 }
-                item(key = "results_channels_shelf") {
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        items(searchChannels, key = { ch -> ch.url.ifBlank { ch.name } }) { channel ->
-                            Surface(
-                                color = MochyColors.Card,
-                                shape = RoundedCornerShape(18.dp),
-                                border = BorderStroke(1.dp, MochyColors.Hairline),
-                                modifier = Modifier
-                                    .width(196.dp)
-                                    .clip(RoundedCornerShape(18.dp))
-                                    .clickable {
-                                        focusManager.clearFocus()
-                                        keyboardController?.hide()
-                                        onOpenChannel(channel)
-                                    }
+                if (searchFilter == 3) {
+                    items(searchChannels, key = { ch -> "full_${ch.url.ifBlank { ch.name }}" }) { channel ->
+                        Surface(
+                            color = MochyColors.Card,
+                            shape = RoundedCornerShape(18.dp),
+                            border = BorderStroke(1.dp, MochyColors.Hairline),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(18.dp))
+                                .clickable {
+                                    focusManager.clearFocus()
+                                    keyboardController?.hide()
+                                    onOpenChannel(channel)
+                                }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    ArtworkView(channel.thumbnailUrl, Modifier.size(44.dp), 22.dp, lowMemory = liteMode)
-                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Text(
-                                                text = channel.name,
-                                                color = MochyColors.TextPrimary,
-                                                fontSize = 13.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f, fill = false)
-                                            )
-                                            if (channel.verified) {
-                                                Spacer(Modifier.width(3.dp))
-                                                Icon(Icons.Default.Verified, null, tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(12.dp))
-                                            }
-                                        }
+                                ArtworkView(channel.thumbnailUrl, Modifier.size(48.dp), 24.dp, lowMemory = liteMode)
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
                                         Text(
-                                            text = channel.subscriberText.ifBlank { "Channel" },
-                                            color = MochyColors.TextSecondary,
-                                            fontSize = 11.sp,
+                                            text = channel.name,
+                                            color = MochyColors.TextPrimary,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.SemiBold,
                                             maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
                                         )
+                                        if (channel.verified) {
+                                            Spacer(Modifier.width(4.dp))
+                                            Icon(Icons.Default.Verified, null, tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(13.dp))
+                                        }
+                                    }
+                                    Text(
+                                        text = channel.subscriberText.ifBlank { "Channel" },
+                                        color = MochyColors.TextSecondary,
+                                        fontSize = 12.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Icon(Icons.Default.ChevronRight, null, tint = MochyColors.TextMuted, modifier = Modifier.size(20.dp))
+                            }
+                        }
+                    }
+                } else {
+                    item(key = "results_channels_shelf") {
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            items(searchChannels, key = { ch -> ch.url.ifBlank { ch.name } }) { channel ->
+                                Surface(
+                                    color = MochyColors.Card,
+                                    shape = RoundedCornerShape(18.dp),
+                                    border = BorderStroke(1.dp, MochyColors.Hairline),
+                                    modifier = Modifier
+                                        .width(196.dp)
+                                        .clip(RoundedCornerShape(18.dp))
+                                        .clickable {
+                                            focusManager.clearFocus()
+                                            keyboardController?.hide()
+                                            onOpenChannel(channel)
+                                        }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        ArtworkView(channel.thumbnailUrl, Modifier.size(44.dp), 22.dp, lowMemory = liteMode)
+                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Text(
+                                                    text = channel.name,
+                                                    color = MochyColors.TextPrimary,
+                                                    fontSize = 13.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f, fill = false)
+                                                )
+                                                if (channel.verified) {
+                                                    Spacer(Modifier.width(3.dp))
+                                                    Icon(Icons.Default.Verified, null, tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(12.dp))
+                                                }
+                                            }
+                                            Text(
+                                                text = channel.subscriberText.ifBlank { "Channel" },
+                                                color = MochyColors.TextSecondary,
+                                                fontSize = 11.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
                                     }
                                 }
                             }
                         }
                     }
                 }
-            }
-            if (results.isNotEmpty()) {
-                item(key = "results_count") {
-                    Text(status, color = MochyColors.TextSecondary, fontSize = 13.sp)
+            } else if (searchFilter == 3) {
+                item(key = "no_channels") {
+                    Text(
+                        "No matching channels found.",
+                        color = MochyColors.TextSecondary,
+                        fontSize = 13.sp,
+                        modifier = Modifier.padding(top = 6.dp)
+                    )
                 }
-                items(results, key = { canonicalTrackKey(it.uri) }) { track ->
+            }
+
+            if (results.isNotEmpty() && searchFilter != 3) {
+                val primaryList = when (searchFilter) {
+                    1 -> prioritizedMusic.ifEmpty { results }
+                    2 -> results
+                    else -> prioritizedMusic
+                }
+                val secondaryList = if (searchFilter == 0) otherResults else emptyList()
+
+                if (searchFilter == 0 && primaryList.isNotEmpty()) {
+                    item(key = "results_music_heading") {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Songs & music",
+                                color = MochyColors.TextPrimary,
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "${primaryList.size}",
+                                color = MochyColors.TextMuted,
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
+                } else {
+                    item(key = "results_count") {
+                        val label = when (searchFilter) {
+                            1 -> "${primaryList.size} songs"
+                            2 -> "${primaryList.size} videos & tracks"
+                            else -> status
+                        }
+                        Text(label, color = MochyColors.TextSecondary, fontSize = 13.sp)
+                    }
+                }
+
+                items(primaryList, key = { "pri_${canonicalTrackKey(it.uri)}" }) { track ->
                     TrackCard(
                         track = track,
                         compact = compactRows,
@@ -2878,6 +3046,37 @@ private fun DiscoverScreen(
                         onPlayNext = { onPlayNext(track) },
                         onAddToPlaylist = { onAddToPlaylist(track) }
                     )
+                }
+
+                if (secondaryList.isNotEmpty()) {
+                    item(key = "results_more_heading") {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = "More results",
+                                color = MochyColors.TextSecondary,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            HorizontalDivider(color = MochyColors.Hairline)
+                        }
+                    }
+                    items(secondaryList, key = { "sec_${canonicalTrackKey(it.uri)}" }) { track ->
+                        TrackCard(
+                            track = track,
+                            compact = compactRows,
+                            showStats = showStats,
+                            favorite = favoriteKeys.contains(canonicalTrackKey(track.uri)),
+                            lowMemory = liteMode,
+                            onClick = { onPlayTrack(track) },
+                            onPlay = { onPlayTrack(track) },
+                            onDownload = { onDownload(track) },
+                            onFavorite = { onFavorite(track) },
+                            onAddQueue = { onAddQueue(track) },
+                            onPlayNext = { onPlayNext(track) },
+                            onAddToPlaylist = { onAddToPlaylist(track) }
+                        )
+                    }
                 }
             }
         }
@@ -4345,68 +4544,14 @@ private fun FullPlayerScreen(
                 .background(atmosphericTint)
         ) {
             if (videoMode) {
-                if (!vHasFrame && track.thumbnailUrl.isNotBlank()) {
-                    val fallbackReq = remember(track.thumbnailUrl, lowMemory) {
-                        ImageRequest.Builder(context)
-                            .data(track.thumbnailUrl)
-                            .size(if (lowMemory) 480 else 960, if (lowMemory) 480 else 960)
-                            .crossfade(false)
-                            .memoryCachePolicy(CachePolicy.ENABLED)
-                            .diskCachePolicy(CachePolicy.ENABLED)
-                            .build()
-                    }
-                    AsyncImage(
-                        model = fallbackReq,
-                        contentDescription = track.title,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
+                // Pure dark canvas behind the live 9:16 video — NO album cover bleed!
+                Box(modifier = Modifier.fillMaxSize().background(Color(0xFF070709)))
 
-                // Live 9:16 full-screen video playing continuously behind the entire player!
                 DecoupledVideoSurface(
                     modifier = Modifier.fillMaxSize(),
                     videoAspect = vAspect,
                     cropToFill = true
                 )
-
-                // Soft frosted ambient blur glow fading gently over the lower half (live 9:16 video still moves beneath!)
-                if (track.thumbnailUrl.isNotBlank()) {
-                    val softReq = remember(track.thumbnailUrl) {
-                        ImageRequest.Builder(context)
-                            .data(track.thumbnailUrl)
-                            .size(48, 48)
-                            .crossfade(false)
-                            .memoryCachePolicy(CachePolicy.ENABLED)
-                            .diskCachePolicy(CachePolicy.ENABLED)
-                            .build()
-                    }
-                    AsyncImage(
-                        model = softReq,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .graphicsLayer {
-                                compositingStrategy = CompositingStrategy.Offscreen
-                                alpha = if (lowMemory) 0.22f else 0.30f
-                            }
-                            .drawWithContent {
-                                drawContent()
-                                drawRect(
-                                    brush = Brush.verticalGradient(
-                                        colorStops = arrayOf(
-                                            0.0f to Color.Transparent,
-                                            0.42f to Color.Transparent,
-                                            0.68f to Color.Black,
-                                            1.0f to Color.Black
-                                        )
-                                    ),
-                                    blendMode = BlendMode.DstIn
-                                )
-                            }
-                    )
-                }
             } else {
                 if (track.thumbnailUrl.isNotBlank()) {
                     val heroReq = remember(track.thumbnailUrl, lowMemory, largeArtwork) {
@@ -5261,11 +5406,241 @@ private fun DetailMetric(label: String, value: String) {
     }
 }
 
+private val LyricsBlurCache: Array<androidx.compose.ui.graphics.RenderEffect?> = arrayOfNulls(36)
+
+private fun cachedLyricsBlurEffect(radiusPx: Float): androidx.compose.ui.graphics.RenderEffect? {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || radiusPx <= 0.4f) return null
+    val bucket = (radiusPx * 2f).toInt().coerceIn(1, LyricsBlurCache.lastIndex)
+    LyricsBlurCache[bucket]?.let { return it }
+    val actual = bucket / 2f
+    return android.graphics.RenderEffect
+        .createBlurEffect(actual, actual, android.graphics.Shader.TileMode.DECAL)
+        .asComposeRenderEffect()
+        .also { LyricsBlurCache[bucket] = it }
+}
+
+private fun lyricSweepFraction(
+    line: TimedLyric,
+    nextLineTimeMs: Long,
+    positionMs: Long
+): Float {
+    val startMs = line.timeMs
+    if (positionMs <= startMs) return 0f
+    if (line.words.isNotEmpty() && line.text.isNotEmpty()) {
+        val lastWordEnd = maxOf(line.words.last().endMs, line.endTimeMs, startMs + 400L)
+        if (positionMs >= lastWordEnd) return 1f
+        var charCursor = 0
+        for (i in line.words.indices) {
+            val w = line.words[i]
+            val foundIdx = line.text.indexOf(w.text.trim(), startIndex = charCursor, ignoreCase = true)
+            val wStartChar = if (foundIdx >= 0) foundIdx else charCursor
+            val wLen = w.text.trim().length.coerceAtLeast(1)
+            val wEndChar = (wStartChar + wLen).coerceAtMost(line.text.length)
+            val wStart = w.startMs
+            val wEnd = maxOf(w.endMs, line.words.getOrNull(i + 1)?.startMs ?: lastWordEnd, wStart + 60L)
+            if (positionMs < wStart) {
+                return (wStartChar.toFloat() / line.text.length.toFloat()).coerceIn(0f, 1f)
+            }
+            if (positionMs <= wEnd) {
+                val within = ((positionMs - wStart).toFloat() / (wEnd - wStart).toFloat()).coerceIn(0f, 1f)
+                val chars = wStartChar + within * (wEndChar - wStartChar)
+                return (chars / line.text.length.toFloat()).coerceIn(0f, 1f)
+            }
+            charCursor = wEndChar
+        }
+        return 1f
+    }
+    val rawEnd = when {
+        line.endTimeMs > startMs + 250L -> line.endTimeMs
+        nextLineTimeMs > startMs + 350L -> minOf(nextLineTimeMs - 140L, startMs + 6_500L)
+        else -> startMs + 3_600L
+    }
+    val span = (rawEnd - startMs).coerceAtLeast(450L)
+    return ((positionMs - startMs).toFloat() / span.toFloat()).coerceIn(0f, 1f)
+}
+
+@Composable
+private fun MochyKaraokeLyricLine(
+    text: String,
+    isActive: Boolean,
+    isPast: Boolean,
+    distance: Int,
+    sweepFraction: Float,
+    lowMemory: Boolean,
+    onClick: () -> Unit
+) {
+    var textLayout by remember(text) { mutableStateOf<TextLayoutResult?>(null) }
+    val targetAlpha = when {
+        isActive -> 1f
+        isPast && distance == 1 -> 0.28f
+        isPast -> 0.19f
+        distance == 1 -> 0.42f
+        distance == 2 -> 0.26f
+        else -> 0.17f
+    }
+    val targetScale = when {
+        isActive -> 1.04f
+        distance == 1 -> 0.97f
+        else -> 0.94f
+    }
+    val targetBlurPx = when {
+        lowMemory || isActive -> 0f
+        distance == 1 -> 6f
+        distance == 2 -> 10.5f
+        else -> 14f
+    }
+    val targetDropPx = when {
+        isActive -> 0f
+        isPast -> -6f
+        else -> 6f
+    }
+
+    val animMs = if (lowMemory) 150 else 280
+    val lineAlpha by animateFloatAsState(
+        targetValue = targetAlpha,
+        animationSpec = tween(durationMillis = animMs, easing = FastOutSlowInEasing),
+        label = "mLyricAlpha"
+    )
+    val lineScale by animateFloatAsState(
+        targetValue = targetScale,
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = 280f),
+        label = "mLyricScale"
+    )
+    val lineBlur by animateFloatAsState(
+        targetValue = targetBlurPx,
+        animationSpec = tween(durationMillis = animMs, easing = FastOutSlowInEasing),
+        label = "mLyricBlur"
+    )
+    val lineShiftY by animateFloatAsState(
+        targetValue = targetDropPx,
+        animationSpec = spring(dampingRatio = 0.82f, stiffness = 260f),
+        label = "mLyricShift"
+    )
+
+    val blurEffect = if (!lowMemory && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        cachedLyricsBlurEffect(lineBlur)
+    } else null
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .graphicsLayer {
+                alpha = if (isActive) 1f else lineAlpha
+                transformOrigin = TransformOrigin(0f, 0.5f)
+                scaleX = lineScale
+                scaleY = lineScale
+                translationY = lineShiftY
+                renderEffect = blurEffect
+            }
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 3.dp)
+    ) {
+        if (isActive && !lowMemory) {
+            // Smooth multi-line character-accurate progressive left-to-right sweep matching video!
+            Text(
+                text = text,
+                onTextLayout = { textLayout = it },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                    .drawWithContent {
+                        drawContent()
+                        val layout = textLayout
+                        if (layout != null && text.isNotEmpty() && size.width > 0f) {
+                            val clamped = sweepFraction.coerceIn(0f, 1f)
+                            val targetCharFloat = clamped * text.length
+                            val bright = Color.White
+                            val dim = Color.White.copy(alpha = 0.34f)
+                            val featherPx = (size.width * 0.14f).coerceIn(28f, 96f)
+                            for (lineIdx in 0 until layout.lineCount) {
+                                val top = layout.getLineTop(lineIdx)
+                                val bottom = layout.getLineBottom(lineIdx)
+                                val lStart = layout.getLineStart(lineIdx)
+                                val lEnd = layout.getLineEnd(lineIdx, visibleEnd = true).coerceAtLeast(lStart)
+                                val lineLeft = layout.getLineLeft(lineIdx)
+                                val lineRight = layout.getLineRight(lineIdx).coerceAtLeast(lineLeft + 1f)
+                                val rectTop = top
+                                val rectHeight = (bottom - top).coerceAtLeast(1f)
+                                when {
+                                    targetCharFloat >= lEnd -> {
+                                        drawRect(
+                                            color = bright,
+                                            topLeft = Offset(0f, rectTop),
+                                            size = androidx.compose.ui.geometry.Size(size.width, rectHeight),
+                                            blendMode = BlendMode.SrcIn
+                                        )
+                                    }
+                                    targetCharFloat <= lStart -> {
+                                        drawRect(
+                                            color = dim,
+                                            topLeft = Offset(0f, rectTop),
+                                            size = androidx.compose.ui.geometry.Size(size.width, rectHeight),
+                                            blendMode = BlendMode.SrcIn
+                                        )
+                                    }
+                                    else -> {
+                                        val lineFrac = ((targetCharFloat - lStart) / (lEnd - lStart).coerceAtLeast(1)).coerceIn(0f, 1f)
+                                        val edgeX = lineLeft + lineFrac * (lineRight - lineLeft)
+                                        val s0 = ((edgeX - featherPx * 0.45f) / size.width).coerceIn(0f, 0.99f)
+                                        val s1 = ((edgeX + featherPx * 0.55f) / size.width).coerceIn(s0 + 0.005f, 1f)
+                                        drawRect(
+                                            brush = Brush.horizontalGradient(
+                                                colorStops = arrayOf(
+                                                    0f to bright,
+                                                    s0 to bright,
+                                                    s1 to dim,
+                                                    1f to dim
+                                                ),
+                                                startX = 0f,
+                                                endX = size.width
+                                            ),
+                                            topLeft = Offset(0f, rectTop),
+                                            size = androidx.compose.ui.geometry.Size(size.width, rectHeight),
+                                            blendMode = BlendMode.SrcIn
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    },
+                textAlign = TextAlign.Start,
+                fontSize = 30.sp,
+                fontWeight = FontWeight.ExtraBold,
+                letterSpacing = (-0.3).sp,
+                color = Color.White,
+                lineHeight = 37.sp,
+                style = androidx.compose.ui.text.TextStyle(
+                    shadow = Shadow(
+                        color = Color.White.copy(alpha = 0.28f * sweepFraction.coerceIn(0.25f, 1f)),
+                        offset = Offset.Zero,
+                        blurRadius = 14f
+                    )
+                )
+            )
+        } else {
+            Text(
+                text = text,
+                modifier = Modifier.fillMaxWidth(),
+                textAlign = TextAlign.Start,
+                fontSize = 30.sp,
+                fontWeight = if (isActive) FontWeight.ExtraBold else FontWeight.Bold,
+                letterSpacing = (-0.3).sp,
+                color = Color.White,
+                lineHeight = 37.sp
+            )
+        }
+    }
+}
+
 @Composable
 private fun LyricsScreen(
     trackTitle: String,
     trackArtist: String,
     artworkUrl: String,
+    accentColor: Color,
+    playing: Boolean,
+    isFavorite: Boolean,
     lowMemory: Boolean,
     lyrics: String,
     timedLyrics: List<TimedLyric>,
@@ -5273,7 +5648,14 @@ private fun LyricsScreen(
     sourceLabel: String,
     offsetMs: Long,
     positionState: LongState,
+    durationState: LongState,
+    nextTrack: AeriTrack?,
     onBack: (() -> Unit)?,
+    onPlayPause: () -> Unit,
+    onPrevious: () -> Unit,
+    onNext: () -> Unit,
+    onFavorite: () -> Unit,
+    onOpenQueue: () -> Unit,
     onSeekTo: (Long) -> Unit,
     onAdjustOffset: (Long) -> Unit,
     onRetry: () -> Unit,
@@ -5282,73 +5664,132 @@ private fun LyricsScreen(
     val context = LocalContext.current
     val listState = rememberLazyListState()
     var showEditor by remember { mutableStateOf(false) }
+    var showControls by remember { mutableStateOf(true) }
+    var showTools by remember { mutableStateOf(false) }
+    var isLocalScrub by remember { mutableStateOf(false) }
+    var scrubFrac by remember { mutableFloatStateOf(0f) }
 
     val parsedFallback = remember(lyrics) {
         if (timedLyrics.isEmpty() && lyrics.contains('[')) LyricParser.parseSyncedLyrics(lyrics) else emptyList()
     }
     val displayTimed = if (timedLyrics.isNotEmpty()) timedLyrics else parsedFallback
-    val effectivePositionMs by remember(offsetMs) {
-        derivedStateOf { (positionState.longValue + offsetMs).coerceAtLeast(0L) }
+
+    // 60fps interpolated clock anchored to authoritative Media3 position for silky karaoke sweep
+    var anchorPosMs by remember { mutableLongStateOf(positionState.longValue) }
+    var anchorWallMs by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
+    var framePosMs by remember { mutableLongStateOf(positionState.longValue) }
+
+    val rawPosSnapshot = positionState.longValue
+    LaunchedEffect(rawPosSnapshot, playing) {
+        anchorPosMs = rawPosSnapshot
+        anchorWallMs = SystemClock.elapsedRealtime()
+        framePosMs = rawPosSnapshot
     }
-    val activeIndex by remember(displayTimed) {
-        derivedStateOf {
-            LyricParser.activeIndex(displayTimed, effectivePositionMs).coerceAtLeast(0)
-        }
-    }
-    val inIntroGap by remember(displayTimed) {
-        derivedStateOf {
-            displayTimed.isNotEmpty() && displayTimed.first().timeMs - effectivePositionMs > 2_500L
+    LaunchedEffect(playing, displayTimed.isNotEmpty(), lowMemory) {
+        if (!playing || displayTimed.isEmpty() || lowMemory) return@LaunchedEffect
+        while (true) {
+            withFrameNanos {
+                val elapsed = (SystemClock.elapsedRealtime() - anchorWallMs).coerceIn(0L, 1_500L)
+                framePosMs = anchorPosMs + elapsed
+            }
         }
     }
 
-    // Center the active line smoothly inside the viewport as lyrics progress.
+    val effectivePositionMs = ((if (lowMemory) rawPosSnapshot else framePosMs) + offsetMs).coerceAtLeast(0L)
+    val activeIndex = if (displayTimed.isNotEmpty()) {
+        LyricParser.activeIndex(displayTimed, effectivePositionMs).coerceAtLeast(0)
+    } else 0
+    val inIntroGap = displayTimed.isNotEmpty() && displayTimed.first().timeMs - effectivePositionMs > 2_500L
+
+    // Smooth upper-third auto-scroll matching the recording
     LaunchedEffect(activeIndex, displayTimed.size) {
         if (displayTimed.isNotEmpty()) {
             val target = activeIndex.coerceIn(0, displayTimed.lastIndex)
             val viewportHeight = listState.layoutInfo.viewportSize.height
-            val centerOffset = if (viewportHeight > 0) -(viewportHeight / 3) else 0
-            listState.animateScrollToItem(index = target, scrollOffset = centerOffset)
+            val anchorOffset = if (viewportHeight > 0) -(viewportHeight * 0.24f).toInt() else 0
+            listState.animateScrollToItem(index = target, scrollOffset = anchorOffset)
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize().background(MochyColors.Bg)) {
-        // Lightweight pre-downsampled artwork background for lag-free lyrics scrolling.
+    // Rich dynamic album-color ambient backdrop matching the screen recording
+    val richTop = remember(accentColor) {
+        Color(
+            red = (accentColor.red * 0.72f + 0.08f).coerceIn(0.06f, 0.78f),
+            green = (accentColor.green * 0.68f + 0.06f).coerceIn(0.05f, 0.68f),
+            blue = (accentColor.blue * 0.85f + 0.10f).coerceIn(0.10f, 0.88f),
+            alpha = 1f
+        )
+    }
+    val richBottom = remember(accentColor) {
+        Color(
+            red = (accentColor.red * 0.36f + 0.04f).coerceIn(0.03f, 0.38f),
+            green = (accentColor.green * 0.30f + 0.03f).coerceIn(0.02f, 0.32f),
+            blue = (accentColor.blue * 0.56f + 0.10f).coerceIn(0.08f, 0.60f),
+            alpha = 1f
+        )
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                Brush.verticalGradient(
+                    colorStops = arrayOf(
+                        0.0f to richTop,
+                        0.45f to Color(
+                            red = richTop.red * 0.62f,
+                            green = richTop.green * 0.58f,
+                            blue = richBottom.blue * 0.85f,
+                            alpha = 1f
+                        ),
+                        1.0f to richBottom
+                    )
+                )
+            )
+    ) {
+        // Subtle blurred artwork texture under the rich color wash
         if (artworkUrl.isNotBlank()) {
             val bgRequest = remember(artworkUrl, lowMemory) {
                 ImageRequest.Builder(context)
                     .data(artworkUrl)
-                    .size(56, 56)
+                    .size(if (lowMemory) 48 else 240, if (lowMemory) 48 else 240)
                     .crossfade(false)
                     .memoryCachePolicy(CachePolicy.ENABLED)
                     .diskCachePolicy(CachePolicy.ENABLED)
                     .build()
             }
+            val bgBlur = if (!lowMemory && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                Modifier.blur(56.dp)
+            } else Modifier
             AsyncImage(
                 model = bgRequest,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
                     .fillMaxSize()
+                    .then(bgBlur)
                     .graphicsLayer {
-                        scaleX = 1.25f
-                        scaleY = 1.25f
-                        alpha = if (lowMemory) 0.26f else 0.42f
+                        scaleX = 1.3f
+                        scaleY = 1.3f
+                        alpha = if (lowMemory) 0.20f else 0.36f
                     }
             )
         }
 
-        // Deep moody atmospheric scrim matching Mochy lyrics view
+        // Gentle atmospheric depth scrim for crystal-clear white lyrics legibility
         Box(
-            modifier = Modifier.fillMaxSize().background(
-                Brush.verticalGradient(
-                    colors = listOf(
-                        Color(0xB80E0C12),
-                        Color(0x990D0B11),
-                        Color(0xD80A090D),
-                        Color(0xF5060608)
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        colorStops = arrayOf(
+                            0.0f to Color.Black.copy(alpha = 0.22f),
+                            0.35f to Color.Black.copy(alpha = 0.14f),
+                            0.72f to Color.Black.copy(alpha = 0.28f),
+                            1.0f to Color.Black.copy(alpha = 0.52f)
+                        )
                     )
                 )
-            )
         )
 
         Column(
@@ -5362,30 +5803,30 @@ private fun LyricsScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable(onClick = onBack)
-                        .padding(top = 10.dp, bottom = 6.dp),
+                        .padding(top = 8.dp, bottom = 4.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Box(
                         modifier = Modifier
-                            .width(38.dp)
+                            .width(42.dp)
                             .height(4.dp)
                             .clip(RoundedCornerShape(2.dp))
-                            .background(Color.White.copy(alpha = 0.32f))
+                            .background(Color.White.copy(alpha = 0.38f))
                     )
                 }
             }
 
-            // Track header + source pill + Edit button
+            // Compact Mochy header matching the recording (artwork + title + artist + subtle tools toggle)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 10.dp),
+                    .padding(horizontal = 22.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 ArtworkView(
                     url = artworkUrl,
                     modifier = Modifier.size(48.dp),
-                    radius = 11.dp,
+                    radius = 12.dp,
                     lowMemory = lowMemory
                 )
                 Spacer(Modifier.width(12.dp))
@@ -5395,7 +5836,7 @@ private fun LyricsScreen(
                 ) {
                     Text(
                         text = trackTitle,
-                        fontSize = 16.sp,
+                        fontSize = 17.sp,
                         fontWeight = FontWeight.Bold,
                         color = Color.White,
                         maxLines = 1,
@@ -5404,89 +5845,97 @@ private fun LyricsScreen(
                     Text(
                         text = trackArtist.ifBlank { lyricsStatus },
                         fontSize = 13.sp,
-                        color = Color.White.copy(alpha = 0.65f),
+                        color = Color.White.copy(alpha = 0.72f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                MochyCircleIconButton(
-                    icon = Icons.Default.Refresh,
-                    contentDescription = "Refresh lyrics",
-                    onClick = onRetry,
-                    size = 36.dp,
-                    containerColor = Color.White.copy(alpha = 0.12f),
-                    iconTint = Color.White
-                )
-                Spacer(Modifier.width(8.dp))
-                MochyCircleIconButton(
-                    icon = if (showEditor) Icons.Default.Check else Icons.Default.EditNote,
-                    contentDescription = if (showEditor) "Done editing" else "Paste or edit lyrics",
-                    onClick = { showEditor = !showEditor },
-                    size = 36.dp,
-                    containerColor = Color.White.copy(alpha = 0.12f),
-                    iconTint = Color.White
-                )
+                IconButton(
+                    onClick = { showTools = !showTools },
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Icon(
+                        imageVector = if (showTools) Icons.Default.Close else Icons.Default.Tune,
+                        contentDescription = "Lyrics options",
+                        tint = Color.White.copy(alpha = 0.8f),
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
             }
 
-            // Source indicator + sync offset adjuster bar (when synced lyrics are active)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+            // Collapsible tools strip (source pill, sync offset, retry, edit) keeps main screen ultra-clean!
+            AnimatedVisibility(
+                visible = showTools || showEditor,
+                enter = fadeIn(tween(150)) + expandVertically(tween(180)),
+                exit = fadeOut(tween(120)) + shrinkVertically(tween(150))
             ) {
-                if (sourceLabel.isNotBlank()) {
-                    Surface(
-                        color = Color.White.copy(alpha = 0.12f),
-                        shape = RoundedCornerShape(50)
-                    ) {
-                        Text(
-                            text = sourceLabel,
-                            color = Color.White.copy(alpha = 0.85f),
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                        )
-                    }
-                } else {
-                    Spacer(Modifier.width(4.dp))
-                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 22.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    if (sourceLabel.isNotBlank()) {
+                        Surface(
+                            color = Color.White.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(50)
+                        ) {
+                            Text(
+                                text = sourceLabel,
+                                color = Color.White.copy(alpha = 0.9f),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                    } else Spacer(Modifier.width(4.dp))
 
-                if (displayTimed.isNotEmpty()) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Surface(
-                            color = Color.White.copy(alpha = 0.12f),
-                            shape = RoundedCornerShape(50),
-                            modifier = Modifier.clip(RoundedCornerShape(50)).clickable { onAdjustOffset(offsetMs - 500L) }
-                        ) {
-                            Text("-0.5s", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp))
-                        }
-                        if (offsetMs != 0L) {
+                        if (displayTimed.isNotEmpty()) {
                             Surface(
-                                color = Color.White.copy(alpha = 0.2f),
+                                color = Color.White.copy(alpha = 0.14f),
                                 shape = RoundedCornerShape(50),
-                                modifier = Modifier.clip(RoundedCornerShape(50)).clickable { onAdjustOffset(0L) }
+                                modifier = Modifier.clip(RoundedCornerShape(50)).clickable { onAdjustOffset(offsetMs - 500L) }
                             ) {
-                                Text(
-                                    text = "${if (offsetMs > 0) "+" else ""}${offsetMs / 1000.0}s",
-                                    color = Color.White,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                )
+                                Text("-0.5s", color = Color.White, fontSize = 11.sp, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
+                            }
+                            if (offsetMs != 0L) {
+                                Surface(
+                                    color = Color.White.copy(alpha = 0.24f),
+                                    shape = RoundedCornerShape(50),
+                                    modifier = Modifier.clip(RoundedCornerShape(50)).clickable { onAdjustOffset(0L) }
+                                ) {
+                                    Text("${if (offsetMs > 0) "+" else ""}${offsetMs / 1000.0}s", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
+                                }
+                            }
+                            Surface(
+                                color = Color.White.copy(alpha = 0.14f),
+                                shape = RoundedCornerShape(50),
+                                modifier = Modifier.clip(RoundedCornerShape(50)).clickable { onAdjustOffset(offsetMs + 500L) }
+                            ) {
+                                Text("+0.5s", color = Color.White, fontSize = 11.sp, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
                             }
                         }
-                        Surface(
-                            color = Color.White.copy(alpha = 0.12f),
-                            shape = RoundedCornerShape(50),
-                            modifier = Modifier.clip(RoundedCornerShape(50)).clickable { onAdjustOffset(offsetMs + 500L) }
-                        ) {
-                            Text("+0.5s", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp))
-                        }
+                        MochyCircleIconButton(
+                            icon = Icons.Default.Refresh,
+                            contentDescription = "Refresh lyrics",
+                            onClick = onRetry,
+                            size = 30.dp,
+                            containerColor = Color.White.copy(alpha = 0.14f),
+                            iconTint = Color.White
+                        )
+                        MochyCircleIconButton(
+                            icon = if (showEditor) Icons.Default.Check else Icons.Default.EditNote,
+                            contentDescription = if (showEditor) "Done editing" else "Edit lyrics",
+                            onClick = { showEditor = !showEditor },
+                            size = 30.dp,
+                            containerColor = Color.White.copy(alpha = 0.14f),
+                            iconTint = Color.White
+                        )
                     }
                 }
             }
@@ -5500,7 +5949,7 @@ private fun LyricsScreen(
                     label = "InterludeDot"
                 )
                 Row(
-                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
+                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 6.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -5516,128 +5965,273 @@ private fun LyricsScreen(
                 }
             }
 
-            if (displayTimed.isNotEmpty()) {
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 22.dp),
-                    contentPadding = PaddingValues(top = 36.dp, bottom = 140.dp),
-                    verticalArrangement = Arrangement.spacedBy(20.dp)
-                ) {
-                    itemsIndexed(displayTimed, key = { index, line -> "${line.timeMs}_$index" }) { index, line ->
-                        val isActive = index == activeIndex && !inIntroGap
-                        val distance = kotlin.math.abs(index - activeIndex)
-                        val targetAlpha = when {
-                            isActive -> 1f
-                            distance == 1 -> 0.44f
-                            distance == 2 -> 0.28f
-                            else -> 0.17f
-                        }
-                        val animDuration = if (lowMemory) 140 else 240
-                        val alpha by animateFloatAsState(
-                            targetValue = targetAlpha,
-                            animationSpec = tween(durationMillis = animDuration),
-                            label = "lyricAlpha"
-                        )
-                        val lineScale by animateFloatAsState(
-                            targetValue = if (isActive) 1.0f else 0.94f,
-                            animationSpec = spring(dampingRatio = 0.8f, stiffness = 320f),
-                            label = "lyricScale"
-                        )
-                        val textColor by animateColorAsState(
-                            targetValue = if (isActive) Color.White else Color.White.copy(alpha = 0.9f),
-                            animationSpec = tween(durationMillis = animDuration),
-                            label = "lyricColor"
-                        )
+            // Main lyrics canvas (tap empty space to show/hide player controls just like the recording!)
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .pointerInput(Unit) {
+                        detectTapGestures(onTap = { showControls = !showControls })
+                    }
+            ) {
+                if (displayTimed.isNotEmpty()) {
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 24.dp),
+                        contentPadding = PaddingValues(
+                            top = 34.dp,
+                            bottom = if (showControls) 230.dp else 120.dp
+                        ),
+                        verticalArrangement = Arrangement.spacedBy(22.dp)
+                    ) {
+                        itemsIndexed(displayTimed, key = { index, line -> "${line.timeMs}_$index" }) { index, line ->
+                            val isActive = index == activeIndex && !inIntroGap
+                            val isPast = index < activeIndex && !inIntroGap
+                            val distance = kotlin.math.abs(index - activeIndex)
+                            val nextStartMs = displayTimed.getOrNull(index + 1)?.timeMs ?: 0L
+                            val sweep = if (isActive) {
+                                lyricSweepFraction(line, nextStartMs, effectivePositionMs)
+                            } else 0f
 
-                        Text(
-                            text = line.text,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .graphicsLayer {
-                                    this.alpha = alpha
-                                    transformOrigin = TransformOrigin(0f, 0.5f)
-                                    scaleX = lineScale
-                                    scaleY = lineScale
-                                }
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable { onSeekTo((line.timeMs - offsetMs).coerceAtLeast(0L)) }
-                                .padding(vertical = 3.dp),
-                            textAlign = TextAlign.Start,
-                            fontSize = 25.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = textColor,
-                            lineHeight = 32.sp,
-                            style = androidx.compose.ui.text.TextStyle(
-                                shadow = if (isActive) Shadow(
-                                    color = Color.White.copy(alpha = 0.38f),
-                                    offset = Offset.Zero,
-                                    blurRadius = if (lowMemory) 8f else 18f
-                                ) else null
+                            MochyKaraokeLyricLine(
+                                text = line.text,
+                                isActive = isActive,
+                                isPast = isPast,
+                                distance = distance,
+                                sweepFraction = sweep,
+                                lowMemory = lowMemory,
+                                onClick = { onSeekTo((line.timeMs - offsetMs).coerceAtLeast(0L)) }
                             )
+                        }
+                    }
+                } else if (lyrics.isNotBlank()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 24.dp, vertical = 20.dp)
+                    ) {
+                        Text(
+                            text = lyrics,
+                            fontSize = 24.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White.copy(alpha = 0.94f),
+                            textAlign = TextAlign.Start,
+                            lineHeight = 33.sp
                         )
                     }
+                } else {
+                    Box(
+                        modifier = Modifier.fillMaxSize().padding(28.dp),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Icon(
+                                Icons.Default.Lyrics,
+                                contentDescription = null,
+                                tint = Color.White.copy(alpha = 0.6f),
+                                modifier = Modifier.size(38.dp)
+                            )
+                            Text(
+                                text = lyricsStatus,
+                                color = Color.White.copy(alpha = 0.88f),
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Surface(
+                                    color = Color.White.copy(alpha = 0.16f),
+                                    shape = RoundedCornerShape(50),
+                                    modifier = Modifier.clip(RoundedCornerShape(50)).clickable { onRetry() }
+                                ) {
+                                    Text(
+                                        text = "Retry",
+                                        color = Color.White,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 14.sp,
+                                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
+                                    )
+                                }
+                                Surface(
+                                    color = Color.White.copy(alpha = 0.16f),
+                                    shape = RoundedCornerShape(50),
+                                    modifier = Modifier.clip(RoundedCornerShape(50)).clickable { showEditor = true }
+                                ) {
+                                    Text(
+                                        text = "Paste lyrics or LRC",
+                                        color = Color.White,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 14.sp,
+                                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
-            } else if (lyrics.isNotBlank()) {
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 22.dp, vertical = 20.dp)
+
+                // Bottom fade & toggleable player controls overlay matching 0:00–0:03 of the recording!
+                AnimatedVisibility(
+                    visible = showControls && !showEditor,
+                    enter = fadeIn(tween(200)) + expandVertically(tween(220), expandFrom = Alignment.Bottom),
+                    exit = fadeOut(tween(180)) + shrinkVertically(tween(200), shrinkTowards = Alignment.Bottom),
+                    modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
                 ) {
-                    Text(
-                        text = lyrics,
-                        fontSize = 22.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White.copy(alpha = 0.94f),
-                        textAlign = TextAlign.Start,
-                        lineHeight = 31.sp
-                    )
-                }
-            } else {
-                Box(
-                    modifier = Modifier.weight(1f).fillMaxWidth().padding(28.dp),
-                    contentAlignment = Alignment.CenterStart
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Icon(
-                            Icons.Default.Lyrics,
-                            contentDescription = null,
-                            tint = Color.White.copy(alpha = 0.55f),
-                            modifier = Modifier.size(38.dp)
-                        )
-                        Text(
-                            text = lyricsStatus,
-                            color = Color.White.copy(alpha = 0.85f),
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Surface(
-                                color = Color.White.copy(alpha = 0.14f),
-                                shape = RoundedCornerShape(50),
-                                modifier = Modifier.clip(RoundedCornerShape(50)).clickable { onRetry() }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(
+                                Brush.verticalGradient(
+                                    colorStops = arrayOf(
+                                        0.0f to Color.Transparent,
+                                        0.28f to richBottom.copy(alpha = 0.80f),
+                                        1.0f to Color(0xD80A0912)
+                                    )
+                                )
+                            )
+                            .padding(horizontal = 24.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        // Right-aligned chevron collapse + heart buttons matching video
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Surface(
+                                    color = Color.White.copy(alpha = 0.14f),
+                                    shape = CircleShape,
+                                    modifier = Modifier.size(34.dp).clip(CircleShape).clickable {
+                                        showControls = false
+                                    }
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            Icons.Default.KeyboardArrowUp,
+                                            contentDescription = "Hide controls",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(19.dp)
+                                        )
+                                    }
+                                }
+                                Surface(
+                                    color = Color.White.copy(alpha = if (isFavorite) 0.24f else 0.14f),
+                                    shape = CircleShape,
+                                    modifier = Modifier.size(34.dp).clip(CircleShape).clickable(onClick = onFavorite)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                                            contentDescription = "Favourite",
+                                            tint = if (isFavorite) Color(0xFFFF6B81) else Color.White,
+                                            modifier = Modifier.size(17.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // Thin white seekbar + tabular clock labels
+                        val durMs = durationState.longValue.coerceAtLeast(1L)
+                        val posMs = positionState.longValue.coerceIn(0L, durMs)
+                        val shownFrac = if (isLocalScrub) scrubFrac else (posMs.toFloat() / durMs.toFloat()).coerceIn(0f, 1f)
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Slider(
+                                value = shownFrac,
+                                onValueChange = { f ->
+                                    isLocalScrub = true
+                                    scrubFrac = f
+                                },
+                                onValueChangeFinished = {
+                                    val targetMs = (scrubFrac * durMs).toLong().coerceAtLeast(0L)
+                                    isLocalScrub = false
+                                    onSeekTo(targetMs)
+                                },
+                                modifier = Modifier.fillMaxWidth().height(20.dp),
+                                colors = SliderDefaults.colors(
+                                    thumbColor = Color.White,
+                                    activeTrackColor = Color.White,
+                                    inactiveTrackColor = Color.White.copy(alpha = 0.28f)
+                                )
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Text(
-                                    text = "Retry",
-                                    color = Color.White,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 14.sp,
-                                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
+                                    text = formatTime((shownFrac * durMs).toLong()),
+                                    color = Color.White.copy(alpha = 0.78f),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum")
+                                )
+                                Text(
+                                    text = formatTime(durMs),
+                                    color = Color.White.copy(alpha = 0.78f),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum")
                                 )
                             }
-                            Surface(
-                                color = Color.White.copy(alpha = 0.14f),
-                                shape = RoundedCornerShape(50),
-                                modifier = Modifier.clip(RoundedCornerShape(50)).clickable { showEditor = true }
-                            ) {
-                                Text(
-                                    text = "Paste lyrics or LRC",
-                                    color = Color.White,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 14.sp,
-                                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
+                        }
+
+                        // Airy pure-white transport trio (matching the recording!)
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceEvenly,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            IconButton(onClick = onPrevious, modifier = Modifier.size(48.dp)) {
+                                Icon(Icons.Default.FastRewind, "Previous", tint = Color.White, modifier = Modifier.size(34.dp))
+                            }
+                            IconButton(onClick = onPlayPause, modifier = Modifier.size(60.dp)) {
+                                Icon(
+                                    imageVector = if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                    contentDescription = if (playing) "Pause" else "Play",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(46.dp)
                                 )
+                            }
+                            IconButton(onClick = onNext, modifier = Modifier.size(48.dp)) {
+                                Icon(Icons.Default.FastForward, "Next", tint = Color.White, modifier = Modifier.size(34.dp))
+                            }
+                        }
+
+                        // Compact Next Song pill matching the bottom of the recording
+                        if (nextTrack != null) {
+                            Surface(
+                                color = Color.White.copy(alpha = 0.12f),
+                                shape = RoundedCornerShape(16.dp),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .clickable(onClick = onOpenQueue)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    ArtworkView(nextTrack.thumbnailUrl, Modifier.size(32.dp), 8.dp, lowMemory = lowMemory)
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("Next Song", color = Color.White.copy(alpha = 0.62f), fontSize = 10.sp)
+                                        Text(
+                                            text = "${nextTrack.title}${if (nextTrack.artist.isNotBlank()) " - ${nextTrack.artist}" else ""}",
+                                            color = Color.White,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
                             }
                         }
                     }

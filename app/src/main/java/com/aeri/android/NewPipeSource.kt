@@ -275,7 +275,7 @@ object NewPipeSource {
                 }
                 .distinctBy { it.pageUrl }
 
-            val songs = MusicOnlyFilter.filterTracks(rawTracks, strict = false).take(8)
+            val songs = MusicOnlyFilter.prioritizeMusic(rawTracks, strictOrder = false).take(12)
             val result = CategorizedSearchSuggestions(
                 queries = queryCompletions,
                 songs = songs,
@@ -313,9 +313,9 @@ object NewPipeSource {
                     )
                 }
                 .distinctBy { it.pageUrl }
-            // Balanced music-only filtering keeps genuine songs/official audio/music videos
-            // while excluding Shorts, podcasts, reactions, and non-music clutter.
-            val tracks = MusicOnlyFilter.filterTracks(rawTracks, strict = false).take(30)
+            // Prioritize songs, official audio, and music videos at the top
+            // while keeping remaining non-music results available further down.
+            val tracks = MusicOnlyFilter.prioritizeMusic(rawTracks, strictOrder = false).take(36)
             if (tracks.isNotEmpty()) {
                 searchCache.put(key, tracks)
             }
@@ -357,7 +357,7 @@ object NewPipeSource {
                 }
                 .distinctBy { it.pageUrl }
                 .toList()
-            val filtered = MusicOnlyFilter.filterTracks(rawRelated, strict = true)
+            val filtered = MusicOnlyFilter.prioritizeMusic(rawRelated, strictOrder = true)
             if (filtered.isNotEmpty()) {
                 relatedCache.put(normalizedUrl, filtered)
             }

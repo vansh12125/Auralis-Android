@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
 import android.os.Build
+import android.provider.Settings
 import android.text.Html
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
@@ -20,6 +21,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -39,6 +41,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AspectRatio
+import androidx.compose.material.icons.filled.BrightnessHigh
+import androidx.compose.material.icons.filled.BrightnessLow
+import androidx.compose.material.icons.filled.BrightnessMedium
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FastForward
@@ -54,6 +59,8 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.VolumeDown
+import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -169,6 +176,34 @@ fun FullscreenVideoPlayer(
     var seekFlashTick by remember { mutableIntStateOf(0) }
     var fillScreen by remember { mutableStateOf(false) } // false = exact 16:9 fit, true = edge-to-edge crop fill
 
+    // Left-side brightness & right-side volume vertical swipe gesture state
+    val initialBrightness = remember(activity, context) {
+        val winVal = activity?.window?.attributes?.screenBrightness ?: -1f
+        if (winVal in 0f..1f) {
+            winVal
+        } else {
+            runCatching {
+                Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS, 128) / 255f
+            }.getOrDefault(0.5f).coerceIn(0.05f, 1f)
+        }
+    }
+    var gestureBrightness by remember { mutableFloatStateOf(initialBrightness) }
+    var gestureVolume by remember { mutableFloatStateOf(deviceVolume) }
+    var activeSwipeSide by remember { mutableIntStateOf(0) } // -1 left brightness, +1 right volume, 0 none
+    var isDraggingSwipe by remember { mutableStateOf(false) }
+    var swipeHideTick by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(deviceVolume, isDraggingSwipe) {
+        if (!isDraggingSwipe) gestureVolume = deviceVolume
+    }
+
+    LaunchedEffect(swipeHideTick, isDraggingSwipe) {
+        if (!isDraggingSwipe && activeSwipeSide != 0) {
+            delay(900L)
+            activeSwipeSide = 0
+        }
+    }
+
     // Rotate to sensor landscape, extend into display cutout, & hide system bars while fullscreen video is open.
     DisposableEffect(activity, view) {
         val prevOrientation = activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
@@ -176,6 +211,8 @@ fun FullscreenVideoPlayer(
         val prevKeepScreenOn = view.keepScreenOn
         view.keepScreenOn = true
         val window = activity?.window
+        val prevBrightness = window?.attributes?.screenBrightness
+            ?: WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
         val prevCutoutMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && window != null) {
             window.attributes.layoutInDisplayCutoutMode
         } else 0
@@ -190,9 +227,12 @@ fun FullscreenVideoPlayer(
 
         onDispose {
             view.keepScreenOn = prevKeepScreenOn
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && window != null) {
+            if (window != null) {
                 val lp = window.attributes
-                lp.layoutInDisplayCutoutMode = prevCutoutMode
+                lp.screenBrightness = prevBrightness
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    lp.layoutInDisplayCutoutMode = prevCutoutMode
+                }
                 window.attributes = lp
             }
             controller?.show(WindowInsetsCompat.Type.systemBars())
@@ -257,6 +297,46 @@ fun FullscreenVideoPlayer(
                         seekFlashTick++
                     }
                 )
+            }
+            .pointerInput(menuOpen, qualityPickerOpen, songInfoOpen) {
+                if (!menuOpen && !qualityPickerOpen && !songInfoOpen) {
+                    detectVerticalDragGestures(
+                        onDragStart = { startOffset ->
+                            val isLeft = startOffset.x < size.width / 2f
+                            activeSwipeSide = if (isLeft) -1 else 1
+                            isDraggingSwipe = true
+                            if (!isLeft) {
+                                gestureVolume = deviceVolume
+                            }
+                        },
+                        onDragEnd = {
+                            isDraggingSwipe = false
+                            swipeHideTick++
+                        },
+                        onDragCancel = {
+                            isDraggingSwipe = false
+                            swipeHideTick++
+                        },
+                        onVerticalDrag = { change, dragAmount ->
+                            change.consume()
+                            val rangePx = (size.height * 0.65f).coerceAtLeast(180f)
+                            val delta = -dragAmount / rangePx // swipe up increases, swipe down decreases
+                            if (activeSwipeSide < 0) {
+                                val next = (gestureBrightness + delta).coerceIn(0.02f, 1f)
+                                gestureBrightness = next
+                                activity?.window?.let { win ->
+                                    val lp = win.attributes
+                                    lp.screenBrightness = next
+                                    win.attributes = lp
+                                }
+                            } else if (activeSwipeSide > 0) {
+                                val next = (gestureVolume + delta).coerceIn(0f, 1f)
+                                gestureVolume = next
+                                onDeviceVolume(next)
+                            }
+                        }
+                    )
+                }
             }
     ) {
         // Decoupled video surface: defaults to crisp exact 16:9 aspect-fit in horizontal fullscreen
@@ -340,6 +420,74 @@ fun FullscreenVideoPlayer(
                         color = Color.White,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        }
+
+        // Floating vertical Brightness (left) / Volume (right) swipe indicator HUD
+        AnimatedVisibility(
+            visible = activeSwipeSide != 0,
+            enter = fadeIn(tween(110)) + scaleIn(tween(120), initialScale = 0.92f),
+            exit = fadeOut(tween(180)),
+            modifier = Modifier
+                .align(if (activeSwipeSide < 0) Alignment.CenterStart else Alignment.CenterEnd)
+                .padding(horizontal = 36.dp)
+        ) {
+            val isBrightness = activeSwipeSide < 0
+            val level = if (isBrightness) gestureBrightness else gestureVolume
+            val percent = (level * 100f).toInt().coerceIn(0, 100)
+            val hudIcon = if (isBrightness) {
+                when {
+                    level < 0.33f -> Icons.Default.BrightnessLow
+                    level < 0.68f -> Icons.Default.BrightnessMedium
+                    else -> Icons.Default.BrightnessHigh
+                }
+            } else {
+                when {
+                    level <= 0.01f -> Icons.Default.VolumeOff
+                    level < 0.5f -> Icons.Default.VolumeDown
+                    else -> Icons.Default.VolumeUp
+                }
+            }
+            Surface(
+                color = Color(0xB80E0E12),
+                shape = RoundedCornerShape(24.dp),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f))
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = hudIcon,
+                        contentDescription = if (isBrightness) "Brightness" else "Volume",
+                        tint = Color.White,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .width(5.dp)
+                            .height(110.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(Color.White.copy(alpha = 0.24f)),
+                        contentAlignment = Alignment.BottomCenter
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height((110.dp * level.coerceIn(0f, 1f)))
+                                .clip(RoundedCornerShape(50))
+                                .background(Color.White)
+                        )
+                    }
+                    Text(
+                        text = "$percent%",
+                        color = Color.White,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum")
                     )
                 }
             }

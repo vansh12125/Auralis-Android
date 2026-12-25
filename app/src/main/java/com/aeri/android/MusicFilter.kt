@@ -79,6 +79,107 @@ object MusicOnlyFilter {
             }
         }
     }
+
+    /**
+     * Heuristic relevance score favoring genuine songs, official audio/music videos,
+     * topic/VEVO channels, and music platforms while softly demoting non-music clips.
+     * Used to prioritize music first WITHOUT discarding remaining results.
+     */
+    fun musicScore(
+        title: String,
+        artist: String,
+        pageUrl: String,
+        durationSeconds: Long,
+        uploaderVerified: Boolean = false,
+        serviceId: Int = 0
+    ): Int {
+        val cleanTitle = title.trim()
+        if (cleanTitle.isBlank()) return -1_000
+        val lowerTitle = cleanTitle.lowercase(Locale.ROOT)
+        val lowerArtist = artist.lowercase(Locale.ROOT)
+        val lowerUrl = pageUrl.lowercase(Locale.ROOT)
+        val combined = "$cleanTitle $artist"
+
+        var score = 0
+
+        // Non-YouTube music platforms (SoundCloud / Bandcamp) are strongly music-first
+        if (serviceId != 0) score += 28
+
+        // Official music artist / label channels
+        if (lowerArtist.endsWith("- topic") || lowerArtist.contains(" - topic")) score += 42
+        if (lowerArtist.contains("vevo") || lowerArtist.contains("music") ||
+            lowerArtist.contains("records") || lowerArtist.contains("audio") ||
+            lowerArtist.contains("t-series") || lowerArtist.contains("sony music") ||
+            lowerArtist.contains("tips official") || lowerArtist.contains("zee music") ||
+            lowerArtist.contains("saregama") || lowerArtist.contains("yrf")
+        ) score += 22
+        if (uploaderVerified) score += 6
+
+        // Explicit song/music title signals
+        val hasMusicCue = musicPositiveRegex.containsMatchIn(combined)
+        if (hasMusicCue) score += 24
+        if (lowerTitle.contains("official audio") || lowerTitle.contains("official music video") ||
+            lowerTitle.contains("lyric video") || lowerTitle.contains("lyrics") ||
+            lowerTitle.contains("full song") || lowerTitle.contains("audio song")
+        ) score += 20
+
+        // Typical song duration sweet spot (90s–7min)
+        when {
+            durationSeconds in 90L..420L -> score += 14
+            durationSeconds in 60L..89L || durationSeconds in 421L..600L -> score += 5
+            durationSeconds > 1_200L -> score -= 18
+        }
+
+        // Softly demote Shorts and non-music clutter instead of hiding them
+        val isShort = shortsUrlPatterns.any { lowerUrl.contains(it) } ||
+            shortsTitleRegex.containsMatchIn(cleanTitle) ||
+            (durationSeconds in 1L until MIN_SHORT_DURATION_THRESHOLD_SECONDS && serviceId == 0)
+        if (isShort) score -= 75
+
+        if (nonMusicNoiseRegex.containsMatchIn(cleanTitle) && !hasMusicCue) {
+            score -= 48
+        }
+        return score
+    }
+
+    fun isLikelyMusic(track: OnlineTrack): Boolean =
+        musicScore(
+            title = track.title,
+            artist = track.artist,
+            pageUrl = track.pageUrl,
+            durationSeconds = track.durationSeconds,
+            uploaderVerified = track.uploaderVerified,
+            serviceId = track.serviceId
+        ) >= 12
+
+    /**
+     * Ranks music tracks first while keeping all remaining non-empty results below
+     * (preserving original relative order within each tie bucket).
+     */
+    fun prioritizeMusic(tracks: List<OnlineTrack>, strictOrder: Boolean = false): List<OnlineTrack> {
+        if (tracks.isEmpty()) return emptyList()
+        return tracks
+            .asSequence()
+            .filter { it.title.isNotBlank() }
+            .withIndex()
+            .sortedWith(
+                compareByDescending<IndexedValue<OnlineTrack>> { (_, track) ->
+                    val s = musicScore(
+                        title = track.title,
+                        artist = track.artist,
+                        pageUrl = track.pageUrl,
+                        durationSeconds = track.durationSeconds,
+                        uploaderVerified = track.uploaderVerified,
+                        serviceId = track.serviceId
+                    )
+                    if (strictOrder && track.durationSeconds > MAX_SONG_DURATION_SECONDS &&
+                        !track.title.contains("album", ignoreCase = true)
+                    ) s - 24 else s
+                }.thenBy { it.index }
+            )
+            .map { it.value }
+            .toList()
+    }
 }
 
 /**
@@ -130,7 +231,14 @@ class LruTtlCache<K, V>(
 /**
  * Pure-Kotlin timed lyric entry and parser shared between UI and unit tests.
  */
-data class TimedLyric(val timeMs: Long, val text: String)
+data class TimedWord(val startMs: Long, val endMs: Long, val text: String)
+
+data class TimedLyric(
+    val timeMs: Long,
+    val text: String,
+    val words: List<TimedWord> = emptyList(),
+    val endTimeMs: Long = 0L
+)
 
 object LyricParser {
     private val timestampRegex = Regex("\\[(\\d{1,2}):(\\d{2})(?:[.:](\\d{1,3}))?\\]")
