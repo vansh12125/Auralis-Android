@@ -13,7 +13,7 @@
   [![Kotlin](https://img.shields.io/badge/Kotlin-Compose-7F52FF?logo=kotlin&logoColor=white)](https://kotlinlang.org/)
   [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 
-  **[Download Auralis v0.4.0](https://github.com/vansh12125/Auralis-Android/releases/download/v0.4.0/Auralis-v0.4.0.apk) · [Release Notes](https://github.com/vansh12125/Auralis-Android/releases/tag/v0.4.0) · [All Releases](https://github.com/vansh12125/Auralis-Android/releases) · [Source Code](https://github.com/vansh12125/Auralis-Android/archive/refs/heads/main.zip)**
+  **[Download Auralis v0.4.1](https://github.com/vansh12125/Auralis-Android/releases/download/v.0.4.1/Auralis-v0.4.1.apk) · [Release Notes](https://github.com/vansh12125/Auralis-Android/releases/tag/v.0.4.1) · [All Releases](https://github.com/vansh12125/Auralis-Android/releases) · [Source Code](https://github.com/vansh12125/Auralis-Android/archive/refs/heads/main.zip)**
 
 </div>
 
@@ -21,7 +21,7 @@
 
 ## Overview
 
-**Auralis v0.4.0** brings a redesigned full-screen audio and video player, a multi-source lyrics engine, channel discovery and dedicated channel pages, and a new set of controls for smoother playback on slower or limited data connections.
+**Auralis v0.4.1** brings a redesigned full-screen audio and video player, a multi-source lyrics engine, channel discovery and dedicated channel pages, and a new set of controls for smoother playback on slower or limited data connections.
 
 Auralis is an Android music player built with Kotlin and Jetpack Compose. It combines online music discovery with a personal music library, customizable playback, queue management, and background listening. Playback is powered by AndroidX Media3.
 
@@ -61,6 +61,8 @@ The screenshots below show Auralis running on Android, including its main screen
 ### Music discovery and library
 - **Discover music** — browse search-based shelves for trending tracks, music videos, new releases, and album or mix searches.
 - **Search** — find songs, topics, and channels. Open channel pages with channel information, songs, and videos.
+- **Music-first ranking** — prioritizes official audio, music videos, Topic/label channels, and music-platform results while keeping other results available.
+- **Search filters** — narrow results to All, Songs, Videos, or Channels; All separates music results from other results.
 - **Provider fallback** — NewPipe is the primary extractor; Piped public API instances are used as a fallback for supported searches and stream resolution.
 - **Personal library** — save favourites and import audio files stored on your device.
 - **Playlists** — create and manage custom playlists, import/export playlist JSON, and import Spotify playlist links or Exportify CSV files.
@@ -69,6 +71,7 @@ The screenshots below show Auralis running on Android, including its main screen
 - **Separate audio and video playback** — video playback is decoupled from the audio player to help audio continue smoothly while video buffers or changes quality.
 - **Full-screen player** — portrait 9:16 presentation for audio and video, with blurred artwork depth in audio mode and a translucent Lyrics, Queue, and EQ dock.
 - **Landscape video** — 16:9 aspect-fit and Fill display options, with display-cutout support.
+- **Landscape swipe gestures** — swipe on the left side to adjust brightness and on the right side to adjust volume, with on-screen indicators and brightness restoration when exiting.
 - **Playback controls** — seek, 10-second skip, playback speed, shuffle, repeat, queue controls, playlist actions, Like, and Share.
 - **Background playback** — Android Media3 media session, media notification, audio focus handling, and pause-on-headphone-disconnect behaviour.
 - **Offline downloads** — save supported audio streams for offline playback, with download status and progress.
@@ -76,6 +79,9 @@ The screenshots below show Auralis running on Android, including its main screen
 
 ### Lyrics
 - **Multi-source lyrics** — synced and plain lyrics from LyricsPlus, LRCLIB, BetterLyrics, JioSaavn, NetEase, Kugou, YouTube Captions (JSON3), and lyrics.ovh.
+- **Karaoke-style sync** — smooth, character-accurate lyric highlighting with word/syllable timing from supported LyricsPlus and BetterLyrics responses.
+- **Ambient lyrics backdrop** — artwork-driven gradients and depth blur, simplified automatically in Lite Mode.
+- **Redesigned lyrics controls** — tap the lyrics canvas to toggle playback controls, with source, sync offset, refresh, and manual-edit options.
 - **Improved track matching** — uses JioSaavn and iTunes artist information to improve matching for label-uploaded and Bollywood tracks.
 - **Fast track switching** — deduplicates in-flight lookups, cancels outdated requests, and avoids caching temporary offline errors.
 
@@ -96,9 +102,9 @@ Feature availability depends on the source stream and Android device. Stream for
 
 ## Download and install
 
-### Latest version — v0.4.0
+### Latest version — v0.4.1
 
-<https://github.com/vansh12125/Auralis-Android/releases/download/v0.4.0/Auralis-v0.4.0.apk>
+<https://github.com/vansh12125/Auralis-Android/releases/download/v.0.4.1/Auralis-v0.4.1.apk>
 
 1. Download the APK on your Android device.
 2. Open the downloaded APK.
@@ -107,7 +113,7 @@ Feature availability depends on the source stream and Android device. Stream for
 
 - **Minimum Android:** Android 8.0 (API 26)
 - **Package:** `com.aeri.android`
-- **Version:** `0.4.0`
+- **Version:** `0.4.1`
 
 > **Build type:** The distributed APK is a debug-signed testing build, not a Play Store production-signed build. Android may ask you to allow installation from the app used to open the APK.
 
