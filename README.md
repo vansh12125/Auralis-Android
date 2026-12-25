@@ -21,7 +21,7 @@
 
 ## Overview
 
-**Auralis v0.4.1** brings a redesigned full-screen audio and video player, a multi-source lyrics engine, channel discovery and dedicated channel pages, and a new set of controls for smoother playback on slower or limited data connections.
+**Auralis v0.4.1** brings karaoke-style lyrics with word-level timing, a redesigned lyrics interface and ambient artwork effects, landscape video swipe gestures for brightness and volume, and music-first search with dedicated filter chips.
 
 Auralis is an Android music player built with Kotlin and Jetpack Compose. It combines online music discovery with a personal music library, customizable playback, queue management, and background listening. Playback is powered by AndroidX Media3.
 
