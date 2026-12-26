@@ -15,6 +15,8 @@
 
   **[Download Auralis v0.4.1](https://github.com/vansh12125/Auralis-Android/releases/download/v.0.4.1/Auralis-v0.4.1.apk) · [Release Notes](https://github.com/vansh12125/Auralis-Android/releases/tag/v.0.4.1) · [All Releases](https://github.com/vansh12125/Auralis-Android/releases) · [Source Code](https://github.com/vansh12125/Auralis-Android/archive/refs/heads/main.zip)**
 
+  [![Get it on Orion Store](https://raw.githubusercontent.com/RookieEnough/Orion-Store/main/assets/orion-badge.png)](https://rookieenough.github.io/Orion-Data/app/?id=auralis-android)
+
 </div>
 
 ---
