@@ -1,3 +1,27 @@
+## What's New in Auralis v0.4.2
+
+### Music Recognition (Shazam-Style)
+- **Dedicated Recognition Screen**: Tap the waveform button in the Search header or empty search bar to identify songs playing around you, styled to match Auralis's pure AMOLED **Mochy** theme.
+- **Animated Listening UI**: Features a spring-press center orb, live microphone-reactive pulsing ripple rings (StartOffset continuous waves), an animated 5-bar equalizer while listening, progress ring, smooth AnimatedContent transitions, and a dynamic album-art ambient gradient when a match is found.
+- **Free Acoustic Fingerprinting**: Pure-Kotlin Shazam-compatible signature generator (ShazamSignature.kt) with no paid API keys or extra Gradle dependencies, supporting progressive lookups (~4s, ~7s, ~11s) and sample-rate fallback (16 kHz → 44.1 kHz → 48 kHz).
+- **Complete Permission Handling**: Handles RECORD\_AUDIO runtime prompts, rationale explanations, permanently denied detection with an **Open App Settings** shortcut, missing-microphone detection, and automatic permission re-checking on resume.
+- **Validation, Error Recovery &amp; Audio Safety**: Checks internet connectivity, microphone availability/busy state, read errors, room silence / too-quiet audio, rate limits (429), timeouts, server errors, malformed JSON, and safe microphone release on stop/cancel. Automatically pauses Auralis playback while listening and resumes if canceled or unmatched.
+- **Play Options &amp; All Streaming Links**: After matching a song, shows artwork, title, artist, album, year, genre, label, and explicit metadata; auto-searches Auralis for **Play**, **Play Next**, **Queue**, **Save**, **Add to Playlist**, **Download**, **Lyrics**, and alternate versions; adds **Share** / **Copy** actions; enriches direct links via Songlink/Odesli for **Shazam**, **YouTube**, **YT Music**, **Spotify**, **Apple Music**, and **JioSaavn** (with search fallbacks); and saves up to 20 recent identifications locally with delete and clear-all options.
+
+### Bug Fixes &amp; Stability
+- Fixed Unresolved reference errors for encodeQuery / encodePath by moving them to file-level helpers in SongRecognizer.kt.
+- Fixed the nullable @Composable lambda inference hazard on MochyPillSearchField's trailing slot in MainActivity.kt.
+- Marshaled all recognizer UI state callbacks onto Dispatchers.Main.immediate, added proper CancellationException propagation, guarded AudioRecord.stop() with STATE\_INITIALIZED, added a wall-clock timeout against hung OEM read() loops, guarded JSON "null" strings, deduplicated LazyColumn keys, and fixed exit-transition flashing when rescanning.
+- Added safe FLAG\_ACTIVITY\_NEW\_TASK handling for non-Activity contexts when opening external links, sharing, or launching App Settings.
+
+### Release Checklist
+- **Tag:** v0.4.2
+- **APK:** Auralis-v0.4.2.apk
+- **Min Android:** 8.0 (API 26)
+- **New Permission:** RECORD\_AUDIO (optional microphone hardware feature)
+
+---
+
 ## What's New in Auralis v0.4.0
 
 ### Video Playback, Low-Data Optimization & Data Saver
