@@ -525,6 +525,7 @@ fun AeriApp() {
     var showFullPlayer by remember { mutableStateOf(false) }
     var showLyricsOverlay by remember { mutableStateOf(false) }
     var showEqualizerOverlay by remember { mutableStateOf(false) }
+    var showSongRecognition by remember { mutableStateOf(false) }
     var showDescription by remember { mutableStateOf(false) }
     var showQueue by remember { mutableStateOf(false) }
     var showSpeedDialog by remember { mutableStateOf(false) }
@@ -1357,15 +1358,16 @@ fun AeriApp() {
 
     val inSettingsView = showSettings || tab == 3
     val showDockChrome = !showFullPlayer && !showFullscreenVideo && !showLyricsOverlay && !showEqualizerOverlay &&
-        !showAbout && openPlaylist == null && !(inSettingsView && settingsPage != "main")
+        !showSongRecognition && !showAbout && openPlaylist == null && !(inSettingsView && settingsPage != "main")
     val bottomClearance = if (showDockChrome) {
         if (currentTrack != null) 168.dp else 98.dp
     } else 24.dp
 
     MaterialTheme(colorScheme = colorScheme) {
-        BackHandler(enabled = showFullscreenVideo || showEqualizerOverlay || showLyricsOverlay || showSettings || showAbout || showFullPlayer || openPlaylist != null || selectedChannel != null || selectedMood != null || (tab == 3 && settingsPage != "main")) {
+        BackHandler(enabled = showFullscreenVideo || showSongRecognition || showEqualizerOverlay || showLyricsOverlay || showSettings || showAbout || showFullPlayer || openPlaylist != null || selectedChannel != null || selectedMood != null || (tab == 3 && settingsPage != "main")) {
             when {
                 showFullscreenVideo -> showFullscreenVideo = false
+                showSongRecognition -> showSongRecognition = false
                 showEqualizerOverlay -> showEqualizerOverlay = false
                 showLyricsOverlay -> showLyricsOverlay = false
                 showAbout -> { showAbout = false; tab = 3; showSettings = false; settingsPage = "main" }
@@ -1387,11 +1389,11 @@ fun AeriApp() {
                 modifier = Modifier
                     .fillMaxSize()
                     .then(
-                        if (!showFullPlayer && !showLyricsOverlay && !showEqualizerOverlay && selectedChannel == null && tab != 0) Modifier.statusBarsPadding()
+                        if (!showFullPlayer && !showLyricsOverlay && !showEqualizerOverlay && !showSongRecognition && selectedChannel == null && tab != 0) Modifier.statusBarsPadding()
                         else Modifier
                     )
             ) {
-                if (!showFullPlayer && !showLyricsOverlay && !showEqualizerOverlay && openPlaylist == null &&
+                if (!showFullPlayer && !showLyricsOverlay && !showEqualizerOverlay && !showSongRecognition && openPlaylist == null &&
                     (showAbout || (inSettingsView && settingsPage != "main"))
                 ) {
                     Row(
@@ -1435,6 +1437,65 @@ fun AeriApp() {
                 }
                 Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                     when {
+                    showSongRecognition -> SongRecognitionScreen(
+                        liteMode = liteMode,
+                        isHostAudioPlaying = isPlaying,
+                        favoriteKeys = favoriteKeys,
+                        onPauseHostAudio = {
+                            if (controller?.isPlaying == true) controller?.pause()
+                        },
+                        onResumeHostAudio = {
+                            if (controller?.isPlaying == false && currentTrack != null) controller?.play()
+                        },
+                        onSearchMatches = { q ->
+                            MusicProviderManager.search(q).map(::toAeriTrack)
+                        },
+                        onExtractAccent = { url -> extractArtworkAccent(url) },
+                        onPlayTrack = { track -> playSeedFromDiscovery(track) },
+                        onPlayNext = { QueueCoordinator.addUserTrack(it, playNext = true) },
+                        onAddQueue = { QueueCoordinator.addUserTrack(it, playNext = false) },
+                        onFavorite = { toggleFavorite(it) },
+                        onAddToPlaylist = { addToPlaylistTrack = it },
+                        onDownload = { enqueueDownload(it) },
+                        onOpenLyricsForTrack = { track ->
+                            showSongRecognition = false
+                            playSeedFromDiscovery(track)
+                            showLyricsOverlay = true
+                        },
+                        onOpenInSearch = { q ->
+                            val normalized = q.trim()
+                            showSongRecognition = false
+                            tab = 1
+                            selectedMood = null
+                            selectedChannel = null
+                            if (normalized.isNotBlank()) {
+                                query = normalized
+                                hasSubmittedSearch = true
+                                searchResults = emptyList()
+                                searchChannels = emptyList()
+                                scope.launch {
+                                    isSearching = true
+                                    searchStatus = "Searching music…"
+                                    try {
+                                        val tracks = runCatching { MusicProviderManager.search(normalized).map(::toAeriTrack) }
+                                            .getOrDefault(emptyList())
+                                        searchResults = tracks
+                                        searchStatus = if (tracks.isEmpty()) {
+                                            "No music results found. Try another search."
+                                        } else {
+                                            "${tracks.size} tracks found · tap one to listen"
+                                        }
+                                    } catch (error: Exception) {
+                                        searchStatus = error.message?.take(150) ?: "Search failed. Check your connection."
+                                    } finally {
+                                        isSearching = false
+                                    }
+                                }
+                            }
+                        },
+                        onClose = { showSongRecognition = false }
+                    )
+
                     showEqualizerOverlay -> Column(Modifier.fillMaxSize().background(MochyColors.Bg).statusBarsPadding()) {
                         Row(
                             Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
@@ -1930,6 +1991,7 @@ fun AeriApp() {
                                 liteMode = liteMode,
                                 bottomPadding = bottomClearance,
                                 onOpenSettings = { selectedChannel = null; tab = 3; showSettings = false; settingsPage = "main"; selectedMood = null },
+                                onOpenRecognize = { showSongRecognition = true },
                                 onOpenMood = { mood -> selectedMood = mood },
                                 onOpenChannel = { channel -> selectedChannel = channel },
                                 onSearch = { submittedQuery ->
@@ -2530,6 +2592,7 @@ private fun DiscoverScreen(
     liteMode: Boolean,
     bottomPadding: Dp,
     onOpenSettings: () -> Unit,
+    onOpenRecognize: () -> Unit,
     onOpenMood: (MochyMoodCategory) -> Unit,
     onOpenChannel: (SearchChannelItem) -> Unit,
     onSearch: (String) -> Unit,
@@ -2600,6 +2663,13 @@ private fun DiscoverScreen(
                     modifier = Modifier.weight(1f)
                 )
                 MochyCircleIconButton(
+                    icon = Icons.Default.GraphicEq,
+                    contentDescription = "Recognize music",
+                    onClick = onOpenRecognize,
+                    containerColor = MochyColors.CardElevated
+                )
+                Spacer(Modifier.width(8.dp))
+                MochyCircleIconButton(
                     icon = Icons.Default.Person,
                     contentDescription = "Settings",
                     onClick = onOpenSettings
@@ -2612,7 +2682,26 @@ private fun DiscoverScreen(
                 value = query,
                 onValueChange = onQueryChange,
                 placeholder = "Search songs, artists, moods…",
-                onSubmit = { submitSearch() }
+                onSubmit = { submitSearch() },
+                trailing = if (query.isEmpty()) {
+                    {
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(MochyColors.CardElevated)
+                                .clickable(onClick = onOpenRecognize),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.GraphicEq,
+                                contentDescription = "Recognize playing song",
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                } else null
             )
         }
 
