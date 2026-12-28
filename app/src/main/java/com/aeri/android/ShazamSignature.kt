@@ -140,7 +140,8 @@ private class ShazamFingerprintGenerator {
             val before = scaleMagnitude(spectrum[bin - 1])
             val after = scaleMagnitude(spectrum[bin + 1])
             val denom = mag * 2.0 - before - after
-            val corrected = bin * 64.0 + if (denom == 0.0) 0.0 else (after - before) * 32.0 / denom
+            val shift = if (denom == 0.0) 0.0 else (after - before) * 32.0 / denom
+            val corrected = bin * 64.0 + shift
             val hertz = corrected * (SHAZAM_SIGNATURE_RATE / 2.0 / 1024.0 / 64.0)
             val band = when {
                 hertz < 250.0 -> continue
@@ -150,7 +151,10 @@ private class ShazamFingerprintGenerator {
                 hertz <= 5500.0 -> 3
                 else -> continue
             }
-            bands[band].add(FingerprintPeak(spreadWritten - 46, mag.toInt(), corrected.toInt()))
+            val safePass = (spreadWritten - 46).coerceAtLeast(0)
+            val safeMag = mag.toInt().coerceIn(0, 0xFFFF)
+            val safeBin = corrected.toInt().coerceIn(0, 0xFFFF)
+            bands[band].add(FingerprintPeak(safePass, safeMag, safeBin))
             totalPeaks++
         }
     }

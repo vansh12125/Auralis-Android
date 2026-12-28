@@ -1477,14 +1477,15 @@ fun AeriApp() {
                                     isSearching = true
                                     searchStatus = "Searching music…"
                                     try {
-                                        val tracks = runCatching { MusicProviderManager.search(normalized).map(::toAeriTrack) }
-                                            .getOrDefault(emptyList())
-                                        searchResults = tracks
-                                        searchStatus = if (tracks.isEmpty()) {
+                                        val tracks = MusicProviderManager.search(normalized).map(::toAeriTrack)
+                                        searchResults = tracks.distinctBy { it.uri }
+                                        searchStatus = if (searchResults.isEmpty()) {
                                             "No music results found. Try another search."
                                         } else {
-                                            "${tracks.size} tracks found · tap one to listen"
+                                            "${searchResults.size} tracks found · tap one to listen"
                                         }
+                                    } catch (e: kotlinx.coroutines.CancellationException) {
+                                        throw e
                                     } catch (error: Exception) {
                                         searchStatus = error.message?.take(150) ?: "Search failed. Check your connection."
                                     } finally {
@@ -2683,8 +2684,8 @@ private fun DiscoverScreen(
                 onValueChange = onQueryChange,
                 placeholder = "Search songs, artists, moods…",
                 onSubmit = { submitSearch() },
-                trailing = if (query.isEmpty()) {
-                    {
+                trailing = {
+                    if (query.isEmpty()) {
                         Box(
                             modifier = Modifier
                                 .size(34.dp)
@@ -2701,7 +2702,7 @@ private fun DiscoverScreen(
                             )
                         }
                     }
-                } else null
+                }
             )
         }
 

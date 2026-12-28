@@ -17,6 +17,7 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.StartOffset
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
@@ -299,8 +300,10 @@ fun SongRecognitionScreen(
         if (granted) {
             startListening()
         } else {
-            val permanentlyDenied = !showRationale
-            if (permanentlyDenied) {
+            val act = findActivity(context)
+            val canShowRationaleNow = act != null &&
+                ActivityCompat.shouldShowRequestPermissionRationale(act, Manifest.permission.RECORD_AUDIO)
+            if (!canShowRationaleNow) {
                 showNotice("Microphone blocked. Enable it in App Settings.")
             } else {
                 showNotice("Microphone permission is needed to listen.")
@@ -336,23 +339,32 @@ fun SongRecognitionScreen(
 
         launch {
             if (song.coverUrl.isNotBlank()) {
-                matchAccent = runCatching { onExtractAccent(song.coverUrl) }.getOrNull()
+                matchAccent = try {
+                    onExtractAccent(song.coverUrl)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
             }
         }
 
-        val fetched = runCatching { onSearchMatches(song.searchQuery) }
+        val fetchedList: List<AeriTrack>? = try {
+            onSearchMatches(song.searchQuery)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (err: Exception) {
+            matchSearchError = err.message?.take(120) ?: "Couldn't load playable tracks in Auralis."
+            null
+        }
         searchingMatches = false
-        fetched.fold(
-            onSuccess = { list ->
-                matchedTracks = list.take(5)
-                if (list.isEmpty()) {
-                    matchSearchError = "No stream found inside Auralis yet. Use the links below or search manually."
-                }
-            },
-            onFailure = { err ->
-                matchSearchError = err.message?.take(120) ?: "Couldn't load playable tracks in Auralis."
+        if (fetchedList != null) {
+            val unique = fetchedList.distinctBy { it.uri }.take(5)
+            matchedTracks = unique
+            if (unique.isEmpty()) {
+                matchSearchError = "No stream found inside Auralis yet. Use the links below or search manually."
             }
-        )
+        }
     }
 
     val isActiveScan = state is SongRecognitionState.Listening || state is SongRecognitionState.Matching
@@ -454,16 +466,17 @@ fun SongRecognitionScreen(
             // Main content area
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 AnimatedContent(
-                    targetState = state is SongRecognitionState.Found,
+                    targetState = foundSong,
+                    contentKey = { it?.id },
                     transitionSpec = {
                         (fadeIn(tween(260)) + scaleIn(tween(280), initialScale = 0.96f)) togetherWith
                             fadeOut(tween(180))
                     },
                     label = "recognize_view_switch"
-                ) { isFoundView ->
-                    if (isFoundView && foundSong != null) {
+                ) { activeSong ->
+                    if (activeSong != null) {
                         FoundSongResultView(
-                            song = foundSong,
+                            song = activeSong,
                             accentColor = animatedAccent,
                             matches = matchedTracks,
                             searchingMatches = searchingMatches,
@@ -471,6 +484,7 @@ fun SongRecognitionScreen(
                             favoriteKeys = favoriteKeys,
                             liteMode = liteMode,
                             onPlayTrack = { track ->
+                                pausedPlaybackForScan = false
                                 onPlayTrack(track)
                                 showNotice("Playing \"${track.title}\"")
                             },
@@ -486,14 +500,16 @@ fun SongRecognitionScreen(
                             onAddToPlaylist = { track -> onAddToPlaylist(track) },
                             onDownload = { track ->
                                 onDownload(track)
-                                showNotice("Download started")
+                                showNotice("Queued for download")
                             },
                             onOpenLyrics = { track ->
+                                pausedPlaybackForScan = false
                                 onOpenLyricsForTrack(track)
                             },
                             onOpenInSearch = {
+                                pausedPlaybackForScan = false
                                 stopListening(resumeAudio = false)
-                                onOpenInSearch(foundSong.searchQuery)
+                                onOpenInSearch(activeSong.searchQuery)
                             },
                             onOpenUrl = { url, label ->
                                 openSafeExternalUrl(context, url) { msg ->
@@ -501,10 +517,10 @@ fun SongRecognitionScreen(
                                 }
                             },
                             onShare = {
-                                shareText(context, foundSong.shareText()) { showNotice(it) }
+                                shareText(context, activeSong.shareText()) { showNotice(it) }
                             },
                             onCopy = {
-                                copyToClipboard(context, foundSong.shareText())
+                                copyToClipboard(context, activeSong.shareText())
                                 showNotice("Song & link copied")
                             },
                             onScanAgain = { requestOrStartListening() }
@@ -965,7 +981,7 @@ private fun ScannerStageView(
                 }
             }
 
-            items(history, key = { it.id }) { song ->
+            items(history.distinctBy { it.id }, key = { it.id }) { song ->
                 RecognitionHistoryRow(
                     song = song,
                     liteMode = liteMode,
@@ -1018,8 +1034,9 @@ private fun ShazamAnimatedOrb(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = if (isListening || isMatching) 1600 else 2800, delayMillis = 520, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Restart
+            animation = tween(durationMillis = if (isListening || isMatching) 1600 else 2800, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Restart,
+            initialStartOffset = StartOffset(520)
         ),
         label = "ring_2"
     )
@@ -1027,8 +1044,9 @@ private fun ShazamAnimatedOrb(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1600, delayMillis = 1040, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Restart
+            animation = tween(durationMillis = 1600, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Restart,
+            initialStartOffset = StartOffset(1040)
         ),
         label = "ring_3"
     )
@@ -1592,7 +1610,7 @@ private fun FoundSongResultView(
                 }
             }
 
-            items(matches.drop(1), key = { it.uri }) { track ->
+            items(matches.drop(1).distinctBy { it.uri }, key = { it.uri }) { track ->
                 MatchedTrackRow(
                     track = track,
                     liteMode = liteMode,
@@ -1909,7 +1927,7 @@ private fun openAppSettings(context: Context, onError: (String) -> Unit) {
             Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
             Uri.fromParts("package", context.packageName, null)
         ).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         context.startActivity(intent)
     }.onFailure {
@@ -1927,7 +1945,7 @@ private fun openSafeExternalUrl(context: Context, rawUrl: String, onError: (Stri
     }
     runCatching {
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(trimmed)).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         context.startActivity(intent)
     }.onFailure {
@@ -1940,10 +1958,9 @@ private fun shareText(context: Context, text: String, onError: (String) -> Unit)
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
             putExtra(Intent.EXTRA_TEXT, text)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         val chooser = Intent.createChooser(intent, "Share recognized song").apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         context.startActivity(chooser)
     }.onFailure {

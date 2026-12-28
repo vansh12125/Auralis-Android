@@ -9,7 +9,6 @@ import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
-import android.os.Build
 import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CancellationException
@@ -309,10 +308,17 @@ object SongRecognizer {
         val caps = cm.getNetworkCapabilities(activeNetwork) ?: return false
         return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
             (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) ||
-                Build.VERSION.SDK_INT < Build.VERSION_CODES.M ||
                 caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
                 caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ||
                 caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET))
+    }
+
+    private suspend fun emitState(
+        onState: (SongRecognitionState) -> Unit,
+        next: SongRecognitionState
+    ): SongRecognitionState = withContext(Dispatchers.Main.immediate) {
+        onState(next)
+        next
     }
 
     /**
@@ -325,33 +331,45 @@ object SongRecognizer {
         onState: (SongRecognitionState) -> Unit
     ): SongRecognitionState = withContext(Dispatchers.IO) {
         if (!hasMicrophoneHardware(context)) {
-            return@withContext SongRecognitionState.Error(
-                kind = RecognitionErrorKind.NoMicrophone,
-                message = "No microphone detected",
-                detail = "This device doesn't report an available microphone."
-            ).also(onState)
+            return@withContext emitState(
+                onState,
+                SongRecognitionState.Error(
+                    kind = RecognitionErrorKind.NoMicrophone,
+                    message = "No microphone detected",
+                    detail = "This device doesn't report an available microphone."
+                )
+            )
         }
         if (!hasRecordAudioPermission(context)) {
-            return@withContext SongRecognitionState.Error(
-                kind = RecognitionErrorKind.PermissionDenied,
-                message = "Microphone access is required",
-                detail = "Allow microphone permission to listen to nearby music."
-            ).also(onState)
+            return@withContext emitState(
+                onState,
+                SongRecognitionState.Error(
+                    kind = RecognitionErrorKind.PermissionDenied,
+                    message = "Microphone access is required",
+                    detail = "Allow microphone permission to listen to nearby music."
+                )
+            )
         }
         if (!hasInternetConnection(context)) {
-            return@withContext SongRecognitionState.Error(
-                kind = RecognitionErrorKind.NoInternet,
-                message = "No internet connection",
-                detail = "Connect to Wi-Fi or mobile data and try again."
-            ).also(onState)
+            return@withContext emitState(
+                onState,
+                SongRecognitionState.Error(
+                    kind = RecognitionErrorKind.NoInternet,
+                    message = "No internet connection",
+                    detail = "Connect to Wi-Fi or mobile data and try again."
+                )
+            )
         }
 
         val session = createAudioRecorder()
-            ?: return@withContext SongRecognitionState.Error(
-                kind = RecognitionErrorKind.AudioInitFailed,
-                message = "Couldn't open microphone",
-                detail = "Another app or phone call may be using the microphone. Close it and retry."
-            ).also(onState)
+            ?: return@withContext emitState(
+                onState,
+                SongRecognitionState.Error(
+                    kind = RecognitionErrorKind.AudioInitFailed,
+                    message = "Couldn't open microphone",
+                    detail = "Another app or phone call may be using the microphone. Close it and retry."
+                )
+            )
 
         val recorder = session.recorder
         val sampleRate = session.sampleRate
@@ -373,28 +391,38 @@ object SongRecognizer {
             try {
                 recorder.startRecording()
             } catch (e: SecurityException) {
-                return@withContext SongRecognitionState.Error(
-                    kind = RecognitionErrorKind.PermissionDenied,
-                    message = "Microphone access was revoked",
-                    detail = "Re-enable microphone permission in App Settings."
-                ).also(onState)
+                return@withContext emitState(
+                    onState,
+                    SongRecognitionState.Error(
+                        kind = RecognitionErrorKind.PermissionDenied,
+                        message = "Microphone access was revoked",
+                        detail = "Re-enable microphone permission in App Settings."
+                    )
+                )
             } catch (e: IllegalStateException) {
-                return@withContext SongRecognitionState.Error(
-                    kind = RecognitionErrorKind.AudioInitFailed,
-                    message = "Couldn't start recording",
-                    detail = e.message ?: "The microphone is busy right now."
-                ).also(onState)
+                return@withContext emitState(
+                    onState,
+                    SongRecognitionState.Error(
+                        kind = RecognitionErrorKind.AudioInitFailed,
+                        message = "Couldn't start recording",
+                        detail = e.message ?: "The microphone is busy right now."
+                    )
+                )
             }
 
             if (recorder.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
-                return@withContext SongRecognitionState.Error(
-                    kind = RecognitionErrorKind.AudioInitFailed,
-                    message = "Microphone is busy",
-                    detail = "Another app may be recording audio. Pause it and try again."
-                ).also(onState)
+                return@withContext emitState(
+                    onState,
+                    SongRecognitionState.Error(
+                        kind = RecognitionErrorKind.AudioInitFailed,
+                        message = "Microphone is busy",
+                        detail = "Another app may be recording audio. Pause it and try again."
+                    )
+                )
             }
 
-            onState(
+            emitState(
+                onState,
                 SongRecognitionState.Listening(
                     elapsedMs = 0L,
                     maxMs = MAX_LISTEN_MS,
@@ -406,16 +434,22 @@ object SongRecognizer {
 
             while (capturedCount < maxSamples) {
                 currentCoroutineContext().ensureActive()
+                if (SystemClock.elapsedRealtime() - startMs >= MAX_LISTEN_MS + 1_500L) {
+                    break
+                }
 
                 val read = recorder.read(readChunk, 0, min(readChunk.size, maxSamples - capturedCount))
                 if (read < 0) {
                     consecutiveReadErrors++
                     if (consecutiveReadErrors >= 6) {
-                        return@withContext SongRecognitionState.Error(
-                            kind = RecognitionErrorKind.AudioReadFailed,
-                            message = "Audio capture failed",
-                            detail = audioReadErrorLabel(read)
-                        ).also(onState)
+                        return@withContext emitState(
+                            onState,
+                            SongRecognitionState.Error(
+                                kind = RecognitionErrorKind.AudioReadFailed,
+                                message = "Audio capture failed",
+                                detail = audioReadErrorLabel(read)
+                            )
+                        )
                     }
                     continue
                 }
@@ -441,7 +475,8 @@ object SongRecognizer {
                         attemptNumber > 0 -> "Still listening closely…"
                         else -> "Listening for music…"
                     }
-                    onState(
+                    emitState(
+                        onState,
                         SongRecognitionState.Listening(
                             elapsedMs = elapsedMs,
                             maxMs = MAX_LISTEN_MS,
@@ -462,7 +497,8 @@ object SongRecognizer {
                         continue
                     }
 
-                    onState(
+                    emitState(
+                        onState,
                         SongRecognitionState.Matching(
                             elapsedMs = elapsedMs,
                             maxMs = MAX_LISTEN_MS,
@@ -485,25 +521,31 @@ object SongRecognizer {
                         continue
                     }
 
+                    currentCoroutineContext().ensureActive()
                     val matched = queryShazam(signature)
                     if (matched != null) {
                         val enriched = runCatching { enrichWithSonglink(matched) }.getOrDefault(matched)
-                        return@withContext SongRecognitionState.Found(enriched).also(onState)
+                        currentCoroutineContext().ensureActive()
+                        return@withContext emitState(onState, SongRecognitionState.Found(enriched))
                     }
                 }
             }
 
             // Final check if audio was captured right up to MAX_LISTEN_MS without hitting a final lookup
             if (maxRms < MIN_RMS_THRESHOLD) {
-                return@withContext SongRecognitionState.NoMatch(
-                    tooQuiet = true,
-                    peakCount = lastPeakCount
-                ).also(onState)
+                return@withContext emitState(
+                    onState,
+                    SongRecognitionState.NoMatch(
+                        tooQuiet = true,
+                        peakCount = lastPeakCount
+                    )
+                )
             }
 
             if (attemptNumber == 0 && capturedCount >= sampleRate * 2) {
                 currentCoroutineContext().ensureActive()
-                onState(
+                emitState(
+                    onState,
                     SongRecognitionState.Matching(
                         elapsedMs = MAX_LISTEN_MS,
                         maxMs = MAX_LISTEN_MS,
@@ -518,38 +560,53 @@ object SongRecognizer {
                     val matched = queryShazam(signature)
                     if (matched != null) {
                         val enriched = runCatching { enrichWithSonglink(matched) }.getOrDefault(matched)
-                        return@withContext SongRecognitionState.Found(enriched).also(onState)
+                        currentCoroutineContext().ensureActive()
+                        return@withContext emitState(onState, SongRecognitionState.Found(enriched))
                     }
                 }
             }
 
-            SongRecognitionState.NoMatch(
-                tooQuiet = lastPeakCount == 0,
-                peakCount = lastPeakCount
-            ).also(onState)
+            emitState(
+                onState,
+                SongRecognitionState.NoMatch(
+                    tooQuiet = lastPeakCount == 0,
+                    peakCount = lastPeakCount
+                )
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: RecognizerFailure) {
-            SongRecognitionState.Error(
-                kind = e.kind,
-                message = e.message,
-                detail = e.detail
-            ).also(onState)
+            emitState(
+                onState,
+                SongRecognitionState.Error(
+                    kind = e.kind,
+                    message = e.message,
+                    detail = e.detail
+                )
+            )
         } catch (e: SecurityException) {
-            SongRecognitionState.Error(
-                kind = RecognitionErrorKind.PermissionDenied,
-                message = "Microphone permission required",
-                detail = "Grant microphone access to recognize songs."
-            ).also(onState)
+            emitState(
+                onState,
+                SongRecognitionState.Error(
+                    kind = RecognitionErrorKind.PermissionDenied,
+                    message = "Microphone permission required",
+                    detail = "Grant microphone access to recognize songs."
+                )
+            )
         } catch (e: Exception) {
-            SongRecognitionState.Error(
-                kind = RecognitionErrorKind.Unknown,
-                message = "Recognition failed",
-                detail = e.message?.take(140) ?: "Something unexpected went wrong."
-            ).also(onState)
+            emitState(
+                onState,
+                SongRecognitionState.Error(
+                    kind = RecognitionErrorKind.Unknown,
+                    message = "Recognition failed",
+                    detail = e.message?.take(140) ?: "Something unexpected went wrong."
+                )
+            )
         } finally {
             runCatching {
-                if (recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                if (recorder.state == AudioRecord.STATE_INITIALIZED &&
+                    recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING
+                ) {
                     recorder.stop()
                 }
             }
@@ -642,7 +699,6 @@ object SongRecognizer {
             put("timezone", timeZone)
         }.toString()
 
-        lastRequestAtMs = SystemClock.elapsedRealtime()
         val connection = (URL(urlStr).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             connectTimeout = CONNECT_TIMEOUT_MS
@@ -711,22 +767,30 @@ object SongRecognizer {
                 cause = e
             )
         } finally {
+            lastRequestAtMs = SystemClock.elapsedRealtime()
             connection.disconnect()
         }
+    }
+
+    private fun JSONObject.optCleanString(key: String): String {
+        if (!has(key) || isNull(key)) return ""
+        val value = optString(key, "").trim()
+        return if (value.equals("null", ignoreCase = true)) "" else value
     }
 
     internal fun parseShazamResponse(rawJson: String): RecognizedSong? {
         val root = JSONObject(rawJson)
         val track = root.optJSONObject("track") ?: return null
-        val title = track.optString("title").trim()
+        val title = track.optCleanString("title")
         if (title.isBlank()) return null
 
-        val artist = track.optString("subtitle").trim()
+        val artist = track.optCleanString("subtitle")
         val images = track.optJSONObject("images")
-        val coverUrl = images?.optString("coverarthq")?.takeIf { it.isNotBlank() }
-            ?: images?.optString("coverart")?.takeIf { it.isNotBlank() }
-            ?: images?.optString("background")?.takeIf { it.isNotBlank() }
-            .orEmpty()
+        val coverUrl = (
+            images?.optCleanString("coverarthq")?.takeIf { it.isNotBlank() }
+                ?: images?.optCleanString("coverart")?.takeIf { it.isNotBlank() }
+                ?: images?.optCleanString("background")?.takeIf { it.isNotBlank() }
+            ).orEmpty()
 
         val sections = track.optJSONArray("sections")
         var album = ""
@@ -735,12 +799,12 @@ object SongRecognizer {
         if (sections != null) {
             for (i in 0 until sections.length()) {
                 val sec = sections.optJSONObject(i) ?: continue
-                if (!sec.optString("type").equals("SONG", ignoreCase = true)) continue
+                if (!sec.optCleanString("type").equals("SONG", ignoreCase = true)) continue
                 val meta = sec.optJSONArray("metadata") ?: continue
                 for (j in 0 until meta.length()) {
                     val m = meta.optJSONObject(j) ?: continue
-                    val key = m.optString("title").trim().lowercase(Locale.ROOT)
-                    val value = m.optString("text").trim()
+                    val key = m.optCleanString("title").lowercase(Locale.ROOT)
+                    val value = m.optCleanString("text")
                     if (value.isBlank()) continue
                     when (key) {
                         "album" -> if (album.isBlank()) album = value
@@ -752,20 +816,23 @@ object SongRecognizer {
         }
 
         val genresObj = track.optJSONObject("genres")
-        val genre = genresObj?.optString("primary").orEmpty().trim()
-        val isrc = track.optString("isrc").trim()
+        val genre = genresObj?.optCleanString("primary").orEmpty()
+        val isrc = track.optCleanString("isrc")
         val shareObj = track.optJSONObject("share")
-        val shazamUrl = shareObj?.optString("href")?.takeIf { it.isNotBlank() }
-            ?: track.optString("url").takeIf { it.isNotBlank() }
-            .orEmpty()
+        val shazamUrl = (
+            shareObj?.optCleanString("href")?.takeIf { it.isNotBlank() }
+                ?: track.optCleanString("url").takeIf { it.isNotBlank() }
+            ).orEmpty()
 
         val hub = track.optJSONObject("hub")
         val explicit = hub?.optBoolean("explicit", false) == true
 
         var appleMusicUrl = ""
+        var youtubeUrl = ""
         var youtubeMusicUrl = ""
         var spotifyUrl = ""
         var directApple = false
+        var directYouTube = false
         var directYtm = false
         var directSpotify = false
 
@@ -776,7 +843,7 @@ object SongRecognizer {
                 val actions = opt.optJSONArray("actions") ?: continue
                 for (j in 0 until actions.length()) {
                     val act = actions.optJSONObject(j) ?: continue
-                    val uri = act.optString("uri").trim()
+                    val uri = act.optCleanString("uri")
                     if (uri.startsWith("https://music.apple.com", ignoreCase = true)) {
                         appleMusicUrl = uri
                         directApple = true
@@ -790,13 +857,19 @@ object SongRecognizer {
         if (providers != null) {
             for (i in 0 until providers.length()) {
                 val p = providers.optJSONObject(i) ?: continue
-                val pType = p.optString("type").trim().uppercase(Locale.ROOT)
+                val pType = p.optCleanString("type").uppercase(Locale.ROOT)
                 val actions = p.optJSONArray("actions") ?: continue
                 for (j in 0 until actions.length()) {
-                    val uri = actions.optJSONObject(j)?.optString("uri").orEmpty().trim()
+                    val uri = actions.optJSONObject(j)?.optCleanString("uri").orEmpty()
                     if (uri.isBlank()) continue
                     val httpUri = toSafeHttpUrl(uri)
                     when (pType) {
+                        "YOUTUBE" -> {
+                            if (youtubeUrl.isBlank() && httpUri.isNotBlank()) {
+                                youtubeUrl = httpUri
+                                directYouTube = !httpUri.contains("/results")
+                            }
+                        }
                         "YOUTUBEMUSIC" -> {
                             if (youtubeMusicUrl.isBlank() && httpUri.isNotBlank()) {
                                 youtubeMusicUrl = httpUri
@@ -814,7 +887,7 @@ object SongRecognizer {
             }
         }
 
-        val key = track.optString("key").trim()
+        val key = track.optCleanString("key")
         val id = if (key.isNotBlank()) "shazam:$key" else "${title.lowercase(Locale.ROOT)}|${artist.lowercase(Locale.ROOT)}|${System.currentTimeMillis()}"
 
         return RecognizedSong(
@@ -830,9 +903,11 @@ object SongRecognizer {
             explicit = explicit,
             shazamUrl = shazamUrl,
             appleMusicUrl = appleMusicUrl,
+            youtubeUrl = youtubeUrl,
             youtubeMusicUrl = youtubeMusicUrl,
             spotifyUrl = spotifyUrl,
             directAppleMusic = directApple,
+            directYouTube = directYouTube,
             directYouTubeMusic = directYtm,
             directSpotify = directSpotify,
             matchedAtMs = System.currentTimeMillis()
@@ -896,10 +971,10 @@ object SongRecognizer {
         }
         return ""
     }
-
-    private fun encodeQuery(value: String): String =
-        runCatching { URLEncoder.encode(value.trim(), "UTF-8") }.getOrDefault("")
-
-    private fun encodePath(value: String): String =
-        encodeQuery(value).replace("+", "%20")
 }
+
+private fun encodeQuery(value: String): String =
+    runCatching { URLEncoder.encode(value.trim(), "UTF-8") }.getOrDefault("")
+
+private fun encodePath(value: String): String =
+    encodeQuery(value).replace("+", "%20")
