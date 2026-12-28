@@ -6,14 +6,14 @@
 
   **Your music. Your mood. Your space.**
 
-  A modern, open-source Android music player for music discovery, video playback, synced lyrics, playlists, downloads, and a customizable listening experience.
+  A modern, open-source Android music player for music discovery, Shazam-style song recognition, video playback, synced lyrics, playlists, downloads, and a customizable listening experience.
 
   [![Android CI](https://github.com/vansh12125/Auralis-Android/actions/workflows/android.yml/badge.svg)](https://github.com/vansh12125/Auralis-Android/actions/workflows/android.yml)
   [![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B-3DDC84?logo=android&logoColor=white)](https://developer.android.com/about/versions/oreo)
   [![Kotlin](https://img.shields.io/badge/Kotlin-Compose-7F52FF?logo=kotlin&logoColor=white)](https://kotlinlang.org/)
   [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 
-  **[Download Auralis v0.4.1](https://github.com/vansh12125/Auralis-Android/releases/download/v.0.4.1/Auralis-v0.4.1.apk) · [Release Notes](https://github.com/vansh12125/Auralis-Android/releases/tag/v.0.4.1) · [All Releases](https://github.com/vansh12125/Auralis-Android/releases) · [Source Code](https://github.com/vansh12125/Auralis-Android/archive/refs/heads/main.zip)**
+  **[Download Auralis v0.4.2](https://github.com/vansh12125/Auralis-Android/releases/download/v0.4.2/Auralis-v0.4.2.apk) · [Release Notes](https://github.com/vansh12125/Auralis-Android/releases/tag/v0.4.2) · [All Releases](https://github.com/vansh12125/Auralis-Android/releases) · [Source Code](https://github.com/vansh12125/Auralis-Android/archive/refs/heads/main.zip)**
 
   [![Get it on Orion Store](https://raw.githubusercontent.com/RookieEnough/Orion-Store/main/assets/orion-badge.png)](https://rookieenough.github.io/Orion-Data/app/?id=auralis-android)
 
@@ -23,7 +23,7 @@
 
 ## Overview
 
-**Auralis v0.4.1** brings karaoke-style lyrics with word-level timing, a redesigned lyrics interface and ambient artwork effects, landscape video swipe gestures for brightness and volume, and music-first search with dedicated filter chips.
+**Auralis v0.4.2** introduces Shazam-style music recognition with free acoustic fingerprinting, animated listening feedback, robust microphone permission and audio handling, rich match metadata, streaming-service links, and a local history of recent identifications.
 
 Auralis is an Android music player built with Kotlin and Jetpack Compose. It combines online music discovery with a personal music library, customizable playback, queue management, and background listening. Playback is powered by AndroidX Media3.
 
@@ -60,9 +60,15 @@ The screenshots below show Auralis running on Android, including its main screen
 
 ## What's included
 
+### Music recognition
+- **Shazam-style recognition** — identify music playing around you from the Search header or empty search bar, using a dedicated AMOLED Mochy-themed screen and pure-Kotlin acoustic fingerprinting without paid API keys.
+- **Recognition results** — view track artwork and metadata, then Play, Play Next, Queue, Save, add to playlists, Download, open Lyrics, share or copy details, and follow enriched links to Shazam, YouTube, YT Music, Spotify, Apple Music, and JioSaavn.
+- **Recent identifications** — keep up to 20 local recognition results, with individual delete and clear-all actions.
+- **Microphone safety** — optional microphone hardware, runtime permission guidance, denial recovery, and safe playback pause/resume around recognition.
+
 ### Music discovery and library
 - **Discover music** — browse search-based shelves for trending tracks, music videos, new releases, and album or mix searches.
-- **Search** — find songs, topics, and channels. Open channel pages with channel information, songs, and videos.
+- **Search** — find songs, topics, and channels. Open channel pages with channel information, songs, and videos, or launch music recognition from the waveform action.
 - **Music-first ranking** — prioritizes official audio, music videos, Topic/label channels, and music-platform results while keeping other results available.
 - **Search filters** — narrow results to All, Songs, Videos, or Channels; All separates music results from other results.
 - **Provider fallback** — NewPipe is the primary extractor; Piped public API instances are used as a fallback for supported searches and stream resolution.
@@ -104,9 +110,9 @@ Feature availability depends on the source stream and Android device. Stream for
 
 ## Download and install
 
-### Latest version — v0.4.1
+### Latest version — v0.4.2
 
-<https://github.com/vansh12125/Auralis-Android/releases/download/v.0.4.1/Auralis-v0.4.1.apk>
+<https://github.com/vansh12125/Auralis-Android/releases/download/v0.4.2/Auralis-v0.4.2.apk>
 
 1. Download the APK on your Android device.
 2. Open the downloaded APK.
@@ -115,7 +121,8 @@ Feature availability depends on the source stream and Android device. Stream for
 
 - **Minimum Android:** Android 8.0 (API 26)
 - **Package:** `com.aeri.android`
-- **Version:** `0.4.1`
+- **Version:** `0.4.2`
+- **Optional permission:** `RECORD_AUDIO` for music recognition; microphone hardware is not required for installation.
 
 > **Build type:** The distributed APK is a debug-signed testing build, not a Play Store production-signed build. Android may ask you to allow installation from the app used to open the APK.
 
